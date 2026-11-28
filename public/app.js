@@ -314,14 +314,15 @@ function invAvail(i, from, to) {
 }
 function invDetail(i) {
   const from = S.invFrom || todayIso(), to = S.invTo && S.invTo >= from ? S.invTo : from, a = invAvail(i, from, to);
-  const strip = Array.from({ length: 14 }, (_, k) => { const d = isoAdd(from, k), x = invAvail(i, d, d); const cls = x.free < 0 ? 'full' : x.used === 0 ? 'free' : x.used / Math.max(x.total, 1) >= .7 ? 'mid' : 'free';
-    return `<div class="day ${cls}"><b>${new Date(d + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })}</b><span class="q">${x.free}</span> <span class="note">livres</span></div>`; }).join('');
+  const anchor = S.invCalDate || from, evs = a.uses.length || true ? S.projects.filter(p => p.status !== 'Cancelado').map(p => ({ p, q: p.lines.filter(l => l.item_id === i.id && !l.external).reduce((s, l) => s + l.qty, 0) })).filter(x => x.q > 0).map(x => ({ ...x.p, _q: x.q })) : [];
+  const g = calGrid('mes', anchor, evs, d => { const x = invAvail(i, d, d), cls = x.free < 0 ? 'bad' : x.used === 0 ? 'good' : x.used / Math.max(x.total, 1) >= .7 ? 'warn' : 'good'; return `<em class="cfree ${cls}" title="Livres neste dia">${x.free}</em>`; });
   return `<div class="card" id="inv-detail"><h2>Disponibilidade por datas</h2>
     <div class="row" style="margin:8px 0 14px"><label>De <input type="date" id="inv-from" value="${from}"></label><label>Até <input type="date" id="inv-to" value="${to}" min="${from}"></label></div>
     <div class="tiles"><div class="tile"><b>${a.total}</b><span>Total alugável${i.kind === 'simple' ? ' (solto)' : ''}</span></div><div class="tile"><b>${a.used}</b><span>Reservado no período</span></div><div class="tile"><b class="${a.free < 0 ? 'bad' : ''}">${a.free}</b><span>Livre no período</span></div></div>
     ${a.uses.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Quantidade</th></tr></thead><tbody>${a.uses.map(u => `<tr class="click" data-cproj="${u.p.id}" tabindex="0"><td><b>${esc(u.p.name)}</b><br><span class="note">${esc(u.p.client)}</span></td><td>${fmt(u.p.start)} – ${fmt(u.p.end)}</td><td><span class="pill muted">${esc(u.p.status)}</span></td><td class="n">${u.qty}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Nenhum projeto usa este material no período.</p>'}
-    <h3 style="margin:16px 0 8px;font-size:.8rem;color:var(--muted)">Próximos 14 dias a partir de ${fmt(from)}</h3><div class="cal">${strip}</div>
-    <p class="note">Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado.${i.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
+    <div class="ctool" style="margin-top:16px"><div class="row"><button class="btn ghost small" data-invcal="today">Hoje</button><button class="btn ghost small" data-invcal="prev" aria-label="Mês anterior">‹</button><button class="btn ghost small" data-invcal="next" aria-label="Mês seguinte">›</button><h2 class="ctitle">${esc(g.title)}</h2></div></div>
+    ${g.html}
+    <p class="note">O número em cada dia são as unidades livres. Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado. As barras são os projetos que usam este material (quantidade a seguir ao nome).${i.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
 }
 function viewItemDetail(i, { admin, money, avail, iFrom, iTo, reserved }) {
   const multi = intWh().length > 1, ed = S.iEdit && admin;
@@ -427,8 +428,8 @@ function categoriesCard() {
 const CAL_COLORS = { 'Rascunho': '#7c8799', 'Orçamento enviado': '#d99a1f', 'Pendente': '#e8742a', 'Confirmado': '#2fa96b', 'Efetuado': '#3b82d6' };
 const isoAdd = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const mondayOf = iso => { const d = new Date(iso + 'T00:00:00Z'); return isoAdd(iso, -((d.getUTCDay() + 6) % 7)); };
-function viewCalendar() {
-  const mode = S.calMode || 'mes', anchor = S.calDate || todayIso(), today = todayIso();
+function calGrid(mode, anchor, evs, badge) {
+  const today = todayIso();
   const a = new Date(anchor + 'T00:00:00Z');
   let start, weeks, title;
   if (mode === 'mes') {
@@ -439,7 +440,6 @@ function viewCalendar() {
     start = mondayOf(anchor); weeks = 1;
     title = `${fmt(start)} – ${fmt(isoAdd(start, 6))} ${new Date(isoAdd(start, 6) + 'T00:00:00Z').getUTCFullYear()}`;
   }
-  const evs = S.projects.filter(p => p.status !== 'Cancelado');
   const dow = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
   let rows = '';
   for (let w = 0; w < weeks; w++) {
@@ -454,16 +454,22 @@ function viewCalendar() {
     const cells = Array.from({ length: 7 }, (_, i) => {
       const d = isoAdd(ws, i), dd = new Date(d + 'T00:00:00Z'), out = mode === 'mes' && dd.getUTCMonth() !== a.getUTCMonth();
       return `<div class="ccell ${out ? 'out' : ''} ${d === today ? 'today' : ''} ${i > 4 ? 'wknd' : ''}" style="grid-column:${i + 1};grid-row:1 / span ${nl + 2}"></div>
-        <div class="cnum ${d === today ? 'today' : ''} ${out ? 'out' : ''}" style="grid-column:${i + 1};grid-row:1">${w === 0 || mode === 'semana' ? `<small>${dow[i]}</small> ` : ''}<span>${dd.getUTCDate() === 1 && mode === 'mes' ? dd.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : dd.getUTCDate()}</span></div>`;
+        <div class="cnum ${d === today ? 'today' : ''} ${out ? 'out' : ''}" style="grid-column:${i + 1};grid-row:1">${w === 0 || mode === 'semana' ? `<small>${dow[i]}</small> ` : ''}<span>${dd.getUTCDate() === 1 && mode === 'mes' ? dd.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : dd.getUTCDate()}</span>${badge ? badge(d) : ''}</div>`;
     }).join('');
-    const bars = placed.map(({ p, c0, c1, l, cl, cr }) => `<button class="cev ${cl ? 'cl' : ''} ${cr ? 'cr' : ''}" data-cproj="${p.id}" style="grid-column:${c0 + 1} / ${c1 + 2};grid-row:${l + 2};--c:${CAL_COLORS[p.status] || '#7c8799'}" title="${esc(p.name)} · ${esc(p.client)} · ${esc(p.status)} · ${fmt(p.start)} – ${fmt(p.end)}"><b>${esc(p.name)}</b>${p.client ? ` <i>${esc(p.client)}</i>` : ''}</button>`).join('');
+    const bars = placed.map(({ p, c0, c1, l, cl, cr }) => `<button class="cev ${cl ? 'cl' : ''} ${cr ? 'cr' : ''}" data-cproj="${p.id}" style="grid-column:${c0 + 1} / ${c1 + 2};grid-row:${l + 2};--c:${CAL_COLORS[p.status] || '#7c8799'}" title="${esc(p.name)} · ${esc(p.client)} · ${esc(p.status)} · ${fmt(p.start)} – ${fmt(p.end)}"><b>${esc(p.name)}${p._q ? ' · ' + p._q + '×' : ''}</b>${p.client ? ` <i>${esc(p.client)}</i>` : ''}</button>`).join('');
     rows += `<div class="cwk ${mode === 'semana' ? 'tall' : ''}" style="grid-template-rows:auto repeat(${nl}, 24px) 1fr">${cells}${bars}</div>`;
   }
-  const count = evs.filter(p => p.start <= isoAdd(start, weeks * 7 - 1) && p.end >= start).length;
+  const dow2 = dow;
+  return { title, start, weeks, html: `<div class="chead">${dow.map(d => `<div>${d}</div>`).join('')}</div>${rows}` };
+}
+function viewCalendar() {
+  const mode = S.calMode || 'mes', anchor = S.calDate || todayIso();
+  const evs = S.projects.filter(p => p.status !== 'Cancelado'), g = calGrid(mode, anchor, evs);
+  const count = evs.filter(p => p.start <= isoAdd(g.start, g.weeks * 7 - 1) && p.end >= g.start).length;
   return `<div class="head"><div><h1>Calendário</h1><p>Projetos por data. Clique num projeto para o abrir.</p></div></div>
-  <div class="card"><div class="ctool"><div class="row"><button class="btn ghost small" data-calact="today">Hoje</button><button class="btn ghost small" data-calact="prev" aria-label="Anterior">‹</button><button class="btn ghost small" data-calact="next" aria-label="Seguinte">›</button><h2 class="ctitle">${esc(title)}</h2></div>
+  <div class="card"><div class="ctool"><div class="row"><button class="btn ghost small" data-calact="today">Hoje</button><button class="btn ghost small" data-calact="prev" aria-label="Anterior">‹</button><button class="btn ghost small" data-calact="next" aria-label="Seguinte">›</button><h2 class="ctitle">${esc(g.title)}</h2></div>
     <div class="row"><span class="note">${count} projeto${count === 1 ? '' : 's'}</span><div class="seg"><button class="${mode === 'mes' ? 'on' : ''}" data-calact="mes">Mês</button><button class="${mode === 'semana' ? 'on' : ''}" data-calact="semana">Semana</button></div></div></div>
-    <div class="chead">${dow.map(d => `<div>${d}</div>`).join('')}</div>${rows}
+    ${g.html}
     <div class="clegend">${Object.entries(CAL_COLORS).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}</div></div>`;
 }
 
@@ -774,9 +780,15 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-iact],[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-invcal],[data-iact],[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
+  if (t.dataset.invcal) {
+    const A = t.dataset.invcal, cur = S.invCalDate || S.invFrom || todayIso();
+    if (A === 'today') S.invCalDate = todayIso();
+    else { const d = new Date(cur + 'T00:00:00Z'); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + (A === 'next' ? 1 : -1)); S.invCalDate = d.toISOString().slice(0, 10); }
+    return render();
+  }
   if (t.dataset.iact) {
     const A = t.dataset.iact;
     if (A === 'new') { S.iNew = true; render(); const n = $('#n-name'); n?.scrollIntoView({ block: 'center' }); n?.focus(); return; }
@@ -791,7 +803,7 @@ document.addEventListener('click', e => {
       S.iEdit = false; toast('Material guardado.');
     });
   }
-  if (t.dataset.invact) { S.invSel = null; S.iEdit = false; return render(); }
+  if (t.dataset.invact) { S.invSel = null; S.invCalDate = null; S.iEdit = false; return render(); }
   if (t.dataset.calact) {
     const A = t.dataset.calact, m = S.calMode || 'mes', cur = S.calDate || todayIso();
     if (A === 'mes' || A === 'semana') S.calMode = A;

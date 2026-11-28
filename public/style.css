@@ -225,3 +225,6 @@ html[data-theme=light] .ccell.out{background:rgba(0,0,0,.03)}
 @media(max-width:640px){.cev i{display:none}.cnum small{display:none}.chead div{padding:6px 2px;text-align:center}}
 b.bad{color:var(--bad)}
 .thumb.ph{background:var(--surface2)}
+.cfree{float:right;font-style:normal;font-size:.7rem;font-weight:600;padding:1px 7px;border-radius:999px;margin-top:1px}
+.cfree.good{background:var(--good-bg);color:var(--good)}.cfree.warn{background:var(--warn-bg);color:var(--warn)}.cfree.bad{background:var(--bad-bg);color:var(--bad)}
+.cnum{display:block}
