@@ -256,3 +256,9 @@ O texto-modelo adapta-se ao projeto: o título passa a "Contrato de aluguer", "d
 
 ### Importar dados de Excel ou de outro programa
 Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores, inventário ou colaboradores) e um ficheiro **.xlsx** ou **.csv** (por exemplo uma exportação do Rentman). A app reconhece os cabeçalhos em português e inglês e propõe a correspondência das colunas; é possível corrigi-la e ver as primeiras linhas antes de importar. Registos com nome já existente são ignorados; até 2000 linhas por vez. Há um modelo CSV para descarregar.
+
+### Pagamentos em prestações, margem real e previsão de tesouraria
+- **Pagamentos do cliente** (no projeto, só administradores): "Criar plano" divide o total com IVA em *sinal* (% por omissão em Administração, 30 %) + *restante* (data do fim do evento + prazo configurável), ou adicionam-se prestações à mão. Cada pagamento marca-se como pago (com data); quando tudo está pago, o projeto passa a "Pago" no Financeiro. O cliente vê o plano no portal. Pagamentos vencidos geram alertas.
+- **Lembretes automáticos por email** ao cliente (email da ficha do cliente; precisa de SMTP): 3 dias antes de vencer e em atraso, no máximo um por semana, desligável em Administração. Há também o botão "Lembrar" por pagamento.
+- **Margem real vs estimada:** no resumo interno do projeto e no Financeiro: lucro previsto (orçamento) vs lucro real (depois de despesas aprovadas e prémios) e o desvio.
+- **Previsão de tesouraria** (Financeiro): próximos 6 meses com entradas (pagamentos por receber; projetos confirmados sem plano na data do evento + prazo), saídas (salários e prémios, compras por pagar, recibos e despesas pendentes, custos variáveis dos projetos confirmados) e saldo, a partir do "saldo atual em conta" que se indica. Os orçamentos ainda não confirmados aparecem como "possível" e não entram no saldo.

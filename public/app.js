@@ -268,12 +268,15 @@ function projectDetail(p) {
         <span>Margem das deslocações</span><span>${eur(t.trip_profit)}</span>` : ''}`}
         ${t.bonus_cost ? `<span>Prémios da equipa</span><span>− ${eur(t.bonus_cost)}</span>` : ''}
         ${t.exp_cost - (t.bonus_cost || 0) || t.exp_rev ? `<span>Despesas aprovadas: custo</span><span>− ${eur(t.exp_cost - (t.bonus_cost || 0))}</span>${t.exp_rev ? `<span>Despesas: faturado ao cliente</span><span>${eur(t.exp_rev)}</span>` : ''}` : ''}
-        <span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span></div>
+        ${t.profit !== t.profit_est ? `<span>Ganho previsto no orçamento</span><span>${eur(t.profit_est)} (${(t.base_est ? Math.round(t.profit_est / t.base_est * 1000) / 10 : 0).toLocaleString('pt-PT')} %)</span>
+        <span class="tot">Ganho real (com despesas e prémios)</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span>
+        <span>Desvio</span><span class="${t.profit - t.profit_est < 0 ? 'bad' : ''}">${t.profit - t.profit_est > 0 ? '+' : ''}${eur(t.profit - t.profit_est)}</span>` : `<span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span>`}</div>
       <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
     ${filesBlock(p)}
     ${inviteBlock(p)}
     ${portalBlock(p)}
     ${contractBlock(p)}
+    ${S.me.role === 'admin' ? paymentsBlock(p) : ''}
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/load-sheet.pdf" target="_blank" rel="noopener">Folha de carga (PDF)</a>
@@ -795,6 +798,8 @@ function viewUsers() {
     <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label>
     <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
     <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label>
+    <label>Sinal por omissão (%)<input id="co-dep" type="number" min="1" max="100" value="${C.deposit_pct ?? 30}"></label><label>Prazo do restante (dias após o evento)<input id="co-bal" type="number" min="0" max="365" value="${C.balance_days ?? 30}"></label>
+    <label class="span2"><span><input id="co-rem" type="checkbox" ${C.reminders === false ? '' : 'checked'}> Enviar lembretes de pagamento aos clientes por email (3 dias antes e em atraso, 1 por semana)</span></label>
     <label class="span2">Condições gerais do contrato de aluguer <button type="button" class="btn ghost small" data-act="contractDefault">Usar texto-modelo completo</button><textarea id="co-contract" rows="8" maxlength="8000" placeholder="Vazio = a app usa um texto-modelo que se adapta ao projeto (aluguer, serviços, artistas). Reveja-o com um advogado.">${esc(C.contract || '')}</textarea></label></div>
     <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
       <label class="btn ghost small" style="cursor:pointer">${C.has_logo ? 'Trocar logótipo' : 'Carregar logótipo'}<input id="co-logo" type="file" accept="image/png,image/jpeg" hidden></label>
@@ -1148,7 +1153,7 @@ document.addEventListener('click', e => {
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
     saveCompany: () => act(async () => {
-      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value });
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
     }),
     rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),

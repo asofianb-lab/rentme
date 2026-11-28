@@ -323,6 +323,8 @@ function initSchema2() {
     if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === c)) db.exec(`ALTER TABLE employees ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS contract_signatures(project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, signed_by TEXT NOT NULL, signed_at TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT 'portal',
     clauses TEXT NOT NULL, hash TEXT NOT NULL, png BLOB NOT NULL);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS project_payments(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, label TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents>0), due_on TEXT NOT NULL,
+    paid_at TEXT, paid_ref TEXT NOT NULL DEFAULT '', reminded_at TEXT, created_at TEXT NOT NULL);`);
   db.exec(`CREATE TABLE IF NOT EXISTS employee_absences(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   /* Colaboradores a contrato: salário mensal + encargos, com custo por dia calculado; prémios por mês, com projeto opcional. */
   db.exec(`CREATE TABLE IF NOT EXISTS employee_bonuses(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
@@ -498,7 +500,7 @@ function totalsOf(p, lines, arts, crew, trips = [], companyCosts = [], exp = { r
   const eqProfit = eqBase - eqCost - extCost, crewProfit = crewRev - crewCost, tripProfit = tripRev - tripCost, profit = (p.sub_company_id ? base - p.sub_cost_cents : eqProfit + commission + crewProfit + tripProfit + exp.rev) - exp.cost;
   return { days: d, sub, disc, eq_base: eqBase, art_fee: artFee, crew_rev: crewRev, base, vat, total: base + vat,
     eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, exp_rev: exp.rev, exp_cost: exp.cost, bonus_cost: exp.bonus || 0, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
-    margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
+    profit_est: profit + exp.cost - exp.rev, base_est: base - exp.rev, margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
 }
 function fullProject(p) {
   const cp = categoryPaths();
@@ -523,8 +525,9 @@ function fullProject(p) {
   const bonuses = db.prepare('SELECT b.id, b.employee_id, e.name, b.amount_cents, b.month, b.reason FROM employee_bonuses b JOIN employees e ON e.id=b.employee_id WHERE b.project_id=? ORDER BY b.month, b.id').all(p.id).map(r => ({ ...r }));
   const files = filesOf(p.id);
   const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
+  const payments = db.prepare('SELECT id, label, amount_cents, due_on, paid_at, paid_ref, reminded_at FROM project_payments WHERE project_id=? ORDER BY due_on, id').all(p.id).map(r => ({ ...r }));
   const sig = db.prepare('SELECT signed_by, signed_at, via FROM contract_signatures WHERE project_id=?').get(p.id);
-  return { ...p, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
+  return { ...p, payments, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
@@ -554,7 +557,7 @@ const fmtDate = s => s.split('-').reverse().join('/');
 /* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
 const coInfo = () => {
   const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
-  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract') };
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract'), deposit_pct: +g('pay_deposit_pct') || 30, balance_days: g('pay_balance_days') === '' ? 30 : +g('pay_balance_days'), reminders: g('pay_reminders') !== '0' };
 };
 async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
@@ -861,6 +864,36 @@ function signContract(p, { name, signature, ip, via }) {
   const full = fullProject(p), clauses = contractClauses(full), now = new Date().toISOString();
   db.prepare('INSERT INTO contract_signatures(project_id,signed_by,signed_at,ip,via,clauses,hash,png) VALUES(?,?,?,?,?,?,?,?)').run(p.id, name.trim(), now, String(ip || '').slice(0, 60), via, clauses, ctrHash(p, full, clauses), png);
   db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, name.trim(), via === 'portal' ? 'cliente' : 'equipa', 'POST', `/projects/${p.id}/contrato-assinado`, 200);
+}
+
+/* Pagamentos em prestações (sinal + restante) e lembretes ao cliente */
+function syncPayStatus(pid) {   // tudo pago -> projeto "pago"; se deixar de estar, volta a "faturado"
+  const p = db.prepare('SELECT * FROM projects WHERE id=?').get(pid), rows = db.prepare('SELECT amount_cents, paid_at FROM project_payments WHERE project_id=?').all(pid);
+  if (!rows.length) return;
+  const total = fullProject({ ...p }).totals.total, paid = rows.filter(r => r.paid_at).reduce((s, r) => s + r.amount_cents, 0);
+  if (paid >= total && total > 0) db.prepare("UPDATE projects SET pay_status='pago', paid_at=? WHERE id=?").run(rows.map(r => r.paid_at).filter(Boolean).sort().pop(), pid);
+  else if (p.pay_status === 'pago') db.prepare("UPDATE projects SET pay_status=?, paid_at=NULL WHERE id=?").run(p.invoice_ref ? 'faturado' : 'por faturar', pid);
+}
+const payTextFor = (pr, pay) => {
+  const co = companyName(), ci = coInfo(), E = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' }), late = pay.due_on < new Date().toISOString().slice(0, 10);
+  return { subject: `${late ? 'Pagamento em atraso' : 'Lembrete de pagamento'} - ${pr.name} - ${co}`,
+    text: `Olá,\n\n${late ? 'Verificámos que o pagamento abaixo já passou do prazo' : 'Lembramos que o pagamento abaixo vence em breve'}:\n\nProjeto: ${pr.name}\nPagamento: ${pay.label}\nValor (IVA incluído): ${E(pay.amount_cents)}\nData limite: ${fmtDate(pay.due_on)}\n${ci.iban ? `\nTransferência para o IBAN ${ci.iban}, indicando o nome do projeto.\n` : ''}\nSe já efetuou o pagamento, por favor ignore este aviso e envie-nos o comprovativo.\n\nObrigado,\n${co}` };
+};
+async function sendText(cfg, to, subject, text) {
+  const raw = [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${to}>`, `Subject: ${encWord(hdr(subject))}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
+  await smtpSend(cfg, to, raw);
+}
+const clientEmailOf = pr => (pr.client_id ? db.prepare('SELECT email FROM clients WHERE id=?').get(pr.client_id)?.email : '') || '';
+async function sendPaymentReminders(cfg) {   // por empresa: pagamentos por receber a vencer em 3 dias ou em atraso, no máximo 1 aviso por semana
+  if (!coInfo().reminders) return 0;
+  const today = new Date().toISOString().slice(0, 10), soon = new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 10), weekAgo = new Date(Date.now() - 7 * 864e5).toISOString();
+  let n = 0;
+  for (const pay of db.prepare("SELECT y.*, p.status FROM project_payments y JOIN projects p ON p.id=y.project_id WHERE y.paid_at IS NULL AND y.due_on<=? AND (y.reminded_at IS NULL OR y.reminded_at<?) AND p.status NOT IN ('Cancelado','Rascunho')").all(soon, weekAgo)) {
+    const pr = db.prepare('SELECT * FROM projects WHERE id=?').get(pay.project_id), to = clientEmailOf(pr); if (!to || !EMAIL_RE.test(to)) continue;
+    const { subject, text } = payTextFor(pr, pay);
+    try { await sendText(cfg, to, subject, text); db.prepare('UPDATE project_payments SET reminded_at=? WHERE id=?').run(new Date().toISOString(), pay.id); n++; } catch (e) { console.error('Lembrete falhou:', e.message); }
+  }
+  return n;
 }
 
 /* Folha de carga: material do projeto por armazém e categoria, com quadrados para marcar à saída e à volta (caixas mostram o conteúdo). Sem preços. */
@@ -1794,6 +1827,7 @@ async function api(req, res, url) {
       als.getStore().name = body.name.trim();
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
       up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 8000));
+      if (body.deposit_pct !== undefined) { need(int(body.deposit_pct, 1, 100), 'O sinal tem de estar entre 1 e 100 %.'); need(int(body.balance_days ?? 30, 0, 365), 'Prazo do restante inválido.'); up.run('pay_deposit_pct', String(body.deposit_pct)); up.run('pay_balance_days', String(body.balance_days ?? 30)); up.run('pay_reminders', body.reminders === false ? '0' : '1'); }
       return send(res, 200, { ok: true });
     }
   }
@@ -2478,6 +2512,40 @@ async function api(req, res, url) {
     }
     if (method === 'DELETE' && parts[1]) { db.prepare('DELETE FROM employee_bonuses WHERE id=?').run(+parts[1]); return send(res, 200, { ok: true }); }
   }
+  if (parts[0] === 'forecast') {   // previsão de tesouraria dos próximos meses (só administradores)
+    admin();
+    if (method === 'PUT') {
+      need(Number.isInteger(body.start_cents) && Math.abs(body.start_cents) <= 1e11, 'Saldo inválido.');
+      db.prepare("INSERT INTO settings(key,value) VALUES('cash_start_cents',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(body.start_cents));
+      return send(res, 200, { ok: true });
+    }
+    const today = new Date().toISOString().slice(0, 10), N = Math.min(Math.max(+url.searchParams.get('months') || 6, 3), 12), ci = coInfo();
+    const mAt = i => { const d = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1 + i, 1)); return d.toISOString().slice(0, 7); };
+    const months = Array.from({ length: N }, (_, i) => ({ month: mAt(i), in_cents: 0, overdue_cents: 0, pipeline_cents: 0, out: { salaries: 0, bonuses: 0, purchases: 0, pending: 0, projects: 0 } }));
+    const slot = d => { const m = String(d).slice(0, 7); const i = months.findIndex(x => x.month === m); return d < today ? 0 : i; };   // vencido conta no mês atual
+    const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+    for (const p of db.prepare("SELECT * FROM projects WHERE status IN ('Confirmado','Efetuado','Pendente','Orçamento enviado')").all()) {
+      const full = fullProject({ ...p }), firm = FIRM.includes(p.status), t = full.totals;
+      const pays = full.payments, unpaid = pays.filter(y => !y.paid_at);
+      if (firm) {
+        if (pays.length) for (const y of unpaid) { const i = slot(y.due_on); if (i >= 0) { months[i].in_cents += y.amount_cents; if (y.due_on < today) months[i].overdue_cents += y.amount_cents; } }
+        else if (p.pay_status !== 'pago') { const due = addDays(p.end, ci.balance_days), i = slot(due < today ? today : due); if (i >= 0) months[i].in_cents += t.total; }
+      } else { const i = slot(addDays(p.end, ci.balance_days) < today ? today : addDays(p.end, ci.balance_days)); if (i >= 0) months[i].pipeline_cents += t.total; }
+      if (firm && p.end >= today) {   // custos variáveis do evento, no mês em que acaba
+        const i = slot(p.end); if (i >= 0) {
+          const freelance = db.prepare("SELECT COALESCE(SUM(pe.days*pe.cost_cents),0) n FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? AND e.contract<>'contrato'").get(p.id).n;
+          months[i].out.projects += (t.subcontracted ? t.sub_cost : t.ext_cost) + (t.art_fee - t.commission) + freelance + t.trip_cost;
+        }
+      }
+    }
+    const fixed = db.prepare("SELECT salary_cents, charges_bp FROM employees WHERE contract='contrato'").all().reduce((s, e) => s + Math.round(e.salary_cents * (1 + e.charges_bp / 10000)), 0);
+    months.forEach(m => { m.out.salaries = fixed; m.out.bonuses = db.prepare('SELECT COALESCE(SUM(amount_cents),0) n FROM employee_bonuses WHERE month=?').get(m.month).n; });
+    for (const b of db.prepare("SELECT qty, unit_cents, due_on FROM purchases WHERE pay_status='por pagar'").all()) { const i = b.due_on ? slot(b.due_on) : 0; if (i >= 0) months[i].out.purchases += b.qty * b.unit_cents; }
+    months[0].out.pending += db.prepare("SELECT COALESCE(SUM(declared_cents),0) n FROM payment_receipts WHERE status='enviado'").get().n + db.prepare("SELECT COALESCE(SUM(amount_cents),0) n FROM expenses WHERE status='aprovada' AND reimbursed=0").get().n;
+    const start = getSetting('cash_start_cents'); let bal = start;
+    for (const m of months) { m.out_cents = Object.values(m.out).reduce((a, b) => a + b, 0); m.net_cents = m.in_cents - m.out_cents; bal += m.net_cents; m.balance_cents = bal; }
+    return send(res, 200, { start_cents: start, months });
+  }
   if (parts[0] === 'payroll' && method === 'GET') {   // folha mensal dos colaboradores a contrato: custo fixo, prémios e quanto já está alocado a projetos
     admin();
     const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : new Date().toISOString().slice(0, 7);
@@ -2755,6 +2823,40 @@ async function api(req, res, url) {
       if (method === 'POST') { staff(); signContract(p, { name: body.name, signature: body.signature, ip: req.socket.remoteAddress, via: 'equipa' }); return send(res, 200, fullProject(getProject(id))); }
       if (method === 'DELETE') { admin(); db.prepare('DELETE FROM contract_signatures WHERE project_id=?').run(id); return send(res, 200, fullProject(getProject(id))); }
     }
+    if (parts[2] === 'payments') {   // plano de pagamentos do cliente (sinal + restante ou prestações livres)
+      admin();
+      const pid = parts[3] === 'plan' ? 0 : +parts[3], today = new Date().toISOString().slice(0, 10);
+      const chk = o => { need(typeof o.label === 'string' && o.label.trim() && o.label.length <= 60, 'Indique o nome do pagamento (ex.: Sinal).'); need(int(o.amount_cents, 1, 1e9), 'Indique o valor (com IVA).'); need(isDate(o.due_on), 'Indique a data limite.'); };
+      if (parts[3] === 'plan' && method === 'POST') {
+        need(!db.prepare('SELECT 1 FROM project_payments WHERE project_id=?').get(id), 'Este projeto já tem pagamentos. Apague-os para criar um novo plano.');
+        const pct = body.deposit_pct ?? coInfo().deposit_pct; need(int(pct, 1, 99), 'O sinal tem de estar entre 1 e 99 %.');
+        const total = fullProject(p).totals.total, dep = Math.round(total * pct / 100), days = coInfo().balance_days, due = new Date(Date.parse(p.end + 'T00:00:00Z') + days * 864e5).toISOString().slice(0, 10);
+        need(total > 1, 'O projeto ainda não tem valor.');
+        const ins = db.prepare('INSERT INTO project_payments(project_id,label,amount_cents,due_on,created_at) VALUES(?,?,?,?,?)'), now = new Date().toISOString();
+        ins.run(id, `Sinal (${pct}%)`, dep, today, now); ins.run(id, 'Restante', total - dep, due < today ? today : due, now);
+        return send(res, 200, fullProject(getProject(id)));
+      }
+      if (method === 'POST' && !parts[3]) { chk(body); db.prepare('INSERT INTO project_payments(project_id,label,amount_cents,due_on,created_at) VALUES(?,?,?,?,?)').run(id, body.label.trim(), body.amount_cents, body.due_on, new Date().toISOString()); return send(res, 200, fullProject(getProject(id))); }
+      const pay = pid && db.prepare('SELECT * FROM project_payments WHERE id=? AND project_id=?').get(pid, id);
+      if (!pay) throw new HttpError(404, 'Pagamento não encontrado.');
+      if (parts[4] === 'remind' && method === 'POST') {
+        const cfg = mailConfig(); if (!cfg.configured) throw new HttpError(409, 'O envio de email não está configurado no servidor.');
+        const to = clientEmailOf(p); need(EMAIL_RE.test(to), 'O cliente não tem email na ficha.');
+        const { subject, text } = payTextFor(p, pay);
+        try { await sendText(cfg, to, subject, text); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+        db.prepare('UPDATE project_payments SET reminded_at=? WHERE id=?').run(new Date().toISOString(), pid);
+        return send(res, 200, fullProject(getProject(id)));
+      }
+      if (method === 'PUT') {
+        const m = { label: pay.label, amount_cents: pay.amount_cents, due_on: pay.due_on, ...Object.fromEntries(['label', 'amount_cents', 'due_on'].filter(k => body[k] !== undefined).map(k => [k, body[k]])) }; chk(m);
+        let paid = pay.paid_at;
+        if (body.paid !== undefined) { paid = body.paid ? (body.paid_at || today) : null; need(!paid || isDate(paid), 'Data de pagamento inválida.'); }
+        const ref = body.paid_ref !== undefined ? String(body.paid_ref).slice(0, 60) : pay.paid_ref;
+        db.prepare('UPDATE project_payments SET label=?, amount_cents=?, due_on=?, paid_at=?, paid_ref=? WHERE id=?').run(m.label.trim(), m.amount_cents, m.due_on, paid, ref, pid);
+        syncPayStatus(id); return send(res, 200, fullProject(getProject(id)));
+      }
+      if (method === 'DELETE') { db.prepare('DELETE FROM project_payments WHERE id=?').run(pid); syncPayStatus(id); return send(res, 200, fullProject(getProject(id))); }
+    }
     if (parts[2] === 'load-sheet.pdf' && method === 'GET') {
       const pdf = await loadSheetPdf(p);
       return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="folha-de-carga-${p.id}.pdf"`, 'Cache-Control': 'no-store' });
@@ -2967,6 +3069,7 @@ function alertsOf(role) {
     if (conflictsOf({ ...p }).length) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `Conflito de stock em "${p.name}".` });
     if (p.approved_at && p.status === 'Pendente') out.push({ level: 'info', view: 'projetos', pid: p.id, text: `O cliente aprovou online "${p.name}" (${p.approved_by}). Falta confirmar.` });
     if (role === 'admin' && FIRM.includes(p.status) && p.pay_status !== 'pago' && p.end < minus(30)) out.push({ level: 'warn', view: 'financeiro', text: `Pagamento em atraso (mais de 30 dias): "${p.name}" (${p.pay_status}).` });
+    if (role === 'admin') for (const y of db.prepare('SELECT label, amount_cents, due_on FROM project_payments WHERE project_id=? AND paid_at IS NULL AND due_on<?').all(p.id, today)) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `Pagamento em atraso em "${p.name}": ${y.label} de ${(y.amount_cents / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' })} (venceu em ${fmtDate(y.due_on)}).` });
     if (role === 'admin' && p.status === 'Efetuado' && p.pay_status === 'por faturar') out.push({ level: 'info', view: 'financeiro', text: `"${p.name}" já foi efetuado e ainda não foi faturado.` });
     if (p.end >= today && !['Rascunho'].includes(p.status) && role !== 'funcionario') {
       for (const c of db.prepare('SELECT pe.employee_id, e.name FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=?').all(p.id)) {
@@ -2994,12 +3097,13 @@ function alertsOf(role) {
   if (fa) out.push({ level: 'warn', view: 'avarias', text: `${fa} avaria(s) graves por resolver.` });
   return out;
 }
-async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos administradores com email
+async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos administradores com email; e lembretes de pagamento aos clientes
   const cfg = mailConfig(); if (!cfg.configured || new Date().getUTCHours() < 7) return;
   const day = new Date().toISOString().slice(0, 10);
   for (const r of master.prepare('SELECT * FROM companies WHERE active=1').all()) {
     const c = openCompany(r);
     await als.run(c, async () => {
+      await sendPaymentReminders(cfg);
       if (db.prepare("SELECT value FROM settings WHERE key='digest_day'").get()?.value === day) return;
       db.prepare("INSERT INTO settings(key,value) VALUES('digest_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(day);
       const al = alertsOf('admin'); if (!al.length) return;
@@ -3034,6 +3138,7 @@ function portalHtml(pr, here, err) {
 <div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
 <div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
 <p><a class="b g" href="${here}/orcamento.pdf" target="_blank" rel="noopener">Ver orçamento completo (PDF)</a></p>${co.iban ? `<p class="n">Pagamento por transferência: IBAN ${hx(co.iban)}</p>` : ''}${co.terms ? `<p class="n">${hx(co.terms).replace(/\n/g, '<br>')}</p>` : ''}</div>
+${full.payments.length ? `<div class="c"><h2>Pagamentos</h2><table>${full.payments.map(y => `<tr><td>${hx(y.label)}<br><span class="n">${y.paid_at ? 'Pago em ' + fmtDate(y.paid_at) : 'Até ' + fmtDate(y.due_on)}</span></td><td>${E(y.amount_cents)} ${y.paid_at ? '✔' : y.due_on < new Date().toISOString().slice(0, 10) ? '(em atraso)' : ''}</td></tr>`).join('')}</table></div>` : ''}
 <div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div>
 ${pr.status === 'Cancelado' ? '' : `<div class="c"><h2>Contrato de aluguer</h2>${full.contract ? `<div class="ok">✔ Contrato assinado por ${hx(full.contract.signed_by)} em ${fmtDate(full.contract.signed_at.slice(0, 10))}.</div><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ver contrato assinado (PDF)</a></p>`
   : `<p class="n">Leia o contrato e assine com o dedo ou o rato.</p><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ler o contrato (PDF)</a></p>

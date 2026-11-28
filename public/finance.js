@@ -3,7 +3,7 @@
 S.fFilter = { status: '', pay: '', year: '' }; S.purchases = []; S.pNew = false; S.pForm = null;
 const PAY = { 'por faturar': 'Por faturar', 'faturado': 'Faturado', 'pago': 'Pago' };
 const payPill = s => `<span class="pill ${s === 'pago' ? 'good' : s === 'faturado' ? 'warn' : 'muted'}">${PAY[s] || s}</span>`;
-const finRow = p => ({ p, base: p.totals.base, total: p.totals.total, cost: p.totals.base - p.totals.profit, profit: p.totals.profit, margin: p.totals.margin_pct });
+const finRow = p => ({ p, base: p.totals.base, total: p.totals.total, cost: p.totals.base - p.totals.profit, profit: p.totals.profit, est: p.totals.profit_est, dev: p.totals.profit - p.totals.profit_est, margin: p.totals.margin_pct });
 
 /* Custo de uma compra repartido por meses (amortização): { 'AAAA-MM': cêntimos } */
 function buyAlloc(b) {
@@ -41,6 +41,7 @@ function viewFinance() {
     <div class="tile"><b>${eur(buyTotal)}</b><span>Compras de material no período (s/ IVA)</span></div>
     <div class="tile click" data-nav="compras"><b>${eur(owed)}</b><span>A pagar a fornecedores (s/ IVA)</span></div>
     <div class="tile"><b class="${sum(firm, 'profit') + loanBase - buyTotal < 0 ? 'bad' : ''}">${eur(sum(firm, 'profit') + loanBase - buyTotal)}</b><span>Lucro líquido (após compras)</span></div></div>
+  ${forecastCard()}
   ${payrollCard()}
   <div class="card"><h2>A tratar</h2><div class="tiles">
     <button class="tile click" data-nav="despesas"><b>${exPend.length}</b><span>Despesas por aprovar (${eur(exPend.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
@@ -50,13 +51,13 @@ function viewFinance() {
     <select id="fin-status" aria-label="Estado"><option value="">Todos os estados</option>${STATUSES_UI.filter(s => s !== 'Cancelado').map(s => `<option ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
     <select id="fin-pay" aria-label="Pagamento"><option value="">Todos os pagamentos</option>${Object.entries(PAY).map(([k, v]) => `<option value="${k}" ${f.pay === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     <select id="fin-year" aria-label="Ano"><option value="">Todos os anos</option>${years.map(y => `<option ${f.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
-    <div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total c/ IVA</th><th class="n">Custos</th><th class="n">Lucro</th><th class="n">Margem</th><th>Pagamento</th><th>Fatura</th></tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total c/ IVA</th><th class="n">Custos</th><th class="n">Lucro previsto</th><th class="n">Lucro real</th><th class="n">Desvio</th><th class="n">Margem</th><th>Pagamento</th><th>Fatura</th></tr></thead><tbody>
     ${shown.map(r => `<tr data-fin="${r.p.id}"><td class="click" data-cproj="${r.p.id}" tabindex="0"><b>${esc(r.p.name)}</b><br><span class="note">${esc(r.p.client)}</span></td><td>${fmt(r.p.start)} – ${fmt(r.p.end)}</td><td><span class="pill muted">${esc(r.p.status)}</span></td>
-      <td class="n">${eur(r.total)}</td><td class="n">${eur(r.cost)}</td><td class="n"><b class="${r.profit < 0 ? 'bad' : ''}">${eur(r.profit)}</b></td><td class="n">${String(r.margin).replace('.', ',')} %</td>
+      <td class="n">${eur(r.total)}</td><td class="n">${eur(r.cost)}</td><td class="n">${eur(r.est)}</td><td class="n"><b class="${r.profit < 0 ? 'bad' : ''}">${eur(r.profit)}</b></td><td class="n ${r.dev < 0 ? 'bad' : ''}">${r.dev ? (r.dev > 0 ? '+' : '') + eur(r.dev) : '—'}</td><td class="n">${String(r.margin).replace('.', ',')} %</td>
       <td><select data-fin-pay aria-label="Pagamento de ${esc(r.p.name)}">${Object.entries(PAY).map(([k, v]) => `<option value="${k}" ${r.p.pay_status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>${r.p.pay_status === 'pago' ? `<br><span class="note">em ${fmt(r.p.paid_at)}</span>` : ''}</td>
       <td><input data-fin-ref value="${esc(r.p.invoice_ref)}" placeholder="Nº da fatura" maxlength="60" size="12" aria-label="Fatura de ${esc(r.p.name)}">${r.p.moloni_export ? `<br><span class="note">Orçamento Moloni ${esc(r.p.moloni_export.number)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="9">Nenhum projeto.</td></tr>'}</tbody>
-    ${shown.length ? `<tfoot><tr><th colspan="3">Total (${shown.length})</th><th class="n">${eur(sum(shown, 'total'))}</th><th class="n">${eur(sum(shown, 'cost'))}</th><th class="n">${eur(sum(shown, 'profit'))}</th><th colspan="3"></th></tr></tfoot>` : ''}</table></div>
-    <p class="note">Escolha "Pago" quando o cliente liquidar; a data de hoje fica registada. Lucro dos projetos = faturação sem IVA menos custos de material externo, colaboradores, deslocações e despesas.</p></div>
+    ${shown.length ? `<tfoot><tr><th colspan="3">Total (${shown.length})</th><th class="n">${eur(sum(shown, 'total'))}</th><th class="n">${eur(sum(shown, 'cost'))}</th><th class="n">${eur(sum(shown, 'est'))}</th><th class="n">${eur(sum(shown, 'profit'))}</th><th class="n">${eur(sum(shown, 'dev'))}</th><th colspan="3"></th></tr></tfoot>` : ''}</table></div>
+    <p class="note">Escolha "Pago" quando o cliente liquidar; a data de hoje fica registada. Lucro previsto = o que o orçamento estima (material, equipa, deslocações); lucro real = depois de despesas aprovadas e prémios; desvio = diferença.</p></div>
   <div class="card"><h2>Por mês (projetos confirmados e efetuados pela data de início; compras repartidas pelos meses de amortização)</h2>${Object.keys(months).length ? `<div class="scroll"><table><thead><tr><th>Mês</th><th class="n">Projetos</th><th class="n">Faturação s/ IVA</th><th class="n">Custos</th><th class="n">Lucro projetos</th><th class="n">Avulsas</th><th class="n">Compras</th><th class="n">Lucro líquido</th></tr></thead><tbody>
     ${Object.keys(months).filter(m => months[m].n || months[m].avul || m <= todayIso().slice(0, 7)).sort().reverse().map(m => `<tr><td>${mname(m).replace(/^./, c => c.toUpperCase())}</td><td class="n">${months[m].n}</td><td class="n">${eur(months[m].base)}</td><td class="n">${eur(months[m].cost)}</td><td class="n">${eur(months[m].profit)}</td><td class="n">${eur(months[m].avul || 0)}</td><td class="n">${eur(months[m].buy)}</td><td class="n"><b>${eur(months[m].profit + (months[m].avul || 0) - months[m].buy)}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem projetos confirmados ou compras.</p>'}</div>`;
 }
