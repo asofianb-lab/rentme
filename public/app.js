@@ -795,7 +795,7 @@ function viewUsers() {
     <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label>
     <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
     <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label>
-    <label class="span2">Condições gerais do contrato de aluguer <button type="button" class="btn ghost small" data-act="contractDefault">Usar texto-modelo</button><textarea id="co-contract" rows="6" maxlength="6000" placeholder="Vazio = texto-modelo da app (revê-o com o teu advogado).">${esc(C.contract || '')}</textarea></label></div>
+    <label class="span2">Condições gerais do contrato de aluguer <button type="button" class="btn ghost small" data-act="contractDefault">Usar texto-modelo completo</button><textarea id="co-contract" rows="8" maxlength="8000" placeholder="Vazio = a app usa um texto-modelo que se adapta ao projeto (aluguer, serviços, artistas). Reveja-o com um advogado.">${esc(C.contract || '')}</textarea></label></div>
     <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
       <label class="btn ghost small" style="cursor:pointer">${C.has_logo ? 'Trocar logótipo' : 'Carregar logótipo'}<input id="co-logo" type="file" accept="image/png,image/jpeg" hidden></label>
       ${C.has_logo ? '<button class="btn ghost small danger" data-act="rmLogo">Remover logótipo</button>' : ''}</div>

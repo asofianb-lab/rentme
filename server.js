@@ -772,23 +772,37 @@ async function crewSheetPdf(p) {
   return Buffer.from(await pdf.save());
 }
 
-const CONTRACT_DEFAULT = `1. Objeto. O Locador aluga ao Cliente o material e/ou serviços descritos neste contrato, para o evento, local e datas indicados.
-2. Utilização. O material destina-se exclusivamente ao evento indicado e não pode ser cedido, subalugado nem usado noutro local sem autorização escrita do Locador. A operação de equipamento técnico deve ser feita por pessoas com formação adequada.
-3. Entrega e devolução. O material é conferido pelas duas partes na saída e na devolução. O Cliente devolve-o nas datas acordadas e no mesmo estado, salvo o desgaste normal de utilização.
-4. Responsabilidade. Desde a entrega até à devolução, o Cliente é responsável pelo material, incluindo perda, furto e danos, e deve repor ou reparar o que não for devolvido ou for devolvido danificado, ao valor de reposição ou de reparação.
-5. Atraso na devolução. Cada dia de atraso na devolução é faturado ao preço de aluguer diário do material em atraso.
-6. Pagamento. O pagamento segue as condições do orçamento. A falta de pagamento nos prazos acordados permite ao Locador suspender o fornecimento.
-7. Cancelamento. O cancelamento pelo Cliente deve ser comunicado por escrito. Podem ser cobrados os custos já incorridos e uma parte do valor contratado, conforme as condições do orçamento.
-8. Seguro e riscos. O Cliente deve garantir que o local é seguro e adequado ao material, incluindo alimentação elétrica, estabilidade e condições meteorológicas.
-9. Dados pessoais. As partes tratam os dados pessoais trocados para execução do contrato, nos termos da lei aplicável.
-10. Lei e foro. Aplica-se a lei portuguesa. Para qualquer litígio é competente o tribunal da comarca da sede do Locador.`;
-const contractClauses = () => coInfo().contract || CONTRACT_DEFAULT;
+/* Texto-modelo das condições gerais: cláusulas por tipo (aluguer, serviços, artistas); só entram as que se aplicam ao projeto. Genérico: deve ser revisto por um advogado. */
+const CLAUSES = {
+  objeto: ['Objeto', 'O Locador fornece ao Cliente, para o evento, local e datas indicados neste contrato, o material e/ou os serviços descritos, nas condições do orçamento aceite, que faz parte integrante deste contrato.'],
+  uso: ['Utilização do material', 'O material destina-se exclusivamente ao evento indicado e não pode ser cedido, subalugado nem usado noutro local ou data sem autorização escrita do Locador. O equipamento técnico deve ser operado por pessoas com formação adequada, salvo se a operação estiver incluída nos serviços contratados.'],
+  entrega: ['Entrega, recolha e devolução', 'O material é conferido pelas duas partes na saída e na devolução. O Cliente devolve-o nas datas e locais acordados, limpo e no mesmo estado, salvo o desgaste normal de utilização. Quando o transporte for do Locador, o Cliente assegura acessos, estacionamento e condições seguras de carga e descarga.'],
+  danos: ['Responsabilidade pelo material', 'Desde a entrega até à devolução, o Cliente responde pelo material, incluindo perda, furto, roubo e danos, e deve repor ou reparar o que não for devolvido ou for devolvido danificado, ao valor de reposição ou de reparação indicado pelo Locador. Os danos causados por mau uso, queda de líquidos, chuva ou vandalismo não se consideram desgaste normal.'],
+  atraso: ['Atraso na devolução', 'Cada dia de atraso na devolução é faturado ao preço de aluguer diário do material em atraso, sem prejuízo de outras indemnizações devidas, designadamente por reservas posteriores comprometidas.'],
+  servicos: ['Prestação de serviços', 'O Locador presta os serviços contratados (montagem, operação técnica, produção, desmontagem ou outros descritos) com pessoal qualificado e com os meios adequados, obrigando-se a atuar com diligência e profissionalismo, mas não garantindo resultados que dependam de terceiros ou de condições fora do seu controlo.'],
+  cliente: ['Obrigações do Cliente nos serviços', 'O Cliente assegura, a expensas suas: o acesso ao local nos horários combinados; alimentação elétrica adequada e segura; condições de segurança do local e do público; licenças, autorizações e taxas necessárias (incluindo direitos de autor); estacionamento para viaturas; e, quando previstos no projeto, alojamento e refeições da equipa.'],
+  horas: ['Horários e tempo extra', 'Os serviços decorrem nos horários acordados. O tempo adicional solicitado pelo Cliente, ou causado por atrasos que não sejam da responsabilidade do Locador, é faturado ao preço da tabela em vigor ou, na falta dela, em proporção do valor diário contratado.'],
+  subcontrata: ['Subcontratação', 'O Locador pode recorrer a colaboradores independentes e a terceiros para executar o contrato, mantendo-se responsável perante o Cliente.'],
+  artistas: ['Artistas e espetáculos', 'A contratação de artistas fica sujeita às condições deles (cachet, rider técnico, camarins, transporte e dormidas) comunicadas ao Cliente, que as aceita. O Cliente é responsável pelo licenciamento do espetáculo e pelos direitos de autor e conexos devidos. O Locador atua na contratação e coordenação do artista e não responde por cancelamentos por doença, acidente ou força maior, procurando uma substituição equivalente ou o reembolso do valor pago pelo artista não prestado.'],
+  pagamento: ['Pagamento', 'O pagamento segue as condições indicadas neste contrato e no orçamento. A falta de pagamento nos prazos acordados permite ao Locador suspender o fornecimento ou a prestação dos serviços e cobrar juros de mora à taxa legal aplicável às transações comerciais.'],
+  cancel: ['Cancelamento e alterações', 'O cancelamento pelo Cliente deve ser comunicado por escrito. Salvo condições diferentes no orçamento: com mais de 30 dias de antecedência, são cobrados apenas os custos já incorridos; entre 30 e 8 dias, 50% do valor contratado; com menos de 8 dias, 100% dos serviços e artistas e 50% do aluguer de material. As alterações ao contrato só são válidas se confirmadas por escrito pelas duas partes.'],
+  risco: ['Segurança, seguros e riscos do local', 'O Cliente garante que o local é adequado e seguro para o material e para o público, incluindo estabilidade do piso, cobertura em caso de chuva ou vento e proteção contra furto. Cada parte mantém os seguros exigidos por lei; o Cliente deve segurar o material contra furto e danos quando tal for acordado ou exigido pelo Locador.'],
+  forca: ['Força maior', 'Nenhuma das partes responde pelo incumprimento causado por eventos fora do seu controlo razoável (por exemplo, fenómenos meteorológicos extremos, decisões de autoridades, falhas de energia, greves, doença súbita). A parte afetada informa a outra logo que possível e as partes procuram uma data ou solução alternativa; se não for possível, são devidos apenas os custos já incorridos.'],
+  limite: ['Limitação de responsabilidade', 'Salvo dolo ou culpa grave, a responsabilidade do Locador fica limitada ao valor total deste contrato e exclui lucros cessantes e danos indiretos, nomeadamente a perda de receitas do evento.'],
+  dados: ['Dados pessoais', 'As partes tratam os dados pessoais trocados para execução deste contrato nos termos do Regulamento Geral sobre a Proteção de Dados e da lei aplicável, usando-os apenas para esse fim.'],
+  foro: ['Lei e foro', 'Aplica-se a lei portuguesa. Para qualquer litígio é competente o tribunal da comarca da sede do Locador, com renúncia a qualquer outro.'],
+};
+const clausesFor = kinds => { const order = ['objeto', ...kinds.filter(k => k !== 'objeto'), 'pagamento', 'cancel', 'risco', 'forca', 'limite', 'dados', 'foro']; return order.map((k, i) => `${i + 1}. ${CLAUSES[k][0]}. ${CLAUSES[k][1]}`).join('\n'); };
+const CONTRACT_DEFAULT = clausesFor(['uso', 'entrega', 'danos', 'atraso', 'servicos', 'cliente', 'horas', 'subcontrata', 'artistas']);   // versão completa, para o botão "Usar texto-modelo"
+const contractKinds = full => [...(full.lines.length ? ['uso', 'entrega', 'danos', 'atraso'] : []), ...(full.crew.length || full.trips.length ? ['servicos', 'cliente', 'horas', 'subcontrata'] : []), ...(full.artists.length ? ['artistas'] : [])];
+const contractClauses = full => coInfo().contract || clausesFor(full ? contractKinds(full) : ['uso', 'entrega', 'danos', 'atraso']);
+const contractTitle = full => full.lines.length && (full.crew.length || full.artists.length) ? 'Contrato de aluguer e prestação de serviços' : full.lines.length ? 'Contrato de aluguer' : 'Contrato de prestação de serviços';
 const ctrHash = (p, full, clauses) => sha(JSON.stringify([p.id, p.name, p.client, p.start, p.end, p.location, full.totals.total, full.lines.map(l => [l.item_id, l.qty]), clauses])).slice(0, 16);
 
 async function contractPdf(p) {
   const full = fullProject(p), t = full.totals, ci = coInfo();
   const sig = db.prepare('SELECT * FROM contract_signatures WHERE project_id=?').get(p.id);
-  const clauses = sig ? sig.clauses : contractClauses();
+  const clauses = sig ? sig.clauses : contractClauses(full);
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
@@ -799,7 +813,7 @@ async function contractPdf(p) {
   const para = (s, size = 10, f = font, color = ink, gap = 13) => { for (const l of wrap(s, W - 2 * M, size, f)) { ensure(gap + 4); put(l, M, size, f, color); y -= gap; } };
   const head = label => { ensure(50); y -= 8; put(label, M, 11, bold); y -= 5; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: grey }); y -= 14; };
   y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put('Contrato de aluguer', M, 22, bold); y -= 26;
+  put(contractTitle(full), M - 0, W - 2 * M > 480 && contractTitle(full).length > 30 ? 18 : 22, bold); y -= 26;
   put(`Processo: ${p.name}`, M, 11, bold); y -= 18;
   head('Partes');
   para(`LOCADOR: ${companyName()}${ci.vat ? ', NIF ' + ci.vat : ''}${ci.address ? ', ' + ci.address : ''}.`);
@@ -844,7 +858,7 @@ function signContract(p, { name, signature, ip, via }) {
   need(m && m[1].length <= 400000, 'Assinatura inválida.');
   const png = Buffer.from(m[1], 'base64');
   need(png.length > 200 && png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'Assinatura inválida.');
-  const clauses = contractClauses(), full = fullProject(p), now = new Date().toISOString();
+  const full = fullProject(p), clauses = contractClauses(full), now = new Date().toISOString();
   db.prepare('INSERT INTO contract_signatures(project_id,signed_by,signed_at,ip,via,clauses,hash,png) VALUES(?,?,?,?,?,?,?,?)').run(p.id, name.trim(), now, String(ip || '').slice(0, 60), via, clauses, ctrHash(p, full, clauses), png);
   db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, name.trim(), via === 'portal' ? 'cliente' : 'equipa', 'POST', `/projects/${p.id}/contrato-assinado`, 200);
 }
@@ -1772,7 +1786,7 @@ async function api(req, res, url) {
       master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), als.getStore().id);
       als.getStore().name = body.name.trim();
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 6000));
+      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 8000));
       return send(res, 200, { ok: true });
     }
   }
