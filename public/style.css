@@ -224,3 +224,4 @@ html[data-theme=light] .ccell.out{background:rgba(0,0,0,.03)}
 .clegend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
 @media(max-width:640px){.cev i{display:none}.cnum small{display:none}.chead div{padding:6px 2px;text-align:center}}
 b.bad{color:var(--bad)}
+.thumb.ph{background:var(--surface2)}

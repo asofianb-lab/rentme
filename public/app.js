@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -300,7 +300,7 @@ function applyScan() {
   if (SCAN.c && S.me.slug && SCAN.c !== S.me.slug) { toast('Este QR pertence a outra empresa.'); return; }
   const it = S.items.find(x => x.id === SCAN.i);
   if (!it) { toast('Artigo não encontrado.'); return; }
-  S.view = 'inventario'; S.search = it.name; S.cat = 'Todas'; S.scanned = { id: it.id, u: SCAN.u };
+  S.view = 'inventario'; S.search = it.name; S.cat = 'Todas'; S.scanned = { id: it.id, u: SCAN.u }; S.invSel = it.id;
   toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}`);
 }
 
@@ -316,12 +316,36 @@ function invDetail(i) {
   const from = S.invFrom || todayIso(), to = S.invTo && S.invTo >= from ? S.invTo : from, a = invAvail(i, from, to);
   const strip = Array.from({ length: 14 }, (_, k) => { const d = isoAdd(from, k), x = invAvail(i, d, d); const cls = x.free < 0 ? 'full' : x.used === 0 ? 'free' : x.used / Math.max(x.total, 1) >= .7 ? 'mid' : 'free';
     return `<div class="day ${cls}"><b>${new Date(d + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })}</b><span class="q">${x.free}</span> <span class="note">livres</span></div>`; }).join('');
-  return `<div class="card" id="inv-detail"><div class="row" style="justify-content:space-between"><h2>${esc(i.name)} · disponibilidade</h2><button class="btn ghost small" data-invact="close">Fechar</button></div>
+  return `<div class="card" id="inv-detail"><h2>Disponibilidade por datas</h2>
     <div class="row" style="margin:8px 0 14px"><label>De <input type="date" id="inv-from" value="${from}"></label><label>Até <input type="date" id="inv-to" value="${to}" min="${from}"></label></div>
     <div class="tiles"><div class="tile"><b>${a.total}</b><span>Total alugável${i.kind === 'simple' ? ' (solto)' : ''}</span></div><div class="tile"><b>${a.used}</b><span>Reservado no período</span></div><div class="tile"><b class="${a.free < 0 ? 'bad' : ''}">${a.free}</b><span>Livre no período</span></div></div>
     ${a.uses.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Quantidade</th></tr></thead><tbody>${a.uses.map(u => `<tr class="click" data-cproj="${u.p.id}" tabindex="0"><td><b>${esc(u.p.name)}</b><br><span class="note">${esc(u.p.client)}</span></td><td>${fmt(u.p.start)} – ${fmt(u.p.end)}</td><td><span class="pill muted">${esc(u.p.status)}</span></td><td class="n">${u.qty}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Nenhum projeto usa este material no período.</p>'}
     <h3 style="margin:16px 0 8px;font-size:.8rem;color:var(--muted)">Próximos 14 dias a partir de ${fmt(from)}</h3><div class="cal">${strip}</div>
     <p class="note">Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado.${i.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
+}
+function viewItemDetail(i, { admin, money, avail, iFrom, iTo, reserved }) {
+  const multi = intWh().length > 1, ed = S.iEdit && admin;
+  const total = i.kind === 'kit' ? null : Object.values(i.stock).reduce((s, n) => s + n, 0);
+  const row = (label, view, editor) => `<tr><th>${label}</th><td>${ed && editor !== undefined ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
+  const a = avail && i.kind !== 'kit' ? invAvail(i, iFrom, iTo) : null;
+  const img = i.has_image ? `<img class="thumb" style="width:72px;height:72px" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="">` : '';
+  return `<div class="head"><div><p><button class="btn ghost small" data-invact="close">← Inventário</button></p><h1>${esc(i.name)}</h1><p class="note">${esc(i.cat)} · ${kindLabel[i.kind]}${i.open_faults ? ` · <span class="pill bad">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</p></div>
+    <div class="row"><button class="btn ghost" data-fault="${i.id}">Reportar avaria</button>${admin ? `<button class="btn ghost" data-qr="${i.id}">Etiqueta QR</button><button class="btn ghost danger" data-delitem="${i.id}">Apagar</button>` : ''}</div></div>
+  <div class="tiles">${total === null ? '' : `<div class="tile"><b>${total}</b><span>Em stock</span></div>`}${i.kind === 'simple' ? `<div class="tile"><b>${i.usable}</b><span>Alugável solto</span></div>` : ''}
+    ${money && i.kind !== 'kit' ? `<div class="tile"><b>${reserved(i.id)}</b><span>Reservado (todos os projetos)</span></div>` : ''}${money ? `<div class="tile"><b>${eur(i.price_cents)}</b><span>Preço por dia</span></div>` : ''}</div>
+  ${a ? invDetail(i) : ''}
+  <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do material</h2>${admin ? (S.iEdit ? '<div class="row"><button class="btn" data-iact="save">Guardar</button><button class="btn ghost" data-iact="cancel">Cancelar</button></div>' : '<button class="btn" data-iact="edit">Editar</button>') : ''}</div>
+    <table class="kv" data-idetail="${i.id}"><tbody>
+    ${row('Nome', esc(i.name), `<input data-f="name" value="${esc(i.name)}" maxlength="200">`)}
+    ${row('Categoria', esc(i.cat), `<select data-f="category_id">${catOptions(i.category_id)}</select>`)}
+    ${row('Tipo', kindLabel[i.kind])}
+    ${i.kind === 'kit' ? '' : row('Stock', intWh().map(w => (multi ? esc(w.name) + ': ' : '') + (i.stock[w.id] || 0)).join('<br>'), intWh().map(w => `<label style="display:inline-flex;gap:6px;align-items:center;margin-right:12px">${multi ? esc(w.name) : ''}<input data-f="stock" data-wid="${w.id}" class="num" type="number" min="0" value="${i.stock[w.id] || 0}"></label>`).join(''))}
+    ${i.kind === 'simple' ? '' : row(i.kind === 'case' ? 'Conteúdo de cada caixa' : 'Conteúdo do kit', esc(contentText(i.content)))}
+    ${money ? row('Preço por dia', eur(i.price_cents), `<input data-f="price" class="num" type="number" min="0" step="0.01" value="${(i.price_cents / 100).toFixed(2)}"> €`) : ''}
+    ${money ? row('Custo interno por dia', eur(i.cost_cents), `<input data-f="cost" class="num" type="number" min="0" step="0.01" value="${(i.cost_cents / 100).toFixed(2)}"> €`) : ''}
+    ${money ? row('Regra de dias', i.day_rule ? esc(ruleText(i.day_rule)) + ` · dia extra ${String(i.day_extra).replace('.', ',')}×` : '', `<input data-f="day_rule" value="${esc((i.day_rule || '').replace(/\./g, ',').replace(/;/g, '; '))}" placeholder="ex.: 1; 1,7; 2,2"> <span class="note">Dia extra</span> <input data-f="day_extra" class="num" type="number" min="0" step="0.01" value="${i.day_extra}">`) : ''}
+    ${admin || img ? `<tr><th>Imagem</th><td>${img}${admin ? `<button type="button" class="btn ghost small" data-img="${i.id}">${i.has_image ? 'Mudar imagem' : 'Adicionar imagem'}</button>` : ''}</td></tr>` : ''}
+    </tbody></table></div>`;
 }
 function viewInventory() {
   const admin = S.me.role === 'admin', F = S.form, money = S.me.role !== 'funcionario';
@@ -331,34 +355,25 @@ function viewInventory() {
   const simples = S.items.filter(i => i.kind === 'simple');
   const avail = S.me.role !== 'funcionario', selItem = avail && S.invSel && S.items.find(i => i.id === S.invSel && i.kind !== 'kit');
   const iFrom = S.invFrom || todayIso(), iTo = S.invTo && S.invTo >= iFrom ? S.invTo : iFrom;
-  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div></div>
+  if (S.invSel) { const si = S.items.find(i => i.id === S.invSel); if (si) return viewItemDetail(si, { admin, money, avail, iFrom, iTo, reserved }); }
+  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div>${admin ? '<button class="btn" data-iact="new">Novo material</button>' : ''}</div>
   <div class="tiles"><div class="tile"><b>${S.items.length}</b><span>Referências</span></div><div class="tile"><b>${S.items.filter(i => i.kind === 'case').length}</b><span>Caixas</span></div>
     <div class="tile"><b>${S.items.filter(i => i.kind === 'kit').length}</b><span>Kits</span></div></div>
-  ${selItem ? invDetail(selItem) : ''}
   <div class="card"><div class="tools"><input type="search" id="search" placeholder="Pesquisar material" value="${esc(S.search)}" aria-label="Pesquisar material">
     <select id="cat" aria-label="Categoria">${cats.map(c => `<option ${c === S.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     ${avail ? `<label class="note">Datas: <input type="date" id="inv-from2" value="${iFrom}" aria-label="Data inicial"> a <input type="date" id="inv-to2" value="${iTo}" min="${iFrom}" aria-label="Data final"></label>` : ''}
     ${S.me.role !== 'funcionario' ? '<button class="btn ghost" data-act="labelsList">Etiquetas QR da lista</button>' : ''}</div>
-    <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${avail ? `<th class="n">Livre ${iFrom === iTo ? fmt(iFrom) : fmt(iFrom) + '–' + fmt(iTo)}</th>` : ''}${money ? '<th class="n">Reservado</th><th class="n">€/dia</th><th class="n">Custo/dia</th>' : ''}${admin ? '<th></th>' : ''}</tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${avail ? `<th class="n">Livre ${iFrom === iTo ? fmt(iFrom) : fmt(iFrom) + '–' + fmt(iTo)}</th>` : ''}${money ? '<th class="n">Reservado</th><th class="n">€/dia</th>' : ''}</tr></thead><tbody>
     ${list.map(i => {
-      const rule = admin ? `<br><input data-f="day_rule" class="wide" value="${esc((i.day_rule || '').replace(/\./g, ',').replace(/;/g, '; '))}" placeholder="Regra de dias, ex.: 1; 1,7; 2,2" aria-label="Regra de dias de ${esc(i.name)}"> <span class="note">Dia extra</span> <input data-f="day_extra" class="num" type="number" min="0" step="0.01" value="${i.day_extra}" aria-label="Dia extra de ${esc(i.name)}" title="Multiplicador de cada dia além da regra">`
-        : (i.day_rule ? `<br><span class="note">Tarifa: ${esc(ruleText(i.day_rule))}</span>` : '');
-      const sub = i.kind === 'simple' ? '' : `<br><span class="note">${i.kind === 'case' ? 'Sai inteira, com' : 'Adiciona'}: ${esc(contentText(i.content))}</span>`;
-      const multi = intWh().length > 1;
-      const stock = i.kind === 'kit' ? '—' : intWh().map(w => (multi ? `<span class="note">${esc(w.name)}</span> ` : '') + (admin ? `<input data-f="stock" data-wid="${w.id}" class="num" type="number" min="0" value="${i.stock[w.id] || 0}" aria-label="Stock em ${esc(w.name)}">` : (i.stock[w.id] || 0))).join('<br>');
-      const usableTxt = i.kind !== 'simple' ? '—' : multi ? `${i.usable}<br>${intWh().map(w => `<span class="note">${esc(w.name)}: ${i.usable_by[w.id]}</span>`).join('<br>')}` : i.usable;
-      const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" ${i.image_credit ? `title="${esc(i.image_credit)}"` : ''}>` : '';
-      const imgBtn = admin ? `<button type="button" class="thumbbtn" data-img="${i.id}" aria-label="Imagem de ${esc(i.name)}">${img || '<span>+ foto</span>'}</button>` : img;
-      return `<tr data-item="${i.id}" ${S.scanned?.id === i.id || (avail && S.invSel === i.id) ? 'class="sel"' : ''}><td><div class="namecell">${imgBtn}<div>${admin ? `<input data-f="name" value="${esc(i.name)}" aria-label="Nome"> <select data-f="category_id" aria-label="Categoria de ${esc(i.name)}">${catOptions(i.category_id)}</select>` : esc(i.name) + `<br><span class="note">${esc(i.cat)}</span>`}${rule}${sub}<div class="row" style="margin-top:4px">${i.open_faults ? `<span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}<button type="button" class="btn ghost small" data-fault="${i.id}">Reportar avaria</button></div></div></div></td>
+      const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="">` : '<span class="thumb ph"></span>';
+      const total = i.kind === 'kit' ? '—' : Object.values(i.stock).reduce((s, n) => s + n, 0);
+      return `<tr class="click ${S.scanned?.id === i.id ? 'sel' : ''}" data-item="${i.id}" tabindex="0"><td><div class="namecell">${img}<div><b>${esc(i.name)}</b><br><span class="note">${esc(i.cat)}</span>${i.open_faults ? ` <span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</div></div></td>
       <td><span class="pill ${i.kind === 'simple' ? 'muted' : i.kind === 'case' ? 'warn' : 'good'}">${kindLabel[i.kind]}</span></td>
-      <td class="n">${stock}</td><td class="n">${usableTxt}</td>${avail ? `<td class="n">${i.kind === 'kit' ? '—' : (f => `<b class="${f < 0 ? 'bad' : ''}">${f}</b>`)(invAvail(i, iFrom, iTo).free)}</td>` : ''}${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td>` : ''}
- ${money ? `<td class="n">${admin ? `<input data-f="price" class="num" type="number" min="0" step="0.01" value="${(i.price_cents / 100).toFixed(2)}" aria-label="Preço por dia">` : eur(i.price_cents)}</td>
-      <td class="n">${admin ? `<input data-f="cost" class="num" type="number" min="0" step="0.01" value="${(i.cost_cents / 100).toFixed(2)}" aria-label="Custo interno por dia">` : eur(i.cost_cents)}</td>` : ''}
-      ${admin ? `<td><div class="row"><button class="btn ghost small" data-qr="${i.id}" title="Etiqueta QR">QR</button><button class="btn ghost small danger" data-delitem="${i.id}">Apagar</button></div></td>` : ''}</tr>`;
-    }).join('') || '<tr><td colspan="9">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
+      <td class="n">${total}</td><td class="n">${i.kind !== 'simple' ? '—' : i.usable}</td>${avail ? `<td class="n">${i.kind === 'kit' ? '—' : (f => `<b class="${f < 0 ? 'bad' : ''}">${f}</b>`)(invAvail(i, iFrom, iTo).free)}</td>` : ''}${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td><td class="n">${eur(i.price_cents)}</td>` : ''}</tr>`;
+    }).join('') || '<tr><td colspan="7">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
     <p class="note">Caixa: as unidades que lá vivem deixam de estar disponíveis soltas, e a caixa reserva-se como um só artigo. Kit: não tem stock próprio; ao adicioná-lo a um projeto entra o conteúdo, que pode ser ajustado.</p>
     ${money ? extInventoryCard(admin) : ''}
-    ${admin ? categoriesCard() + `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Adicionar ao inventário</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
+    ${admin ? categoriesCard() + (S.iNew ? `<div class="card" style="margin-top:16px;background:var(--bg)" id="new-item"><h2>Novo material</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
       <label>Nome<input id="n-name" value="${esc(F.name)}"></label>
 <label>Categoria<select id="n-cat" ${S.categories.length ? '' : 'disabled'}>${catOptions(F.category_id || S.categories[0]?.id)}</select></label>
       <div class="span2 sugrow">${F.sugg?.length ? `<span class="note">Imagem (opcional): escolha uma sugestão</span><div class="sugs">${thumbStrip(F.sugg, F.image?.url, 'data-ns')}</div>` : (F.name && F.sugg ? '<span class="note">Sem imagens encontradas para este nome.</span>' : '')}</div>
@@ -373,7 +388,7 @@ function viewInventory() {
         <ul>${F.content.map((c, k) => `<li>${c.qty}× ${esc(item(c.child_id)?.name)} <button class="btn ghost small danger" data-rmcontent="${k}">Retirar</button></li>`).join('') || '<li class="note">Ainda vazio.</li>'}</ul>
         <div class="tools"><select id="c-item" aria-label="Artigo do conteúdo">${simples.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select>
           <input id="c-qty" type="number" class="num" min="1" value="1" aria-label="Quantidade no conteúdo"><button class="btn ghost" data-act="addContent">Juntar ao conteúdo</button></div></div>`}
-      <button class="btn" data-act="addItem" style="margin-top:12px" ${S.categories.length ? '' : 'disabled'}>Adicionar</button></div>` : ''}</div>`;
+      <div class="row" style="margin-top:12px"><button class="btn" data-act="addItem" ${S.categories.length ? '' : 'disabled'}>Adicionar</button><button class="btn ghost" data-iact="newcancel">Cancelar</button></div></div>` : '') : ''}</div>`;
 }
 
 /* Inventário de cada empresa externa: o que tem e quanto nos cobra por dia (informativo, não bloqueia) */
@@ -759,10 +774,22 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-iact],[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
-  if (t.dataset.invact) { S.invSel = null; return render(); }
+  if (t.dataset.iact) {
+    const A = t.dataset.iact;
+    if (A === 'new') { S.iNew = true; render(); const n = $('#n-name'); n?.scrollIntoView({ block: 'center' }); n?.focus(); return; }
+    if (A === 'newcancel') { S.iNew = false; return render(); }
+    if (A === 'edit') { S.iEdit = true; return render(); }
+    if (A === 'cancel') { S.iEdit = false; return render(); }
+    const box = document.querySelector('[data-idetail]'), it = item(+box.dataset.idetail), g = f => box.querySelector(`[data-f=${f}]`)?.value;
+    return act(async () => {
+      await api('PUT', `/api/items/${it.id}`, { name: g('name'), category_id: +g('category_id') || it.category_id, kind: it.kind, stock: it.kind === 'kit' ? undefined : Object.fromEntries([...box.querySelectorAll('[data-f=stock]')].map(x => [x.dataset.wid, parseInt(x.value) || 0])), price_cents: euros(g('price')) || 0, cost_cents: euros(g('cost')) || 0, day_rule: g('day_rule') ?? it.day_rule, day_extra: num(g('day_extra')) ?? it.day_extra });
+      S.iEdit = false; toast('Material guardado.');
+    });
+  }
+  if (t.dataset.invact) { S.invSel = null; S.iEdit = false; return render(); }
   if (t.dataset.calact) {
     const A = t.dataset.calact, m = S.calMode || 'mes', cur = S.calDate || todayIso();
     if (A === 'mes' || A === 'semana') S.calMode = A;
@@ -820,7 +847,7 @@ document.addEventListener('click', e => {
   if (t.dataset.cshow) { S.cSel = +t.dataset.cshow; S.cEdit = false; return render(); }
   if (t.dataset.cback) { S.cSel = null; S.cEdit = false; return render(); }
   if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; return render(); }
-  if (t.dataset.nav) { S.sSel = null; S.sEdit = false; S.aSel = null; S.aEdit = false; S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.nav) { S.invSel = null; S.iEdit = false; S.sSel = null; S.sEdit = false; S.aSel = null; S.aEdit = false; S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
   if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
   if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
   if (t.dataset.catadd !== undefined) {
@@ -838,7 +865,7 @@ document.addEventListener('click', e => {
       it.has_image ? () => act(async () => { await api('DELETE', `/api/items/${it.id}/image`); }) : null);
   }
   if (t.dataset.ns) { const r = S.form.sugg[+t.dataset.ns]; S.form.image = S.form.image?.url === r.url ? null : r; return render(); }
-  if (t.dataset.catitem) { S.form.category_id = t.dataset.catitem; render(); const n = $('#n-name'); n.scrollIntoView({ block: 'center' }); n.focus(); return; }
+  if (t.dataset.catitem) { S.form.category_id = t.dataset.catitem; S.iNew = true; render(); const n = $('#n-name'); n.scrollIntoView({ block: 'center' }); n.focus(); return; }
   if (t.dataset.catdel) { if (confirm('Apagar esta categoria?')) act(() => api('DELETE', `/api/categories/${t.dataset.catdel}`)); return; }
   if (t.dataset.rmtrip) return act(() => api('DELETE', `/api/projects/${pid}/trips/${t.dataset.rmtrip}`));
   if (t.dataset.rmcrew) return act(() => api('DELETE', `/api/projects/${pid}/employees/${t.dataset.rmcrew}`));
@@ -885,7 +912,7 @@ document.addEventListener('click', e => {
       const F = S.form;
       const created = await api('POST', '/api/items', { name: F.name, category_id: +(F.category_id || S.categories[0]?.id) || 0, kind: F.kind, stock: Object.fromEntries(intWh().map((w, k) => [w.id, parseInt((F.stock || {})[w.id] ?? (k === 0 ? 1 : 0)) || 0])), price_cents: euros(F.price) || 0, cost_cents: euros(F.cost) || 0, day_rule: F.rule, day_extra: num(F.extra) ?? 1, content: F.content });
       if (F.image) { try { await api('PUT', `/api/items/${created.id}/image`, { url: F.image.url, credit: F.image.credit }); } catch (e) { toast('Artigo criado, mas a imagem falhou: ' + e.message); } }
-      S.form = { name: '', category_id: F.category_id, kind: 'simple', stock: {}, price: '10', cost: '0', rule: '', extra: '1', content: [] };
+      S.iNew = false; S.form = { name: '', category_id: F.category_id, kind: 'simple', stock: {}, price: '10', cost: '0', rule: '', extra: '1', content: [] };
     }),
     labelsList: () => { const q = S.search.toLowerCase(); const l = S.items.filter(i => (S.cat === 'Todas' || i.cat === S.cat || i.cat.startsWith(S.cat + ' > ')) && i.name.toLowerCase().includes(q)); if (!l.length) return toast('Não há artigos na lista.'); openLabelDialog(l.map(i => i.id), `${l.length} artigo(s) da lista atual`); },
     addFault: () => act(async () => {
@@ -931,11 +958,9 @@ document.addEventListener('click', e => {
   })[t.dataset.act]?.();
 });
 document.addEventListener('click', e => {
-  const r = e.target.closest?.('tr[data-item]'); if (!r || S.view !== 'inventario' || S.me.role === 'funcionario') return;
-  if (e.target.closest('input,select,textarea,button,a,img,label')) return;
-  const id = +r.dataset.item, it = S.items.find(i => i.id === id); if (!it || it.kind === 'kit') return;
-  S.invSel = S.invSel === id ? null : id; render();
-  if (S.invSel) $('#inv-detail')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const r = e.target.closest?.('tr[data-item]'); if (!r || S.view !== 'inventario' || S.invSel) return;
+  if (e.target.closest('input,select,textarea,button,a,label')) return;
+  S.invSel = +r.dataset.item; S.iEdit = false; render(); window.scrollTo(0, 0);
 });
 document.addEventListener('keydown', e => {
   const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj],[data-sshow],[data-sproj]');
