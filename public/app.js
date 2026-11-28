@@ -48,7 +48,7 @@ async function load() {
     if (S.myProjId) S.myProj = await api('GET', '/api/my-projects/' + S.myProjId).catch(() => { S.myProjId = null; return null; });
     applyScan(); return;
   }
-  await loadChecks(); await loadLoans(); await loadPartners(); S.alerts = await api('GET', '/api/alerts').catch(() => []);
+  await loadChecks(); await loadLoans(); await loadPartners(); S.billing = S.me.role === 'admin' ? await api('GET', '/api/billing').catch(() => null) : null; S.alerts = await api('GET', '/api/alerts').catch(() => []);
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
@@ -774,6 +774,8 @@ function portalBlock(p) {
 function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
+  ${S.billing && S.billing.plan ? `<div class="card"><h2>Subscrição</h2><p>Plano <b>${esc(S.billing.plan)}</b> · ${({ active: 'ativa', trialing: 'em período de teste', past_due: 'pagamento em atraso', canceled: 'cancelada' })[S.billing.status] || esc(S.billing.status)}${S.billing.period_end ? ` · renova ou termina em ${fmt(S.billing.period_end)}` : ''}</p>
+    <p class="note">${S.billing.users} de ${S.billing.max_users || 'ilimitados'} utilizadores.</p>${S.billing.manage ? '<button class="btn ghost" data-act="billing">Gerir subscrição e faturas</button>' : ''}</div>` : ''}
   <div class="card"><h2>A minha empresa</h2><p class="note">O nome, o logótipo e os dados aparecem no topo dos orçamentos e das folhas de processo.</p>
     <div class="grid2"><label class="span2">Nome da empresa<input id="co-name" value="${esc(C.name || '')}" maxlength="100"></label>
     <label class="span2">Morada<input id="co-address" value="${esc(C.address || '')}" maxlength="200"></label>
@@ -879,7 +881,7 @@ function renderLogin() {
   $('#root').innerHTML = `<canvas id="loginbg" aria-hidden="true"></canvas><div class="login"><img class="loginlogo" src="/logo.svg" alt="RentMe" width="230"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
     <label>Palavra-passe<input id="l-pw" type="password" autocomplete="current-password" required></label>
     <label id="l-co-wrap" ${S.needCo ? '' : 'hidden'}>Código da empresa<input id="l-co" autocomplete="organization" autocapitalize="none" value="${esc(S.coCode || '')}"></label>
-    <div class="err" id="l-err" role="alert">${esc(S.showErr)}</div><button class="btn" type="submit">Entrar</button></form></div>`;
+    <div class="err" id="l-err" role="alert">${esc(S.showErr)}</div><button class="btn" type="submit">Entrar</button></form><p class="note" style="margin-top:14px"><a href="/precos.html">Ainda não tem conta? Ver preços e registar a empresa</a></p></div>`;
   $('#login').onsubmit = async e => {
     e.preventDefault();
     try { S.me = await api('POST', '/api/login', { email: $('#l-email').value, password: $('#l-pw').value, company: $('#l-co').value }); S.showErr = ''; S.needCo = false; await load(); render(); }
@@ -1064,6 +1066,7 @@ document.addEventListener('click', e => {
       const url = `${location.origin}/c/${S.me.slug}/${p.portal_token}`;
       window.open(`https://wa.me/${d}?text=${encodeURIComponent(`Olá! Pode ver o orçamento "${p.name}" e aprová-lo online aqui: ${url}`)}`, '_blank', 'noopener');
     },
+    billing: () => act(async () => { const r = await api('POST', '/api/billing/portal'); location.href = r.url; }),
     copyPortal: () => { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); },
     ical: () => act(async () => { S.ical = (await api('POST', '/api/ical', { enable: t.dataset.on === '1' })).token; }),
     importCsv: () => act(async () => {

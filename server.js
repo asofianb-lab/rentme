@@ -907,6 +907,71 @@ function ensurePartnerRecords(slug, name) {
   if (!c) c = { id: Number(db.prepare("INSERT INTO clients(name,kind) VALUES(?,'parceira')").run(name).lastInsertRowid) };
   return { warehouse_id: w.id, client_id: c.id };
 }
+/* ---------- Subscrições: página de preços, registo automático depois do pagamento (Stripe Checkout) ---------- */
+for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', "TEXT NOT NULL DEFAULT ''"], ['stripe_sub', "TEXT NOT NULL DEFAULT ''"], ['sub_status', "TEXT NOT NULL DEFAULT ''"], ['period_end', "TEXT NOT NULL DEFAULT ''"], ['max_users', 'INTEGER NOT NULL DEFAULT 0']])
+  if (!master.prepare('PRAGMA table_info(companies)').all().some(x => x.name === c)) master.exec(`ALTER TABLE companies ADD COLUMN ${c} ${d}`);
+master.exec(`CREATE TABLE IF NOT EXISTS signups(id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, company_name TEXT NOT NULL, admin_name TEXT NOT NULL, admin_email TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pendente', slug TEXT NOT NULL DEFAULT '', temp_pw TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
+/* Planos (preços em cêntimos, sem IVA). Podem ser alterados com a variável PLANS_JSON. Anual = 10 meses. */
+const PLANS = (() => {
+  try { if (process.env.PLANS_JSON) { const p = JSON.parse(process.env.PLANS_JSON); if (Array.isArray(p) && p.length) return p; } } catch { console.error('PLANS_JSON inválido; a usar os planos por omissão.'); }
+  return [
+    { id: 'essencial', name: 'Essencial', month: 2900, year: 29000, users: 3, features: ['Projetos, orçamentos e PDF', 'Inventário com QR e etiquetas', 'Calendário de disponibilidade', 'Até 3 utilizadores'] },
+    { id: 'profissional', name: 'Profissional', month: 5900, year: 59000, users: 10, popular: true, features: ['Tudo do Essencial', 'Colaboradores, artistas e recibos', 'Portal do cliente e financeiro', 'Parceiros RentMe', 'Até 10 utilizadores'] },
+    { id: 'empresa', name: 'Empresa', month: 9900, year: 99000, users: 50, features: ['Tudo do Profissional', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
+})();
+const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
+const formEnc = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v === undefined || v === null ? [] : typeof v === 'object' ? formEnc(v, pre ? `${pre}[${k}]` : k) : [`${encodeURIComponent(pre ? `${pre}[${k}]` : k)}=${encodeURIComponent(v)}`]);
+async function stripeCall(pathname, params) {
+  const c = STRIPE(); if (!c.key) throw new HttpError(503, 'Os pagamentos ainda não estão configurados.');
+  const r = await fetch(c.base + pathname, { method: 'POST', headers: { Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/x-www-form-urlencoded' }, body: formEnc(params).join('&'), signal: AbortSignal.timeout(15000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { console.error('Stripe:', r.status, j.error?.message); throw new HttpError(502, 'Não foi possível contactar o serviço de pagamentos. Tente novamente.'); }
+  return j;
+}
+function stripeVerify(raw, header) {
+  const c = STRIPE(); if (!c.whsec) return false;
+  const parts = Object.fromEntries(String(header || '').split(',').map(x => x.split('=')));
+  const t = +parts.t, v1 = parts.v1; if (!t || !v1 || Math.abs(Date.now() / 1000 - t) > 300) return false;
+  const exp = crypto.createHmac('sha256', c.whsec).update(`${t}.${raw}`).digest('hex');
+  return exp.length === v1.length && crypto.timingSafeEqual(Buffer.from(exp), Buffer.from(v1));
+}
+const slugFromName = n => String(n).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'empresa';
+/* Cria a empresa depois do pagamento confirmado (idempotente) e envia o acesso por email. */
+async function provisionSignup(sg, stripeIds = {}) {
+  const cur = master.prepare('SELECT * FROM signups WHERE id=?').get(sg.id);
+  if (!cur || cur.status === 'ativa') return;
+  const plan = PLANS.find(p => p.id === cur.plan) || PLANS[0];
+  let slug = slugFromName(cur.company_name), k = 1; const base = slug;
+  while (master.prepare('SELECT 1 FROM companies WHERE slug=?').get(slug) || !slugOk(slug)) slug = `${base.slice(0, 24)}-${++k}`;
+  const pw = crypto.randomBytes(9).toString('base64url');
+  const row = createCompany({ name: cur.company_name, slug, file: path.join(CO_DIR, slug + '.db') });
+  master.prepare('UPDATE companies SET plan=?, stripe_customer=?, stripe_sub=?, sub_status=?, max_users=? WHERE id=?').run(plan.id, stripeIds.customer || '', stripeIds.sub || '', 'active', plan.users || 0, row.id);
+  als.run(openCompany(row), () => seedAdmin(cur.admin_email, cur.admin_name, pw));
+  master.prepare("UPDATE signups SET status='ativa', slug=?, temp_pw=? WHERE id=?").run(slug, pw, cur.id);
+  const cfg = mailConfig();
+  if (cfg.configured) {
+    const base = (process.env.PUBLIC_URL || '').replace(/\/+$/, ''), text = `Olá ${cur.admin_name},\n\nA subscrição do plano ${plan.name} foi confirmada e a conta da ${cur.company_name} já está pronta.\n\nEndereço: ${base ? base + '/' : ''}?c=${slug}\nEmail: ${cur.admin_email}\nPalavra-passe temporária: ${pw}\n\nAltere a palavra-passe depois de entrar.\n\nRentMe`;
+    const raw = [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${cur.admin_email}>`, `Subject: ${encWord('A sua conta RentMe está pronta')}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
+    try { await smtpSend(cfg, cur.admin_email, raw); } catch (e) { console.error('Email de boas-vindas:', e.message); }
+  }
+}
+function stripeEvent(ev) {
+  const o = ev.data?.object || {};
+  if (ev.type === 'checkout.session.completed') {
+    const id = +(o.metadata?.signup || o.client_reference_id || 0), sg = id && master.prepare('SELECT * FROM signups WHERE id=?').get(id);
+    if (sg && (o.payment_status === 'paid' || o.payment_status === 'no_payment_required')) return provisionSignup(sg, { customer: o.customer, sub: o.subscription });
+  } else if (ev.type === 'customer.subscription.updated' || ev.type === 'customer.subscription.deleted') {
+    const co = master.prepare('SELECT * FROM companies WHERE stripe_sub=? AND stripe_sub<>\'\'').get(o.id); if (!co) return;
+    const st = ev.type === 'customer.subscription.deleted' ? 'canceled' : o.status, on = ['active', 'trialing', 'past_due'].includes(st);
+    master.prepare('UPDATE companies SET sub_status=?, period_end=?, active=? WHERE id=?').run(st, o.current_period_end ? new Date(o.current_period_end * 1000).toISOString().slice(0, 10) : '', on ? 1 : 0, co.id);
+  } else if (ev.type === 'invoice.payment_failed') {
+    const co = master.prepare("SELECT id FROM companies WHERE stripe_customer=? AND stripe_customer<>''").get(o.customer); if (co) master.prepare("UPDATE companies SET sub_status='past_due' WHERE id=?").run(co.id);
+  }
+}
+const signupHits = new Map();
+const userLimit = () => master.prepare('SELECT max_users FROM companies WHERE slug=?').get(als.getStore().slug)?.max_users || 0;
+const checkUserLimit = () => { const lim = userLimit(); if (lim && db.prepare('SELECT COUNT(*) n FROM users').get().n >= lim) throw new HttpError(402, `O seu plano permite ${lim} utilizadores. Mude de plano para acrescentar mais.`); };
 const opened = new Map();   // id -> { id, slug, name, db }
 function openCompany(row) {
   let c = opened.get(row.id);
@@ -1280,6 +1345,38 @@ async function api(req, res, url) {
   }
   const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
 
+  /* ----- Público: planos, subscrição e estado do registo ----- */
+  if (parts[0] === 'public') {
+    if (parts[1] === 'plans' && method === 'GET') return send(res, 200, { plans: PLANS, payments: !!STRIPE().key, trial_days: +process.env.TRIAL_DAYS || 0 });
+    if (parts[1] === 'checkout' && method === 'POST') {
+      const ip = req.socket.remoteAddress, now = Date.now(), hits = (signupHits.get(ip) || []).filter(t => now - t < 3600e3);
+      if (hits.length >= 10) throw new HttpError(429, 'Demasiadas tentativas. Tente novamente mais tarde.');
+      signupHits.set(ip, [...hits, now]);
+      const plan = PLANS.find(p => p.id === body.plan); need(plan, 'Escolha um plano.');
+      need(['month', 'year'].includes(body.interval), 'Escolha mensal ou anual.');
+      need(str(body.company, 100), 'Indique o nome da empresa.'); need(str(body.name, 100), 'Indique o seu nome.');
+      need(typeof body.email === 'string' && EMAIL_RE.test(body.email.trim()) && body.email.length <= 200, 'Indique um email válido.');
+      need(body.terms === true, 'É necessário aceitar os termos e a política de privacidade.');
+      const email = body.email.trim().toLowerCase(), token = crypto.randomBytes(24).toString('base64url');
+      const sid = Number(master.prepare('INSERT INTO signups(token,company_name,admin_name,admin_email,plan,interval,created_at) VALUES(?,?,?,?,?,?,?)').run(token, body.company.trim(), body.name.trim(), email, plan.id, body.interval, new Date().toISOString()).lastInsertRowid);
+      const origin = (process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`).replace(/\/+$/, ''), trial = +process.env.TRIAL_DAYS || 0;
+      const sess = await stripeCall('/v1/checkout/sessions', {
+        mode: 'subscription', locale: 'pt', customer_email: email, client_reference_id: String(sid), allow_promotion_codes: 'true', billing_address_collection: 'required', tax_id_collection: { enabled: 'true' },
+        success_url: `${origin}/precos.html?ok=1&s=${token}`, cancel_url: `${origin}/precos.html?cancelado=1`, metadata: { signup: String(sid) },
+        subscription_data: { metadata: { signup: String(sid) }, ...(trial ? { trial_period_days: trial } : {}) },
+        line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: plan[body.interval], recurring: { interval: body.interval }, product_data: { name: `RentMe ${plan.name} (${body.interval === 'year' ? 'anual' : 'mensal'})` } } }] });
+      return send(res, 200, { url: sess.url });
+    }
+    if (parts[1] === 'signup' && method === 'GET') {
+      const t = url.searchParams.get('token') || '', sg = /^[A-Za-z0-9_-]{20,60}$/.test(t) && master.prepare('SELECT * FROM signups WHERE token=?').get(t);
+      if (!sg) throw new HttpError(404, 'Registo não encontrado.');
+      if (sg.status !== 'ativa') return send(res, 200, { status: 'pendente' });
+      const pw = sg.temp_pw; if (pw) master.prepare("UPDATE signups SET temp_pw='' WHERE id=?").run(sg.id);   // a palavra-passe só é mostrada uma vez
+      return send(res, 200, { status: 'ativa', slug: sg.slug, email: sg.admin_email, password: pw, company: sg.company_name });
+    }
+    throw new HttpError(404, 'Não encontrado.');
+  }
+
   /* ----- Super-administrador: gere as empresas ----- */
   if (parts[0] === 'super') {
     if (parts[1] === 'login' && method === 'POST') {
@@ -1599,6 +1696,17 @@ async function api(req, res, url) {
       'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines('O envio de email está a funcionar. Os convites de agenda dos projetos confirmados vão sair por aqui.')].join('\r\n');
     try { await smtpSend(c, body.to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
     return send(res, 200, { ok: true });
+  }
+  if (parts[0] === 'billing') {   // subscrição da empresa
+    admin();
+    const co = master.prepare('SELECT plan, stripe_customer, sub_status, period_end, max_users FROM companies WHERE slug=?').get(als.getStore().slug) || {};
+    if (method === 'GET') return send(res, 200, { plan: PLANS.find(p => p.id === co.plan)?.name || '', status: co.sub_status || '', period_end: co.period_end || '', max_users: co.max_users || 0, users: db.prepare('SELECT COUNT(*) n FROM users').get().n, manage: !!co.stripe_customer && !!STRIPE().key });
+    if (method === 'POST' && parts[1] === 'portal') {
+      need(co.stripe_customer, 'Esta conta não tem subscrição associada.');
+      const origin = (process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`).replace(/\/+$/, '');
+      const r = await stripeCall('/v1/billing_portal/sessions', { customer: co.stripe_customer, return_url: origin + '/' });
+      return send(res, 200, { url: r.url });
+    }
   }
   if (parts[0] === 'partners') {   // rede de parceiros (empresas na mesma app)
     staff();
@@ -2192,6 +2300,7 @@ async function api(req, res, url) {
       if (method === 'POST') {
         const pw = Array.from(crypto.randomBytes(10), b => 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 55]).join('');
         if (u) { db.prepare('UPDATE users SET pw=? WHERE id=?').run(hashPw(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); db.prepare('UPDATE employees SET access_pw=? WHERE id=?').run(pw, id); return send(res, 200, { email: u.email, password: pw, created: false }); }
+        checkUserLimit();
         const email = String(body.email || emp.email || '').trim().toLowerCase();
         need(/^\S+@\S+\.\S+$/.test(email), 'Indique um email válido para o acesso.');
         try { db.prepare("INSERT INTO users(email,name,role,pw,employee_id) VALUES(?,?,'funcionario',?,?)").run(email, emp.name, hashPw(pw), id); }
@@ -2581,6 +2690,7 @@ async function api(req, res, url) {
     admin();
     if (method === 'GET') return send(res, 200, db.prepare('SELECT id,email,name,role,employee_id FROM users ORDER BY name').all());
     if (method === 'POST') {
+      checkUserLimit();
       need(str(body.email) && /^\S+@\S+\.\S+$/.test(body.email) && str(body.name) && ['admin', 'comercial', 'funcionario'].includes(body.role)
         && typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 200, 'Verifique o email, nome, perfil e uma palavra-passe com 8 ou mais caracteres.');
       const empId = body.employee_id ?? null;
@@ -2698,6 +2808,13 @@ if (process.env.BACKUPS !== '0') { setTimeout(backupAll, 5000); setInterval(back
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
+    if (url.pathname === '/stripe/webhook' && req.method === 'POST') {   // eventos do Stripe (pagamento confirmado, subscrição alterada)
+      const raw = (await readBodyRaw(req, 1e6)).toString('utf8');
+      if (!stripeVerify(raw, req.headers['stripe-signature'])) return send(res, 400, { error: 'Assinatura inválida.' });
+      let ev; try { ev = JSON.parse(raw); } catch { return send(res, 400, { error: 'JSON inválido.' }); }
+      try { await stripeEvent(ev); } catch (e) { console.error('Webhook Stripe:', e.message); return send(res, 500, { error: 'Erro ao processar.' }); }
+      return send(res, 200, { received: true });
+    }
     if (url.pathname.startsWith('/api/')) { const c = tenantOf(req); return await (c ? als.run(c, () => api(req, res, url)) : api(req, res, url)); }
     const sh = /^\/s\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})$/.exec(url.pathname);   // link de partilha de um ficheiro (sem sessão)
     if (sh) {
