@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTE
 }
 const EXPENSE_KINDS = ['Combustível', 'Portagens', 'Refeição', 'Alojamento', 'Material', 'Outro'];
 const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
-const settingsOf = () => ({ km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
+const settingsOf = () => ({ maps_key: process.env.GOOGLE_MAPS_KEY || '', km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
   moloni_connected: !!(db.prepare("SELECT value FROM settings WHERE key='moloni_refresh_token'").get()?.value && db.prepare("SELECT value FROM settings WHERE key='moloni_company_id'").get()?.value) });
 const STATUSES = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const FIRM = ['Confirmado', 'Efetuado'];   // estados em que o material tem de estar garantido
@@ -827,7 +827,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const files = new Map(fs.readdirSync(PUBLIC).map(f => [f, fs.readFileSync(path.join(PUBLIC, f))]));
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" };
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://*.googleapis.com https://*.gstatic.com https://*.ggpht.com; connect-src 'self' https://maps.googleapis.com; frame-src https://www.google.com; frame-ancestors 'none'" };
 
 const attempts = new Map(); // limite de tentativas de login por IP
 function tooMany(ip) {

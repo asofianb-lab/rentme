@@ -176,7 +176,7 @@ function viewMyProjects() {
     const p = S.myProj;
     return `<h1>${esc(p.name)}</h1><p><button class="btn ghost small" data-fact="fback">← Os meus projetos</button></p>
       <div class="card"><h2>Detalhes</h2><p>${fmt(p.start)} a ${fmt(p.end)} · ${esc(p.status)}</p>
-        ${p.location ? `<p><b>Local:</b> ${esc(p.location)}</p>` : ''}${p.lodging ? `<p><b>Alojamento:</b> ${esc(p.lodging)}</p>` : ''}${p.meals ? `<p><b>Refeições:</b> ${esc(p.meals)}</p>` : ''}
+        ${p.location ? `<p><b>Local:</b> ${esc(p.location)}</p><p class="row"><a class="btn ghost small" href="${mapsSearch(p.location)}" target="_blank" rel="noopener">Abrir no Google Maps</a><a class="btn ghost small" href="${mapsDir(p.location)}" target="_blank" rel="noopener">Como chegar</a></p>` : ''}${p.lodging ? `<p><b>Alojamento:</b> ${esc(p.lodging)}</p>` : ''}${p.meals ? `<p><b>Refeições:</b> ${esc(p.meals)}</p>` : ''}
         <p class="note">Equipa: ${p.crew.map(c => esc(c.name) + (c.role ? ' (' + esc(c.role) + ')' : '')).join(', ') || '—'}</p></div>
       <div class="card"><h2>Ficheiros</h2>${fileRows(p.files, false, p.id)}</div>`;
   }

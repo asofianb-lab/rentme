@@ -155,3 +155,7 @@ Para mostrar a app a clientes: em `/super.html`, o botão **Criar empresa de dem
 ## Fornecedores
 
 O menu **Fornecedores** lista as empresas externas (subaluguer e trabalhos feitos por outras empresas): NIF, morada, contactos, notas, projetos e material que têm. As antigas "empresas parceiras" dos Clientes foram convertidas em fornecedores automaticamente (ficam também como clientes só se já tinham projetos).
+
+## Google Maps
+
+No projeto, o **Local do serviço** mostra o mapa incorporado e as ligações "Abrir no Google Maps" e "Como chegar" (também para os colaboradores). Não precisa de chave. Para escrever o local com sugestões do Google (Places), defina no Railway a variável `GOOGLE_MAPS_KEY` com uma chave da Google Maps Platform (Maps JavaScript API + Places API ativas, restrita ao seu domínio); aparece então o campo "Procurar no Google Maps" no projeto.

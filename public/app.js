@@ -77,6 +77,28 @@ try { THEME = localStorage.getItem('rm-theme') === 'light' ? 'light' : 'dark'; }
 function applyTheme() { document.documentElement.dataset.theme = THEME; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = THEME === 'light' ? '#14213d' : '#090c10'; }
 applyTheme();
 const pendingBy = k => k === 'despesas' ? S.expenses.filter(x => x.status === 'pendente').length : S.receipts.filter(r => r.status === 'enviado').length;
+/* Google Maps: ligações e mapa incorporado funcionam sem chave; com GOOGLE_MAPS_KEY há também pesquisa com sugestões (Places). */
+const mapQ = s => encodeURIComponent(String(s).replace(/\s+/g, ' ').trim().slice(0, 250));
+const mapsSearch = s => `https://www.google.com/maps/search/?api=1&query=${mapQ(s)}`;
+const mapsDir = s => `https://www.google.com/maps/dir/?api=1&destination=${mapQ(s)}`;
+const mapsEmbed = s => `https://www.google.com/maps?q=${mapQ(s)}&output=embed`;
+let placesLoading = null;
+function loadPlaces(key) {
+  if (window.google?.maps?.places) return Promise.resolve();
+  return placesLoading ||= new Promise((res, rej) => { window.__rmPlaces = res; const s = document.createElement('script'); s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&libraries=places&language=pt-PT&callback=__rmPlaces`; s.async = true; s.onerror = () => { placesLoading = null; rej(new Error('maps')); }; document.head.appendChild(s); });
+}
+function initPlaces() {
+  const inp = document.getElementById('f-place'); if (!inp || inp.dataset.ac || !S.settings?.maps_key) return;
+  inp.dataset.ac = '1';
+  loadPlaces(S.settings.maps_key).then(() => {
+    const ac = new google.maps.places.Autocomplete(inp, { fields: ['name', 'formatted_address'] });
+    ac.addListener('place_changed', () => {
+      const pl = ac.getPlace(); if (!pl?.formatted_address && !pl?.name) return;
+      const txt = [pl.name && !String(pl.formatted_address || '').startsWith(pl.name) ? pl.name : '', pl.formatted_address].filter(Boolean).join(', ');
+      act(() => api('PUT', `/api/projects/${S.sel}`, { location: txt }));
+    });
+  }).catch(() => { inp.placeholder = 'Não foi possível carregar o Google Maps (verifique a chave)'; });
+}
 function render() {
   if (!S.me) return renderLogin();
   document.body.classList.remove('loginmode');
@@ -131,7 +153,10 @@ function projectDetail(p) {
           : `<input id="f-client" value="${esc(p.client)}" maxlength="200" placeholder="Nome do cliente" aria-label="Nome do cliente" style="margin-top:6px">`}</label>
       <label>Início<input type="date" id="f-start" value="${p.start}"></label>
       <label>Fim<input type="date" id="f-end" value="${p.end}"></label>
+      ${S.settings.maps_key ? '<label class="span2">Procurar no Google Maps<input id="f-place" placeholder="Escreva o nome do local ou a morada e escolha uma sugestão" autocomplete="off"></label>' : ''}
       <label class="span2">Local do serviço<textarea id="f-location" rows="3" maxlength="1000" placeholder="Morada e pontos de encontro">${esc(p.location)}</textarea></label>
+      ${p.location.trim() ? `<div class="span2 mapbox"><div class="row"><a class="btn ghost small" href="${mapsSearch(p.location)}" target="_blank" rel="noopener">Abrir no Google Maps</a><a class="btn ghost small" href="${mapsDir(p.location)}" target="_blank" rel="noopener">Como chegar</a></div>
+        <iframe title="Mapa do local" src="${mapsEmbed(p.location)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe></div>` : ''}
       <label class="span2">Dormidas<textarea id="f-lodging" rows="3" maxlength="1000" placeholder="Hotel, morada, noites e quartos">${esc(p.lodging)}</textarea></label>
       <label class="span2">Refeições<textarea id="f-meals" rows="2" maxlength="1000" placeholder="Almoço e jantar: onde, a que horas, quem trata">${esc(p.meals)}</textarea></label>
       <label>Estado<select id="f-status">${statuses.map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
@@ -734,6 +759,7 @@ function startLoginBg() {
   requestAnimationFrame(frame);
 }
 
+const render0 = render; render = function () { render0(); initPlaces(); };
 function renderLogin() {
   document.body.classList.add('loginmode');
   $('#root').innerHTML = `<canvas id="loginbg" aria-hidden="true"></canvas><div class="login"><img class="loginlogo" src="/logo.svg" alt="RentMe" width="230"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
