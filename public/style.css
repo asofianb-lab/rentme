@@ -171,3 +171,9 @@ tr.sel td{background:var(--accent-bg)}
   .btn{color:var(--btn-ink)}
   .btn.ghost{background:#222d52;color:var(--ink)}
 }
+.brand{display:flex;align-items:center;gap:10px}
+.brand .logo{border-radius:9px;flex:none}
+.brand span{min-width:0}
+.loginlogo{display:block;max-width:100%;height:auto;margin:0 auto 12px}
+@media (prefers-color-scheme:dark){.loginlogo{background:#fff;border-radius:14px;padding:8px 12px}}
+[hidden]{display:none!important}
