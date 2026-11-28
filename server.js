@@ -300,6 +300,7 @@ function initSchema2() {
     }
     db.prepare("INSERT INTO settings(key,value) VALUES('partners_to_suppliers','1')").run();
   }
+  if (!db.prepare('PRAGMA table_info(warehouses)').all().some(x => x.name === 'partner_slug')) db.exec("ALTER TABLE warehouses ADD COLUMN partner_slug TEXT NOT NULL DEFAULT ''");
   /* Financeiro: estado do pagamento do cliente (por faturar, faturado, pago), referência da fatura e data de pagamento. */
   for (const [c, d] of [['portal_token', "TEXT NOT NULL DEFAULT ''"], ['approved_at', 'TEXT'], ['approved_by', "TEXT NOT NULL DEFAULT ''"]])
     if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
@@ -884,6 +885,28 @@ master.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS companies(id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, file TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS supers(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pw TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS super_sessions(token TEXT PRIMARY KEY, super_id INTEGER NOT NULL REFERENCES supers(id) ON DELETE CASCADE, expires INTEGER NOT NULL);`);
+/* ---------- Rede de parceiros: empresas da mesma app ligam-se, trocam pedidos de material e partilham projetos ---------- */
+master.exec(`CREATE TABLE IF NOT EXISTS partner_links(id INTEGER PRIMARY KEY, slug_a TEXT NOT NULL, slug_b TEXT NOT NULL, requested_by TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pendente', created_at TEXT NOT NULL, UNIQUE(slug_a,slug_b));
+CREATE TABLE IF NOT EXISTS partner_requests(id INTEGER PRIMARY KEY, from_slug TEXT NOT NULL, to_slug TEXT NOT NULL, kind TEXT NOT NULL, from_project_id INTEGER NOT NULL, from_warehouse_id INTEGER NOT NULL,
+  project_name TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, location TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', lines TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'enviado',
+  reply_note TEXT NOT NULL DEFAULT '', quoted_cents INTEGER, to_project_id INTEGER, unmatched TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS partner_shares(id INTEGER PRIMARY KEY, from_slug TEXT NOT NULL, to_slug TEXT NOT NULL, from_project_id INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(from_slug,to_slug,from_project_id));`);
+const coRow = slug => master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(slug);
+const inCompany = (slug, fn) => { const r = coRow(slug); return r ? als.run(openCompany(r), fn) : null; };
+const linkBetween = (a, b) => { const [x, y] = a < b ? [a, b] : [b, a]; return master.prepare('SELECT * FROM partner_links WHERE slug_a=? AND slug_b=?').get(x, y); };
+const activeLink = (a, b) => linkBetween(a, b)?.status === 'ativa';
+/* Na empresa atual: garante o fornecedor (armazém externo) e o cliente "parceira" que representam a empresa ligada. */
+function ensurePartnerRecords(slug, name) {
+  let w = db.prepare('SELECT id FROM warehouses WHERE partner_slug=?').get(slug);
+  if (!w) {
+    const same = db.prepare("SELECT id, external, partner_slug FROM warehouses WHERE name=?").get(name);
+    if (same && same.external && !same.partner_slug) { db.prepare('UPDATE warehouses SET partner_slug=? WHERE id=?').run(slug, same.id); w = same; }
+    else { const nm = same ? name + ' (RentMe)' : name; w = { id: Number(db.prepare("INSERT INTO warehouses(name,external,partner_slug) VALUES(?,1,?)").run(nm, slug).lastInsertRowid) }; }
+  }
+  let c = db.prepare('SELECT id FROM clients WHERE name=? COLLATE NOCASE').get(name);
+  if (!c) c = { id: Number(db.prepare("INSERT INTO clients(name,kind) VALUES(?,'parceira')").run(name).lastInsertRowid) };
+  return { warehouse_id: w.id, client_id: c.id };
+}
 const opened = new Map();   // id -> { id, slug, name, db }
 function openCompany(row) {
   let c = opened.get(row.id);
@@ -1576,6 +1599,110 @@ async function api(req, res, url) {
       'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines('O envio de email está a funcionar. Os convites de agenda dos projetos confirmados vão sair por aqui.')].join('\r\n');
     try { await smtpSend(c, body.to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
     return send(res, 200, { ok: true });
+  }
+  if (parts[0] === 'partners') {   // rede de parceiros (empresas na mesma app)
+    staff();
+    const mine = als.getStore().slug, myName = companyName(), now = () => new Date().toISOString();
+    const nameOf = sl => master.prepare('SELECT name FROM companies WHERE slug=?').get(sl)?.name || sl;
+    const state = () => {
+      const links = master.prepare('SELECT * FROM partner_links WHERE slug_a=? OR slug_b=? ORDER BY id').all(mine, mine).map(l => { const other = l.slug_a === mine ? l.slug_b : l.slug_a; return { id: l.id, slug: other, name: nameOf(other), status: l.status, incoming: l.status === 'pendente' && l.requested_by !== mine }; });
+      const req = r => ({ ...r, lines: JSON.parse(r.lines), unmatched: JSON.parse(r.unmatched), from_name: nameOf(r.from_slug), to_name: nameOf(r.to_slug) });
+      const incoming = master.prepare('SELECT * FROM partner_requests WHERE to_slug=? ORDER BY id DESC LIMIT 200').all(mine).map(r => req({ ...r }));
+      const outgoing = master.prepare('SELECT * FROM partner_requests WHERE from_slug=? ORDER BY id DESC LIMIT 200').all(mine).map(r => req({ ...r }));
+      const shares_in = master.prepare('SELECT * FROM partner_shares WHERE to_slug=? ORDER BY id DESC').all(mine).map(sh => {
+        const snap = inCompany(sh.from_slug, () => {
+          const p = getProject(sh.from_project_id); if (!p) return null;
+          const wh = db.prepare('SELECT id FROM warehouses WHERE partner_slug=?').get(mine), full = fullProject(p);
+          return { project: p.name, start: p.start, end: p.end, location: p.location || '', status: p.status, crew: full.crew.length, lines: wh ? full.lines.filter(l => l.warehouse_id === wh.id).map(l => ({ name: l.name, qty: l.qty })) : [] };
+        });
+        return { id: sh.id, from_slug: sh.from_slug, from_name: nameOf(sh.from_slug), ...(snap || { removed: true }) };
+      });
+      const shares_out = master.prepare('SELECT * FROM partner_shares WHERE from_slug=? ORDER BY id DESC').all(mine).map(sh => ({ id: sh.id, to_slug: sh.to_slug, to_name: nameOf(sh.to_slug), project_id: sh.from_project_id }));
+      const wh = db.prepare("SELECT id, name, partner_slug FROM warehouses WHERE external=1 AND partner_slug<>''").all().map(w => ({ ...w }));
+      return { me: { slug: mine, name: myName }, links, incoming, outgoing, shares_in, shares_out, warehouses: wh };
+    };
+    if (parts[1] === undefined && method === 'GET') return send(res, 200, state());
+    if (parts[1] === 'invite' && method === 'POST') {
+      admin();
+      need(slugOk(body.slug) && body.slug !== mine, 'Indique o código da empresa parceira.');
+      need(coRow(body.slug), 'Não existe nenhuma empresa com esse código.');
+      const cur = linkBetween(mine, body.slug);
+      if (cur) { need(cur.status === 'pendente' && cur.requested_by !== mine, cur.status === 'ativa' ? 'Já estão ligadas.' : 'O convite já foi enviado.'); master.prepare("UPDATE partner_links SET status='ativa' WHERE id=?").run(cur.id); }
+      else { const [x, y] = mine < body.slug ? [mine, body.slug] : [body.slug, mine]; master.prepare('INSERT INTO partner_links(slug_a,slug_b,requested_by,status,created_at) VALUES(?,?,?,?,?)').run(x, y, mine, 'pendente', now()); }
+      if (activeLink(mine, body.slug)) { ensurePartnerRecords(body.slug, nameOf(body.slug)); inCompany(body.slug, () => ensurePartnerRecords(mine, myName)); }
+      return send(res, 200, state());
+    }
+    if (parts[1] === 'links' && parts[2]) {
+      admin();
+      const l = master.prepare('SELECT * FROM partner_links WHERE id=? AND (slug_a=? OR slug_b=?)').get(+parts[2], mine, mine);
+      if (!l) throw new HttpError(404, 'Ligação não encontrada.');
+      const other = l.slug_a === mine ? l.slug_b : l.slug_a;
+      if (method === 'POST') {   // aceitar convite
+        need(l.status === 'pendente' && l.requested_by !== mine, 'Não há convite para aceitar.');
+        master.prepare("UPDATE partner_links SET status='ativa' WHERE id=?").run(l.id);
+        ensurePartnerRecords(other, nameOf(other)); inCompany(other, () => ensurePartnerRecords(mine, myName));
+        return send(res, 200, state());
+      }
+      if (method === 'DELETE') {   // recusar, cancelar ou terminar a ligação
+        master.prepare('DELETE FROM partner_links WHERE id=?').run(l.id);
+        master.prepare("DELETE FROM partner_shares WHERE (from_slug=? AND to_slug=?) OR (from_slug=? AND to_slug=?)").run(mine, other, other, mine);
+        master.prepare("UPDATE partner_requests SET status='cancelado', updated_at=? WHERE status='enviado' AND ((from_slug=? AND to_slug=?) OR (from_slug=? AND to_slug=?))").run(now(), mine, other, other, mine);
+        return send(res, 200, state());
+      }
+    }
+    if (parts[1] === 'requests' && method === 'POST' && !parts[2]) {   // enviar pedido (material ou serviço) a uma empresa parceira
+      need(int(body.project_id, 1) && int(body.warehouse_id, 1) && ['material', 'servico'].includes(body.kind), 'Pedido inválido.');
+      need(body.message === undefined || (typeof body.message === 'string' && body.message.length <= 1000), 'Mensagem demasiado longa.');
+      const p = getProject(body.project_id); need(p, 'Projeto não encontrado.');
+      const w = db.prepare('SELECT * FROM warehouses WHERE id=? AND external=1').get(body.warehouse_id);
+      need(w && w.partner_slug, 'Esta empresa não está ligada na app.');
+      need(activeLink(mine, w.partner_slug), 'A ligação com esta empresa não está ativa.');
+      const full = fullProject(p);
+      let lines;
+      if (body.kind === 'material') { lines = full.lines.filter(l => l.warehouse_id === w.id).map(l => ({ name: l.name, qty: l.qty })); need(lines.length, 'Não há material pedido a esta empresa neste projeto.'); }
+      else { need(p.sub_company_id === w.id, 'Este projeto não está subcontratado a esta empresa.'); lines = full.lines.map(l => ({ name: l.name, qty: l.qty })); }
+      const msg = [body.kind === 'servico' && p.sub_scope ? `Âmbito: ${p.sub_scope}` : '', body.message || ''].filter(Boolean).join('\n').slice(0, 1500);
+      const prev = master.prepare("SELECT id FROM partner_requests WHERE from_slug=? AND from_project_id=? AND from_warehouse_id=? AND kind=? AND status='enviado'").get(mine, p.id, w.id, body.kind);
+      const vals = [p.name, p.start, p.end, p.location || '', msg, JSON.stringify(lines), now()];
+      if (prev) master.prepare("UPDATE partner_requests SET project_name=?,start=?,end=?,location=?,message=?,lines=?,updated_at=? WHERE id=?").run(...vals, prev.id);
+      else master.prepare('INSERT INTO partner_requests(from_slug,to_slug,kind,from_project_id,from_warehouse_id,project_name,start,end,location,message,lines,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(mine, w.partner_slug, body.kind, p.id, w.id, ...vals.slice(0, 6), vals[6], vals[6]);
+      return send(res, 200, state());
+    }
+    if (parts[1] === 'requests' && parts[2] && method === 'PUT') {
+      const r = master.prepare('SELECT * FROM partner_requests WHERE id=?').get(+parts[2]);
+      if (!r || (r.from_slug !== mine && r.to_slug !== mine)) throw new HttpError(404, 'Pedido não encontrado.');
+      need(r.status === 'enviado', 'Este pedido já foi tratado.');
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '';
+      if (body.action === 'cancelar') { need(r.from_slug === mine, 'Só quem enviou pode cancelar.'); master.prepare("UPDATE partner_requests SET status='cancelado', updated_at=? WHERE id=?").run(now(), r.id); return send(res, 200, state()); }
+      need(r.to_slug === mine, 'Só a empresa que recebeu pode responder.');
+      if (body.action === 'recusar') { master.prepare("UPDATE partner_requests SET status='recusado', reply_note=?, updated_at=? WHERE id=?").run(note, now(), r.id); return send(res, 200, state()); }
+      need(body.action === 'aceitar', 'Ação inválida.');
+      const quoted = body.quoted_cents === undefined || body.quoted_cents === null || body.quoted_cents === '' ? null : body.quoted_cents;
+      need(quoted === null || int(quoted, 0, 1e9), 'Valor inválido.');
+      const rec = ensurePartnerRecords(r.from_slug, nameOf(r.from_slug)), lines = JSON.parse(r.lines), unmatched = [];
+      const pid = Number(db.prepare("INSERT INTO projects(name,client,client_id,start,end,status,location,created_by) VALUES(?,?,?,?,?,'Pendente',?,?)").run(r.project_name, nameOf(r.from_slug), rec.client_id, r.start, r.end, r.location, me.id).lastInsertRowid);
+      const home = internalIds()[0];
+      for (const l of lines) {
+        const it = db.prepare("SELECT id FROM items WHERE name=? COLLATE NOCASE AND kind<>'kit'").get(String(l.name).trim());
+        if (!it) { unmatched.push(`${l.qty}× ${l.name}`); continue; }
+        db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty) VALUES(?,?,?,?) ON CONFLICT(project_id,item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(pid, it.id, home, l.qty);
+      }
+      const np = getProject(pid);
+      if (!conflictsOf(np).length) db.prepare("UPDATE projects SET status='Confirmado' WHERE id=?").run(pid);
+      master.prepare("UPDATE partner_requests SET status='aceite', reply_note=?, quoted_cents=?, to_project_id=?, unmatched=?, updated_at=? WHERE id=?").run(note, quoted, pid, JSON.stringify(unmatched), now(), r.id);
+      if (quoted > 0) { try { inCompany(r.from_slug, () => { if (getProject(r.from_project_id) && db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(r.from_warehouse_id)) db.prepare('INSERT INTO project_company_costs(project_id,warehouse_id,cost_cents) VALUES(?,?,?) ON CONFLICT(project_id,warehouse_id) DO UPDATE SET cost_cents=excluded.cost_cents').run(r.from_project_id, r.from_warehouse_id, quoted); }); } catch (e) { console.error('Parceiros:', e.message); } }
+      return send(res, 200, state());
+    }
+    if (parts[1] === 'shares') {
+      if (method === 'POST') {
+        need(int(body.project_id, 1) && slugOk(body.slug), 'Pedido inválido.');
+        need(getProject(body.project_id), 'Projeto não encontrado.'); need(activeLink(mine, body.slug), 'A ligação com esta empresa não está ativa.');
+        master.prepare('INSERT OR IGNORE INTO partner_shares(from_slug,to_slug,from_project_id,created_at) VALUES(?,?,?,?)').run(mine, body.slug, body.project_id, now());
+        return send(res, 200, state());
+      }
+      if (method === 'DELETE' && parts[2]) { master.prepare('DELETE FROM partner_shares WHERE id=? AND from_slug=?').run(+parts[2], mine); return send(res, 200, state()); }
+    }
+    throw new HttpError(404, 'Não encontrado.');
   }
   if (parts[0] === 'warehouses') {
     const id = +parts[1];
@@ -2482,6 +2609,11 @@ async function api(req, res, url) {
 function alertsOf(role) {
   const out = [], today = new Date().toISOString().slice(0, 10), plus = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10), minus = n => plus(-n);
   const projs = db.prepare("SELECT * FROM projects WHERE status<>'Cancelado'").all();
+  if (role !== 'funcionario') {
+    const sl = als.getStore()?.slug, nr = master.prepare("SELECT COUNT(*) n FROM partner_requests WHERE to_slug=? AND status='enviado'").get(sl).n, ni = master.prepare("SELECT COUNT(*) n FROM partner_links WHERE status='pendente' AND requested_by<>? AND (slug_a=? OR slug_b=?)").get(sl, sl, sl).n;
+    if (nr) out.push({ level: 'info', view: 'parceiros', text: `${nr} pedido(s) de empresas parceiras por responder.` });
+    if (ni) out.push({ level: 'info', view: 'parceiros', text: `${ni} convite(s) de ligação de empresas parceiras.` });
+  }
   for (const p of projs) {
     if (['Confirmado'].includes(p.status) && p.start >= today && p.start <= plus(3)) out.push({ level: 'info', view: 'projetos', pid: p.id, text: `"${p.name}" começa em ${fmtDate(p.start)}.` });
     if (conflictsOf({ ...p }).length) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `Conflito de stock em "${p.name}".` });
