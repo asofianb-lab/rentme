@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { iExt: false, iCats: false, iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -356,7 +356,7 @@ function viewInventory() {
   const avail = S.me.role !== 'funcionario', selItem = avail && S.invSel && S.items.find(i => i.id === S.invSel && i.kind !== 'kit');
   const iFrom = S.invFrom || todayIso(), iTo = S.invTo && S.invTo >= iFrom ? S.invTo : iFrom;
   if (S.invSel) { const si = S.items.find(i => i.id === S.invSel); if (si) return viewItemDetail(si, { admin, money, avail, iFrom, iTo, reserved }); }
-  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div>${admin ? '<button class="btn" data-iact="new">Novo material</button>' : ''}</div>
+  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div><div class="row">${money ? `<button class="btn ghost" data-iact="ext">${S.iExt ? 'Esconder' : 'Ver'} empresas externas</button>` : ''}${admin ? `<button class="btn ghost" data-iact="cats">Categorias</button><button class="btn" data-iact="new">Novo material</button>` : ''}</div></div>
   <div class="tiles"><div class="tile"><b>${S.items.length}</b><span>Referências</span></div><div class="tile"><b>${S.items.filter(i => i.kind === 'case').length}</b><span>Caixas</span></div>
     <div class="tile"><b>${S.items.filter(i => i.kind === 'kit').length}</b><span>Kits</span></div></div>
   <div class="card"><div class="tools"><input type="search" id="search" placeholder="Pesquisar material" value="${esc(S.search)}" aria-label="Pesquisar material">
@@ -372,8 +372,8 @@ function viewInventory() {
       <td class="n">${total}</td><td class="n">${i.kind !== 'simple' ? '—' : i.usable}</td>${avail ? `<td class="n">${i.kind === 'kit' ? '—' : (f => `<b class="${f < 0 ? 'bad' : ''}">${f}</b>`)(invAvail(i, iFrom, iTo).free)}</td>` : ''}${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td><td class="n">${eur(i.price_cents)}</td>` : ''}</tr>`;
     }).join('') || '<tr><td colspan="7">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
     <p class="note">Caixa: as unidades que lá vivem deixam de estar disponíveis soltas, e a caixa reserva-se como um só artigo. Kit: não tem stock próprio; ao adicioná-lo a um projeto entra o conteúdo, que pode ser ajustado.</p>
-    ${money ? extInventoryCard(admin) : ''}
-    ${admin ? categoriesCard() + (S.iNew ? `<div class="card" style="margin-top:16px;background:var(--bg)" id="new-item"><h2>Novo material</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
+    ${money && S.iExt ? extInventoryCard(admin) : ''}
+    ${admin ? (S.iCats ? categoriesCard() : '') + (S.iNew ? `<div class="card" style="margin-top:16px;background:var(--bg)" id="new-item"><h2>Novo material</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
       <label>Nome<input id="n-name" value="${esc(F.name)}"></label>
 <label>Categoria<select id="n-cat" ${S.categories.length ? '' : 'disabled'}>${catOptions(F.category_id || S.categories[0]?.id)}</select></label>
       <div class="span2 sugrow">${F.sugg?.length ? `<span class="note">Imagem (opcional): escolha uma sugestão</span><div class="sugs">${thumbStrip(F.sugg, F.image?.url, 'data-ns')}</div>` : (F.name && F.sugg ? '<span class="note">Sem imagens encontradas para este nome.</span>' : '')}</div>
@@ -781,6 +781,8 @@ document.addEventListener('click', e => {
     const A = t.dataset.iact;
     if (A === 'new') { S.iNew = true; render(); const n = $('#n-name'); n?.scrollIntoView({ block: 'center' }); n?.focus(); return; }
     if (A === 'newcancel') { S.iNew = false; return render(); }
+    if (A === 'ext') { S.iExt = !S.iExt; return render(); }
+    if (A === 'cats') { S.iCats = !S.iCats; return render(); }
     if (A === 'edit') { S.iEdit = true; return render(); }
     if (A === 'cancel') { S.iEdit = false; return render(); }
     const box = document.querySelector('[data-idetail]'), it = item(+box.dataset.idetail), g = f => box.querySelector(`[data-f=${f}]`)?.value;
