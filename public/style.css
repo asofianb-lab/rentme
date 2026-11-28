@@ -160,3 +160,14 @@ tr.sel td{background:var(--accent-bg)}
 }
 .pill{white-space:nowrap}
 .split table{min-width:0}
+
+/* Botões principais em laranja */
+:root{--btn:#ff8c1a;--btn-hover:#ffa03d;--btn-ink:#1d1204}
+.btn{background:var(--btn);color:var(--btn-ink);box-shadow:0 1px 2px rgba(255,140,26,.35)}
+.btn:hover{background:var(--btn-hover);filter:none}
+.btn.ghost,.btn.ghost:hover{box-shadow:none}
+.btn.ghost{background:#fff;color:var(--ink)}
+@media (prefers-color-scheme:dark){
+  .btn{color:var(--btn-ink)}
+  .btn.ghost{background:#222d52;color:var(--ink)}
+}
