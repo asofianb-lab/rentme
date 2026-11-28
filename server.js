@@ -85,6 +85,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NO
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
+/* Categorias de funcionários (ex.: Técnico de som, Motorista). */
+db.exec("CREATE TABLE IF NOT EXISTS employee_categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
+if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'category_id')) db.exec('ALTER TABLE employees ADD COLUMN category_id INTEGER');
 /* Código postal e localidade (necessários para faturação) e id do cliente no Moloni. */
 for (const [c, d] of [['zip', "TEXT NOT NULL DEFAULT ''"], ['city', "TEXT NOT NULL DEFAULT ''"], ['moloni_id', 'INTEGER']])
   if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === c)) db.exec(`ALTER TABLE clients ADD COLUMN ${c} ${d}`);
@@ -1410,6 +1413,25 @@ async function api(req, res, url) {
     if (method === 'DELETE') { db.prepare('DELETE FROM artists WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
 
+  if (parts[0] === 'employee-categories') {
+    const id = +parts[1];
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT c.id, c.name, (SELECT COUNT(*) FROM employees e WHERE e.category_id=c.id) AS employees FROM employee_categories c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
+    admin();
+    const name = () => { need(str(body.name, 60), 'Indique o nome da categoria (até 60 letras).'); return body.name.trim(); };
+    try {
+      if (method === 'POST') return send(res, 201, { id: Number(db.prepare('INSERT INTO employee_categories(name) VALUES(?)').run(name()).lastInsertRowid) });
+      if (method === 'PUT') {
+        const r = db.prepare('UPDATE employee_categories SET name=? WHERE id=?').run(name(), id);
+        if (!r.changes) throw new HttpError(404, 'Categoria não encontrada.');
+        return send(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') {
+        db.prepare('UPDATE employees SET category_id=NULL WHERE category_id=?').run(id);   // os funcionários ficam sem categoria
+        db.prepare('DELETE FROM employee_categories WHERE id=?').run(id); return send(res, 200, { ok: true });
+      }
+    } catch (e) { if (/UNIQUE/.test(String(e.message))) throw new HttpError(409, 'Já existe uma categoria com esse nome.'); throw e; }
+  }
+
   if (parts[0] === 'employees') {
     const id = +parts[1];
     if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM employees ORDER BY name').all());
@@ -1417,10 +1439,12 @@ async function api(req, res, url) {
     const clean = () => {
       need(str(body.name) && int(body.cost_day_cents) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
       const o = (f, n = 200) => String(body[f] ?? '').slice(0, n);
-      return [body.name.trim(), o('role'), o('phone'), o('email'), body.cost_day_cents, body.rate_day_cents, o('notes', 1000)];
+      const cat = body.category_id ?? null;
+      need(cat === null || (int(cat, 1) && db.prepare('SELECT 1 FROM employee_categories WHERE id=?').get(cat)), 'Categoria inválida.');
+      return [body.name.trim(), o('role'), o('phone'), o('email'), body.cost_day_cents, body.rate_day_cents, o('notes', 1000), cat];
     };
-    const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes';
-    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes,category_id';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const r = db.prepare(`UPDATE employees SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...clean(), id);
       if (!r.changes) throw new HttpError(404, 'Funcionário não encontrado.');
