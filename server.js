@@ -768,6 +768,47 @@ async function crewSheetPdf(p) {
   return Buffer.from(await pdf.save());
 }
 
+/* Folha de carga: material do projeto por armazém e categoria, com quadrados para marcar à saída e à volta (caixas mostram o conteúdo). Sem preços. */
+async function loadSheetPdf(p) {
+  const full = fullProject(p), days = daysOf(p);
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 42, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1 });
+  const cOut = W - M - 120, cQty = W - M - 74, cIn = W - M - 12;
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
+  put('Folha de carga', M, 22, bold); y -= 26;
+  put(fit(p.name, W - 2 * M, 13, bold), M, 13, bold); y -= 16;
+  put(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})${p.location ? '  |  Local: ' + fit(p.location, 300, 10) : ''}`, M, 10, font, grey); y -= 22;
+  const internal = full.lines.filter(l => !l.external), external = full.lines.filter(l => l.external);
+  const sorted = list => [...list].sort((a, b) => a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
+  const header = () => { ensure(30); put('SAIDA', cOut - 8, 8, bold, grey); put('QTD.', cQty, 8, bold, grey); put('VOLTA', cIn - 18, 8, bold, grey); put('MATERIAL', M, 8, bold, grey); y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 14; };
+  const draw = (list, withBoxes) => {
+    let lastCat = null, lastWh = null;
+    for (const l of sorted(list)) {
+      ensure(40);
+      if (l.warehouse_id !== lastWh) { ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 4; put(l.warehouse, M, 11, bold); y -= 16; }
+      if (l.cat !== lastCat) { ensure(44); lastCat = l.cat; put(l.cat.toUpperCase(), M, 8, bold, grey); y -= 13; }
+      if (withBoxes) { box(cOut); box(cIn); }
+      put(fit(l.name, cOut - M - 24, 10, bold), M, 10, bold); const q = String(l.qty); put(q, cQty + 14 - font.widthOfTextAtSize(q, 11), 11, bold); y -= 14;
+      if (l.content.length) { put(fit('Caixa, contem: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), cOut - M - 24, 8), M + 8, 8, font, grey); y -= 11; }
+      y -= 5;
+    }
+  };
+  if (internal.length) { header(); draw(internal, true); } else { put('Sem material do armazem neste projeto.', M, 10, font, grey); y -= 18; }
+  if (external.length) { y -= 8; ensure(60); put('A RECOLHER A FORNECEDORES EXTERNOS', M, 9, bold); y -= 16; draw(external, true); }
+  const units = internal.reduce((s, l) => s + l.qty, 0);
+  y -= 8; ensure(90); page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16;
+  put(`Total: ${internal.length} artigo(s), ${units} unidade(s) do armazem.`, M, 10, bold); y -= 34;
+  put('Carregado por: ______________________', M, 10); put('Data/hora: ________________', 300, 10); y -= 28;
+  put('Recebido por: _______________________', M, 10); put('Devolvido em: ______________', 300, 10);
+  return Buffer.from(await pdf.save());
+}
+
 /* Pedido de material a outra empresa: o que falta, para que datas e onde. Sem preços nem margens. */
 async function requestPdf(p, ext) {
   const full = fullProject(p), lines = full.lines.filter(l => l.warehouse_id === ext.id);
@@ -2121,6 +2162,7 @@ async function api(req, res, url) {
     if (!pr) throw new HttpError(404, 'Projeto não encontrado.');
     if (me.role === 'funcionario') need(onCrew(pid), 'Não está na equipa deste projeto.');
     const rows = () => db.prepare(`SELECT l.item_id, i.name, SUM(l.qty) qty, COALESCE(c.out_qty,0) out_qty, COALESCE(c.in_qty,0) in_qty, c.out_by, c.out_at, c.in_by, c.in_at FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id AND w.external=0 LEFT JOIN project_checks c ON c.project_id=l.project_id AND c.item_id=l.item_id WHERE l.project_id=? GROUP BY l.item_id ORDER BY i.name`).all(pid).map(r => ({ ...r }));
+    if (parts[2] === 'sheet.pdf' && method === 'GET') return send(res, 200, await loadSheetPdf(getProject(pid)), { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="folha-de-carga-${pid}.pdf"`, 'Cache-Control': 'no-store' });
     if (method === 'GET') return send(res, 200, { project: pr, rows: rows() });
     if (method === 'POST') {
       const row = rows().find(r => r.item_id === body.item_id);
@@ -2589,6 +2631,10 @@ async function api(req, res, url) {
         const warning = theirs !== null && Math.abs(theirs - ours) > 1 ? `O total no Moloni (${eur(theirs)}) difere do da RentMe (${eur(ours)}). Confirme o orçamento no Moloni antes de o enviar.` : '';
         return send(res, 200, { doc_id: doc.document_id, number: doc.number ?? '', warning, project: fullProject(getProject(id)) });
       } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
+    }
+    if (parts[2] === 'load-sheet.pdf' && method === 'GET') {
+      const pdf = await loadSheetPdf(p);
+      return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="folha-de-carga-${p.id}.pdf"`, 'Cache-Control': 'no-store' });
     }
     if (parts[2] === 'processo.pdf' && method === 'GET') {
       const pdf = await crewSheetPdf(p);

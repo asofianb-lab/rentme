@@ -275,6 +275,7 @@ function projectDetail(p) {
     ${portalBlock(p)}
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
+      <a class="btn ghost" href="/api/projects/${p.id}/load-sheet.pdf" target="_blank" rel="noopener">Folha de carga (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
       <button class="btn ghost" data-act="exportMoloni" ${S.settings.moloni_connected ? '' : 'disabled title="Ligue ao Moloni em Administração"'}>${p.moloni_export ? 'Exportar de novo para o Moloni' : 'Exportar para o Moloni'}</button>

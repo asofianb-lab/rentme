@@ -237,3 +237,6 @@ Em ecrãs pequenos há uma barra no topo com o botão ☰; ao tocar abre o menu 
 
 ### Ler QR codes na app (telemóvel)
 Na barra do topo (versão móvel) há um ícone de QR que abre a câmara dentro da app. Ao apontar a uma etiqueta de equipamento (ou de caixa) faz o mesmo que abrir o QR: dá saída/entrada no projeto em curso ou abre a saída avulsa. Usa o leitor do navegador (`BarcodeDetector`: Chrome/Edge/Samsung Internet em Android). No iPhone/Safari, onde esse leitor não existe, a câmara normal do telemóvel lê o QR e abre-o diretamente na app.
+
+### Folha de carga
+PDF para imprimir com o material do armazém do projeto, por armazém e categoria, com quadrados de **Saída** e **Volta**, quantidades, conteúdo das caixas e linhas de assinatura (sem preços). Está no detalhe do projeto ("Folha de carga (PDF)") e em *Saída e devolução* (também para colaboradores da equipa). Material de fornecedores externos aparece numa secção "A recolher". A conferência no ecrã continua a ser feita com os botões ou lendo os QR.
