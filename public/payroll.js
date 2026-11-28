@@ -67,3 +67,6 @@ document.addEventListener('click', e => {
   const d = e.target.closest?.('[data-dismiss]');
   if (d) act(() => api('POST', '/api/alerts/dismiss', { keys: d.dataset.dismiss.split(',') }));
 });
+
+/* Menu do telemóvel: fecha sempre ao escolher um módulo (captura, antes de qualquer outro tratamento do clique). */
+document.addEventListener('click', e => { if (S.menuOpen && e.target.closest?.('nav [data-nav]')) S.menuOpen = false; }, true);

@@ -2936,7 +2936,7 @@ http.createServer(async (req, res) => {
     const name = url.pathname === '/' ? 'index.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
     const f = files.get(name);
     if (!f) return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' });
-    return send(res, 200, f, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': name === 'sw.js' ? 'no-cache' : 'public, max-age=300' });
+    return send(res, 200, f, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': /\.(js|css|html|webmanifest)$/.test(name) ? 'no-cache' : 'public, max-age=300' });
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.extra || {}) });
     console.error(e); send(res, 500, { error: 'Erro interno.' });
