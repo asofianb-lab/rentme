@@ -128,7 +128,7 @@ Ao escrever o nome de um artigo novo (e sair do campo), a app pesquisa imagens n
 Em **Administração → A minha empresa** o administrador altera o nome da empresa, a morada, NIF, telefone e email, e carrega o logótipo (PNG/JPG, reduzido automaticamente). Aparecem no topo dos orçamentos, folhas de processo, pedidos de material e ordens de serviço.
 
 ## Clientes
-O menu **Clientes** guarda o tipo (cliente final ou empresa parceira que nos aluga material), nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Colaboradores (perfil limitado) não veem clientes.
+O menu **Clientes** guarda nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Colaboradores (perfil limitado) não veem clientes.
 O cliente pode ter um **desconto direto (%)**: ao associar o cliente a um projeto, o desconto do projeto passa a ser esse valor (continua editável em cada projeto). Alterar o desconto do cliente não muda projetos já associados.
 
 ## Aspeto
@@ -151,3 +151,7 @@ Em cada projeto, a secção **Ficheiros do projeto** permite anexar PDF, imagens
 ## Empresa de demonstração
 
 Para mostrar a app a clientes: em `/super.html`, o botão **Criar empresa de demonstração** (ou a variável `DEMO_COMPANY=1`, que a cria no arranque) gera a empresa `demo` com artigos, caixas e kits, clientes, projetos em vários estados (com datas relativas a hoje), equipa, artistas, despesas e avarias. Entradas: `demo@rentme.pt` (administrador), `comercial@demo.rentme.pt` e `colaborador@demo.rentme.pt`, todas com a palavra-passe `DEMO_PASSWORD` (por omissão `Demo2026!`). Os dados ficam isolados das empresas reais.
+
+## Fornecedores
+
+O menu **Fornecedores** lista as empresas externas (subaluguer e trabalhos feitos por outras empresas): NIF, morada, contactos, notas, projetos e material que têm. As antigas "empresas parceiras" dos Clientes foram convertidas em fornecedores automaticamente (ficam também como clientes só se já tinham projetos).

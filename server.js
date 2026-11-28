@@ -287,6 +287,18 @@ function initSchema2() {
     CREATE INDEX IF NOT EXISTS payment_receipts_pe ON payment_receipts(project_id, employee_id);`);
   /* Ficheiros anexados aos projetos (PDF, imagens, documentos). A equipa do projeto vê os marcados como visíveis; o link de partilha (token) serve quem não tem conta. */
   for (const c of ['vat', 'notes']) if (!db.prepare('PRAGMA table_info(warehouses)').all().some(x => x.name === c)) db.exec(`ALTER TABLE warehouses ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+  /* As antigas "empresas parceiras" (clientes que nos alugam material/fazem trabalhos por nós) passam a Fornecedores. Se já tiverem projetos mantêm-se também como clientes. Corre uma só vez. */
+  db.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  if (!db.prepare("SELECT 1 FROM settings WHERE key='partners_to_suppliers'").get()) {
+    for (const c of db.prepare("SELECT * FROM clients WHERE kind='parceira'").all()) {
+      if (!db.prepare('SELECT 1 FROM warehouses WHERE name=?').get(c.name))
+        db.prepare("INSERT INTO warehouses(name,external,contact,email,phone,address,vat,notes) VALUES(?,1,?,?,?,?,?,?)")
+          .run(c.name, c.contact, c.email, c.phone, [c.address, c.zip, c.city].filter(Boolean).join(', '), c.vat, c.notes);
+      if (db.prepare('SELECT 1 FROM projects WHERE client_id=?').get(c.id)) db.prepare("UPDATE clients SET kind='final' WHERE id=?").run(c.id);
+      else db.prepare('DELETE FROM clients WHERE id=?').run(c.id);
+    }
+    db.prepare("INSERT INTO settings(key,value) VALUES('partners_to_suppliers','1')").run();
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS project_files(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL,
     size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', visible_crew INTEGER NOT NULL DEFAULT 1, share_token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);`);
@@ -913,9 +925,9 @@ function seedShowcase() {
   [['Atlântico Eventos, Lda', '508 111 222', 'Av. da Liberdade 200', 'Rita Fernandes', 'rita@atlanticoeventos.pt', '+351 912 000 111', 'Cliente recorrente.', 'final', '1250-147', 'Lisboa', 5],
    ['Câmara Municipal de Sintra', '501 305 600', 'Largo Rainha Dona Amélia', 'Paulo Matos', 'cultura@cm-sintra.pt', '+351 219 000 000', '', 'final', '2710-616', 'Sintra', 0],
    ['Tejo Seguros, S.A.', '503 222 333', 'Rua Castilho 50', 'Inês Barbosa', 'ines.barbosa@tejoseguros.pt', '+351 213 000 000', 'Gala anual em dezembro.', 'final', '1250-071', 'Lisboa', 0],
-   ['Palco Total Produções', '509 444 555', 'Rua do Alecrim 10', 'João Ribeiro', 'joao@palcototal.pt', '+351 914 000 222', 'Empresa parceira: aluga-nos material.', 'parceira', '1200-014', 'Lisboa', 15],
    ['Hotel Mar & Serra', '510 666 777', 'Estrada da Serra 1', 'Sofia Lopes', 'eventos@marserra.pt', '+351 289 000 000', '', 'final', '8000-100', 'Faro', 0]]
     .forEach(c => { C[c[0]] = Number(cl.run(...c).lastInsertRowid); });
+  db.prepare('INSERT INTO warehouses(name,external,contact,email,phone,address,vat,notes) VALUES(?,1,?,?,?,?,?,?)').run('Palco Total Produções', 'João Ribeiro', 'joao@palcototal.pt', '+351 914 000 222', 'Rua do Alecrim 10, 1200-014 Lisboa', '509 444 555', 'Faz trabalhos por nós: montagem de palcos.');
   /* equipa */
   const ec = db.prepare('INSERT INTO employee_categories(name) VALUES(?)'), EC = {};
   ['Técnico de som', 'Técnico de luz', 'Motorista', 'Montador'].forEach(n => { EC[n] = Number(ec.run(n).lastInsertRowid); });

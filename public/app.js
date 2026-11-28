@@ -414,11 +414,10 @@ function viewClientDetail(c) {
   <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${eur(total)}</b><span>Valor total (c/ IVA, sem cancelados)</span></div><div class="tile"><b>${eur(done)}</b><span>Já efetuado (c/ IVA)</span></div></div>
   <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do cliente</h2>${S.cEdit ? '<div class="row"><button class="btn" data-cact="save">Guardar</button><button class="btn ghost" data-cact="cancel">Cancelar</button></div>' : '<button class="btn" data-cact="edit">Editar</button>'}</div>
     <table class="kv" data-cdetail="${c.id}"><tbody>${[
-      ['Nome', 'name', esc(c.name)], ['Tipo', 'kind', c.kind === 'parceira' ? 'Empresa parceira (aluga-nos material)' : 'Cliente final'], ['NIF', 'vat', esc(c.vat)], ['Desconto direto', 'discount', c.discount ? c.discount + ' %' : ''],
+      ['Nome', 'name', esc(c.name)], ['NIF', 'vat', esc(c.vat)], ['Desconto direto', 'discount', c.discount ? c.discount + ' %' : ''],
       ['Morada', 'address', esc(c.address)], ['Código postal', 'zip', esc(c.zip || '')], ['Localidade', 'city', esc(c.city || '')],
       ['Pessoa de contacto', 'contact', esc(c.contact)], ['Email', 'email', esc(c.email)], ['Telefone', 'phone', esc(c.phone)], ['Notas', 'notes', esc(c.notes || '')]]
       .map(([label, k, view]) => `<tr><th>${label}</th><td>${S.cEdit ? ({
-        kind: `<select data-c="kind"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select>`,
         discount: `<input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}"> %`,
         notes: `<textarea data-c="notes" rows="4" maxlength="1000">${esc(c.notes || '')}</textarea>`,
         email: `<input data-c="email" type="email" value="${esc(c.email)}" maxlength="200">`
@@ -431,14 +430,12 @@ function viewClients() {
   const F = S.cForm, q = S.cSearch.toLowerCase();
   const list = S.clients.filter(c => (!S.cKind || c.kind === S.cKind)).filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
   return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div><button class="btn" data-cact="new">Novo cliente</button></div>
-  <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente">
-    <select id="c-kindf" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option><option value="final" ${S.cKind === 'final' ? 'selected' : ''}>Clientes finais</option><option value="parceira" ${S.cKind === 'parceira' ? 'selected' : ''}>Empresas parceiras</option></select></div>
-  <div class="scroll"><table><thead><tr><th>Cliente</th><th>Tipo</th><th>NIF</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Desconto</th><th class="n">Projetos</th></tr></thead><tbody>
+  <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente"></div>
+  <div class="scroll"><table><thead><tr><th>Cliente</th><th>NIF</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Desconto</th><th class="n">Projetos</th></tr></thead><tbody>
   ${list.map(c => `<tr class="click" data-cshow="${c.id}" tabindex="0"><td><b>${esc(c.name)}</b><br><span class="note">${esc([c.zip, c.city].filter(Boolean).join(' '))}</span></td>
-    <td><span class="pill ${c.kind === 'parceira' ? 'warn' : 'muted'}">${c.kind === 'parceira' ? 'Parceira' : 'Final'}</span></td><td>${esc(c.vat) || '—'}</td><td>${esc(c.contact) || '—'}</td><td>${esc(c.email) || '—'}</td><td>${esc(c.phone) || '—'}</td>
-    <td class="n">${c.discount ? c.discount + ' %' : '—'}</td><td class="n">${c.projects}</td></tr>`).join('') || '<tr><td colspan="8">Nenhum cliente.</td></tr>'}</tbody></table></div>
+    <td>${esc(c.vat) || '—'}</td><td>${esc(c.contact) || '—'}</td><td>${esc(c.email) || '—'}</td><td>${esc(c.phone) || '—'}</td>
+    <td class="n">${c.discount ? c.discount + ' %' : '—'}</td><td class="n">${c.projects}</td></tr>`).join('') || '<tr><td colspan="7">Nenhum cliente.</td></tr>'}</tbody></table></div>
   ${S.cNew ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente</h2><div class="grid2">
-    <label class="span2">Tipo<select id="c-kind"><option value="final" ${F.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${F.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select></label>
     <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
     <label class="span2">Morada<input id="c-address" value="${esc(F.address)}" maxlength="200"></label>
     <label>Código postal<input id="c-zip" value="${esc(F.zip)}" maxlength="20" placeholder="0000-000"></label><label>Localidade<input id="c-city" value="${esc(F.city)}" maxlength="100"></label>
@@ -758,7 +755,7 @@ document.addEventListener('click', e => {
     if (t.dataset.cact === 'cancel') { S.cEdit = false; return render(); }
     const box = document.querySelector('[data-cdetail]'), g = k => box.querySelector(`[data-c=${k}]`).value;
     return act(async () => {
-      await api('PUT', `/api/clients/${box.dataset.cdetail}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) });
+      await api('PUT', `/api/clients/${box.dataset.cdetail}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) });
       S.cEdit = false; toast('Cliente guardado.');
     });
   }
@@ -925,7 +922,7 @@ document.addEventListener('change', e => {
   const clrow = el.closest('[data-client]');
   if (clrow) {
     const g = k => clrow.querySelector(`[data-c=${k}]`).value;
-    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
+    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
   }
   const arow = el.closest('tr[data-artist]');
   if (arow) {
