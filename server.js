@@ -318,6 +318,11 @@ function initSchema2() {
   for (const [c, d] of [['price_cents', 'INTEGER NOT NULL DEFAULT 0'], ['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
     if (!db.prepare('PRAGMA table_info(loans)').all().some(x => x.name === c)) db.exec(`ALTER TABLE loans ADD COLUMN ${c} ${d}`);
   db.exec('CREATE TABLE IF NOT EXISTS employee_photos(employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE, data BLOB NOT NULL, type TEXT NOT NULL)');
+  for (const [c, d] of [['contract', "TEXT NOT NULL DEFAULT 'recibo'"], ['salary_cents', 'INTEGER NOT NULL DEFAULT 0'], ['charges_bp', 'INTEGER NOT NULL DEFAULT 2375'], ['work_days', 'INTEGER NOT NULL DEFAULT 22']])
+    if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === c)) db.exec(`ALTER TABLE employees ADD COLUMN ${c} ${d}`);
+  /* Colaboradores a contrato: salário mensal + encargos, com custo por dia calculado; prémios por mês, com projeto opcional. */
+  db.exec(`CREATE TABLE IF NOT EXISTS employee_bonuses(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+    month TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'access_pw')) db.exec("ALTER TABLE employees ADD COLUMN access_pw TEXT NOT NULL DEFAULT ''");
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
@@ -488,7 +493,7 @@ function totalsOf(p, lines, arts, crew, trips = [], companyCosts = [], exp = { r
   /* O que a empresa ganha: margem do equipamento + comissões dos artistas + (cobrado - pago) à equipa. O desconto só incide sobre o equipamento. */
   const eqProfit = eqBase - eqCost - extCost, crewProfit = crewRev - crewCost, tripProfit = tripRev - tripCost, profit = (p.sub_company_id ? base - p.sub_cost_cents : eqProfit + commission + crewProfit + tripProfit + exp.rev) - exp.cost;
   return { days: d, sub, disc, eq_base: eqBase, art_fee: artFee, crew_rev: crewRev, base, vat, total: base + vat,
-    eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, exp_rev: exp.rev, exp_cost: exp.cost, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
+    eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, exp_rev: exp.rev, exp_cost: exp.cost, bonus_cost: exp.bonus || 0, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
     margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
 }
 function fullProject(p) {
@@ -511,9 +516,10 @@ function fullProject(p) {
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
   const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, zip, city, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
   const expenses = db.prepare("SELECT id, reporter, kind, description, amount_cents, spent_on, bill_cents, reimbursed FROM expenses WHERE project_id=? AND status='aprovada' ORDER BY spent_on, id").all(p.id).map(r => ({ ...r }));
+  const bonuses = db.prepare('SELECT b.id, b.employee_id, e.name, b.amount_cents, b.month, b.reason FROM employee_bonuses b JOIN employees e ON e.id=b.employee_id WHERE b.project_id=? ORDER BY b.month, b.id').all(p.id).map(r => ({ ...r }));
   const files = filesOf(p.id);
   const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
-  return { ...p, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
+  return { ...p, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
@@ -2272,6 +2278,35 @@ async function api(req, res, url) {
     } catch (e) { if (/UNIQUE/.test(String(e.message))) throw new HttpError(409, 'Já existe uma categoria com esse nome.'); throw e; }
   }
 
+  if (parts[0] === 'bonuses') {   // prémios dos colaboradores
+    admin();
+    if (method === 'GET') {
+      const eid = +url.searchParams.get('employee') || 0;
+      return send(res, 200, db.prepare(`SELECT b.id, b.employee_id, b.amount_cents, b.month, b.reason, b.project_id, p.name AS project FROM employee_bonuses b LEFT JOIN projects p ON p.id=b.project_id ${eid ? 'WHERE b.employee_id=?' : ''} ORDER BY b.month DESC, b.id DESC LIMIT 500`).all(...(eid ? [eid] : [])).map(r => ({ ...r })));
+    }
+    if (method === 'POST') {
+      need(int(body.employee_id, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(body.employee_id), 'Colaborador inválido.');
+      need(int(body.amount_cents, 1, 1e8), 'Indique o valor do prémio.');
+      need(typeof body.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(body.month), 'Indique o mês.');
+      need(body.project_id == null || (int(body.project_id, 1) && getProject(body.project_id)), 'Projeto inválido.');
+      need(typeof (body.reason ?? '') === 'string' && (body.reason ?? '').length <= 200, 'Motivo demasiado longo.');
+      db.prepare('INSERT INTO employee_bonuses(employee_id,amount_cents,month,reason,project_id,created_by,created_at) VALUES(?,?,?,?,?,?,?)').run(body.employee_id, body.amount_cents, body.month, String(body.reason ?? '').trim(), body.project_id ?? null, me.name, new Date().toISOString());
+      return send(res, 201, { ok: true });
+    }
+    if (method === 'DELETE' && parts[1]) { db.prepare('DELETE FROM employee_bonuses WHERE id=?').run(+parts[1]); return send(res, 200, { ok: true }); }
+  }
+  if (parts[0] === 'payroll' && method === 'GET') {   // folha mensal dos colaboradores a contrato: custo fixo, prémios e quanto já está alocado a projetos
+    admin();
+    const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : new Date().toISOString().slice(0, 7);
+    const rows = db.prepare("SELECT id, name, role, salary_cents, charges_bp, work_days, cost_day_cents FROM employees WHERE contract='contrato' ORDER BY name").all().map(e => {
+      const fixed = Math.round(e.salary_cents * (1 + e.charges_bp / 10000));
+      const bonus = db.prepare('SELECT COALESCE(SUM(amount_cents),0) n FROM employee_bonuses WHERE employee_id=? AND month=?').get(e.id, month).n;
+      const alloc = db.prepare("SELECT COALESCE(SUM(pe.days*pe.cost_cents),0) n, COALESCE(SUM(pe.days),0) d FROM project_employees pe JOIN projects p ON p.id=pe.project_id WHERE pe.employee_id=? AND p.status<>'Cancelado' AND substr(p.start,1,7)=?").get(e.id, month);
+      return { id: e.id, name: e.name, role: e.role, salary_cents: e.salary_cents, fixed_cents: fixed, bonus_cents: bonus, days: alloc.d, alloc_cents: Math.min(alloc.n, fixed), idle_cents: Math.max(0, fixed - alloc.n), cost_day_cents: e.cost_day_cents };
+    });
+    const sum = k => rows.reduce((t, r) => t + r[k], 0);
+    return send(res, 200, { month, rows, totals: { fixed_cents: sum('fixed_cents'), bonus_cents: sum('bonus_cents'), alloc_cents: sum('alloc_cents'), idle_cents: sum('idle_cents') } });
+  }
   if (parts[0] === 'employees') {
     const id = +parts[1];
     if (parts[2] === 'photo' && method === 'GET') {
@@ -2309,15 +2344,21 @@ async function api(req, res, url) {
         return send(res, 201, { email, password: pw, created: true });
       }
     }
+    const cur = id ? db.prepare('SELECT * FROM employees WHERE id=?').get(id) : null;
     const clean = () => {
-      need(str(body.name) && int(body.cost_day_cents) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
+      const contract = body.contract ?? cur?.contract ?? 'recibo', salary = body.salary_cents ?? cur?.salary_cents ?? 0, chg = body.charges_bp ?? cur?.charges_bp ?? 2375, wd = body.work_days ?? cur?.work_days ?? 22;
+      need(['recibo', 'contrato'].includes(contract), 'Tipo de contrato inválido.');
+      need(int(salary, 0, 1e8) && int(chg, 0, 10000) && int(wd, 1, 31), 'Verifique o salário, os encargos e os dias úteis.');
+      if (contract === 'contrato') need(salary > 0, 'Indique o salário mensal.');
+      const cost = contract === 'contrato' ? Math.round(salary * (1 + chg / 10000) / wd) : body.cost_day_cents;
+      need(str(body.name) && int(cost) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
       const o = (f, n = 200) => String(body[f] ?? '').slice(0, n);
       const cat = body.category_id ?? null;
       need(cat === null || (int(cat, 1) && db.prepare('SELECT 1 FROM employee_categories WHERE id=?').get(cat)), 'Categoria inválida.');
-      return [body.name.trim(), o('role'), o('phone'), o('email'), body.cost_day_cents, body.rate_day_cents, o('notes', 1000), cat];
+      return [body.name.trim(), o('role'), o('phone'), o('email'), cost, body.rate_day_cents, o('notes', 1000), cat, contract, salary, chg, wd];
     };
-    const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes,category_id';
-    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes,category_id,contract,salary_cents,charges_bp,work_days';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const r = db.prepare(`UPDATE employees SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...clean(), id);
       if (!r.changes) throw new HttpError(404, 'Colaborador não encontrado.');

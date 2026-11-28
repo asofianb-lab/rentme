@@ -52,7 +52,7 @@ async function load() {
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
-  await loadWork();
+  await loadWork(); await loadPayroll();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.ical = (await api('GET', '/api/ical')).token; }
@@ -265,7 +265,8 @@ function projectDetail(p) {
         ${p.trips.length ? `<span>Deslocações: cobrado ao cliente</span><span>${eur(t.trip_rev)}</span>
         <span>Deslocações: custo</span><span>− ${eur(t.trip_cost)}</span>
         <span>Margem das deslocações</span><span>${eur(t.trip_profit)}</span>` : ''}`}
-        ${t.exp_cost || t.exp_rev ? `<span>Despesas aprovadas: custo</span><span>− ${eur(t.exp_cost)}</span>${t.exp_rev ? `<span>Despesas: faturado ao cliente</span><span>${eur(t.exp_rev)}</span>` : ''}` : ''}
+        ${t.bonus_cost ? `<span>Prémios da equipa</span><span>− ${eur(t.bonus_cost)}</span>` : ''}
+        ${t.exp_cost - (t.bonus_cost || 0) || t.exp_rev ? `<span>Despesas aprovadas: custo</span><span>− ${eur(t.exp_cost - (t.bonus_cost || 0))}</span>${t.exp_rev ? `<span>Despesas: faturado ao cliente</span><span>${eur(t.exp_rev)}</span>` : ''}` : ''}
         <span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span></div>
       <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
     ${filesBlock(p)}
@@ -705,7 +706,10 @@ function viewEmployeeDetail(e, admin) {
     <table class="kv" data-edetail="${e.id}"><tbody>
     ${row('Nome', esc(e.name), inp('name', e.name))}${row('Categoria', esc(cat?.name), catSelect(e.category_id, 'data-e="cat"'))}${row('Função (aparece no orçamento)', esc(e.role), inp('role', e.role))}
     ${row('Telefone', esc(e.phone), inp('phone', e.phone))}${row('Email', esc(e.email), inp('email', e.email, 'email'))}
-    ${admin ? row('Valor pago por dia', eur(e.cost_day_cents), money('cost')) + row('Valor cobrado ao cliente por dia', eur(e.rate_day_cents), money('rate')) : ''}</tbody></table></div>
+    ${admin ? row('Tipo de pagamento', e.contract === 'contrato' ? 'Contrato de trabalho' : 'Recibo verde / prestação de serviços', `<select data-e="contract"><option value="recibo" ${e.contract !== 'contrato' ? 'selected' : ''}>Recibo verde / prestação de serviços</option><option value="contrato" ${e.contract === 'contrato' ? 'selected' : ''}>Contrato de trabalho (salário fixo)</option></select>`) : ''}
+    ${admin && e.contract === 'contrato' ? row('Salário mensal bruto', eur(e.salary_cents), `<input data-e="salary" class="num" type="number" min="0" step="0.01" value="${(e.salary_cents / 100).toFixed(2)}"> €`) + row('Encargos da empresa (%)', `${(e.charges_bp / 100).toLocaleString('pt-PT')} %`, `<input data-e="charges" class="num" type="number" min="0" max="100" step="0.01" value="${e.charges_bp / 100}"> %`) + row('Dias úteis por mês', e.work_days, `<input data-e="wd" class="num" type="number" min="1" max="31" step="1" value="${e.work_days}">`) + `<tr><th>Custo mensal total</th><td><b>${eur(Math.round(e.salary_cents * (1 + e.charges_bp / 10000)))}</b> <span class="note">= salário + encargos; dividido por ${e.work_days} dias dá ${eur(e.cost_day_cents)} por dia, usado nos projetos.</span></td></tr>` : ''}
+    ${admin ? (e.contract === 'contrato' ? '' : row('Valor pago por dia', eur(e.cost_day_cents), money('cost'))) + row('Valor cobrado ao cliente por dia', eur(e.rate_day_cents), money('rate')) : ''}</tbody></table></div>
+  ${admin ? bonusCard(e) : ''}
   ${admin ? `<div class="card"><h2>Acesso à app</h2>${e.access_email ? `<p>Tem acesso com o email <b>${esc(e.access_email)}</b> (perfil colaborador: vê os projetos em que está, material, despesas e recibos).</p>
     ${e.access_pw ? `<div class="ok"><b>Credenciais</b><br>Endereço: ${esc(location.origin)}<br>Email: ${esc(e.access_email)}<br>Palavra-passe: <code>${esc(e.access_pw)}</code></div>` : '<p class="note">A palavra-passe não está guardada. Use "Repor palavra-passe" para gerar uma nova.</p>'}
     <div class="row" style="margin-top:10px"><button class="btn" data-eact="printsheet">Imprimir ficha com credenciais</button><button class="btn ghost" data-eact="reset">Repor palavra-passe</button><button class="btn ghost danger" data-eact="revoke">Retirar acesso</button></div>`
@@ -726,7 +730,7 @@ function viewEmployees() {
   <div class="card"><div class="tools"><input type="search" id="e-search" placeholder="Pesquisar nome, função ou categoria" value="${esc(S.eSearch)}" aria-label="Pesquisar colaborador">
     <select id="e-catf" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option>${S.empCats.map(c => `<option value="${c.id}" ${S.eCat === String(c.id) ? 'selected' : ''}>${esc(c.name)} (${c.employees})</option>`).join('')}<option value="0" ${S.eCat === '0' ? 'selected' : ''}>Sem categoria</option></select></div>
   <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Categoria</th><th>Telefone</th><th>Email</th>${admin ? '<th class="n">Pago/dia</th><th class="n">Cobrado/dia</th><th class="n">Margem/dia</th>' : ''}<th class="n">Projetos</th></tr></thead><tbody>
-  ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><div class="row" style="flex-wrap:nowrap">${empAvatar(e)}<div><b>${esc(e.name)}</b><br><span class="note">${esc(e.role)}</span></div></div></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
+  ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><div class="row" style="flex-wrap:nowrap">${empAvatar(e)}<div><b>${esc(e.name)}</b>${e.contract === 'contrato' ? ' <span class="pill muted">Contrato</span>' : ''}<br><span class="note">${esc(e.role)}</span></div></div></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
     ${admin ? `<td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td>` : ''}<td class="n">${nproj(e)}</td></tr>`).join('') || `<tr><td colspan="${admin ? 8 : 5}">Nenhum colaborador.</td></tr>`}</tbody></table></div>
   ${admin && S.eCats ? `<div class="card" style="margin-top:16px"><h2>Categorias</h2><p class="note">Agrupe a equipa por tipo de trabalho (técnico de som, luz, vídeo, motorista, produção…). A categoria aparece ao escolher a equipa de um projeto.</p>
     <div class="row">${S.empCats.map(c => `<span class="row" data-ecat="${c.id}" style="gap:4px"><input data-ec="name" value="${esc(c.name)}" size="14" maxlength="60" aria-label="Nome da categoria"><span class="note">${c.employees}</span><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></span>`).join('') || '<span class="note">Ainda não há categorias.</span>'}</div>
@@ -989,7 +993,7 @@ document.addEventListener('click', e => {
     if (A === 'back') { S.eSel = null; S.eEdit = false; S.eCred = null; return render(); }
     const box = document.querySelector('[data-edetail]'), g = k => box.querySelector(`[data-e=${k}]`).value;
     return act(async () => {
-      await api('PUT', `/api/employees/${box.dataset.edetail}`, { category_id: g('cat') ? +g('cat') : null, name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 });
+      await api('PUT', `/api/employees/${box.dataset.edetail}`, { category_id: g('cat') ? +g('cat') : null, name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: box.querySelector('[data-e=cost]') ? euros(g('cost')) || 0 : undefined, rate_day_cents: euros(g('rate')) || 0, contract: g('contract'), ...(g('contract') === 'contrato' ? { salary_cents: euros(g('salary')) || 0, charges_bp: Math.round(parseFloat(g('charges').replace(',', '.')) * 100) || 0, work_days: +g('wd') || 22 } : {}) });
       S.eEdit = false; toast('Colaborador guardado.');
     });
   }

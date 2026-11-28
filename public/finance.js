@@ -41,6 +41,7 @@ function viewFinance() {
     <div class="tile"><b>${eur(buyTotal)}</b><span>Compras de material no período (s/ IVA)</span></div>
     <div class="tile click" data-nav="compras"><b>${eur(owed)}</b><span>A pagar a fornecedores (s/ IVA)</span></div>
     <div class="tile"><b class="${sum(firm, 'profit') + loanBase - buyTotal < 0 ? 'bad' : ''}">${eur(sum(firm, 'profit') + loanBase - buyTotal)}</b><span>Lucro líquido (após compras)</span></div></div>
+  ${payrollCard()}
   <div class="card"><h2>A tratar</h2><div class="tiles">
     <button class="tile click" data-nav="despesas"><b>${exPend.length}</b><span>Despesas por aprovar (${eur(exPend.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
     <button class="tile click" data-nav="despesas"><b>${exToPay.length}</b><span>Despesas aprovadas por reembolsar (${eur(exToPay.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
