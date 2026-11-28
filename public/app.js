@@ -83,7 +83,7 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Disponibilidade']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
   const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
@@ -387,13 +387,13 @@ function categoriesCard() {
 
 function viewAvailability() {
   const it = item(S.calItem);
-  if (!it) return '<div class="head"><h1>Disponibilidade</h1></div><div class="card">Sem equipamento.</div>';
+  if (!it) return '<div class="head"><h1>Calendário</h1></div><div class="card">Sem equipamento.</div>';
   const cells = S.cal.map(d => {
     const cls = d.used === 0 ? 'free' : d.used > d.qty ? 'full' : d.used / d.qty >= .7 ? 'mid' : 'free';
     const lbl = new Date(d.date + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
     return `<div class="day ${cls}"><b>${lbl}</b><span class="q">${d.free}</span> <span class="note">livres</span></div>`;
   }).join('');
-  return `<div class="head"><div><h1>Disponibilidade</h1><p>Livres por dia, sem contar projetos cancelados.</p></div></div>
+  return `<div class="head"><div><h1>Calendário</h1><p>Livres por dia, sem contar projetos cancelados.</p></div></div>
   <div class="card"><div class="tools"><select id="cal-item" aria-label="Material">${S.items.filter(i => i.kind !== 'kit').map(i => `<option value="${i.id}" ${i.id === it.id ? 'selected' : ''}>${esc(i.name)} (${i.usable})</option>`).join('')}</select>
     ${intWh().length > 1 ? `<select id="cal-wh" aria-label="Armazém"><option value="">Todos os armazéns</option>${intWh().map(w => `<option value="${w.id}" ${String(w.id) === String(S.calWh || '') ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}
     <input type="date" id="cal-from" value="${S.calFrom}" aria-label="A partir de"></div>
