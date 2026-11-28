@@ -669,6 +669,8 @@ function moloniCard() {
       <button class="btn" data-act="moConnect">Ligar ao Moloni</button>`}</div>`;
 }
 
+const AUD = { projects: 'projeto', items: 'artigo', clients: 'cliente', artists: 'artista', employees: 'colaborador', warehouses: 'fornecedor/armazém', categories: 'categoria', users: 'utilizador', expenses: 'despesa', receipts: 'recibo', faults: 'avaria', purchases: 'compra', finance: 'pagamento de projeto', settings: 'definições', company: 'dados da empresa', files: 'ficheiro', checkout: 'saída de material' };
+const auditText = r => { const p = r.path.split('/').filter(Boolean), v = { POST: 'Criou/executou', PUT: 'Alterou', DELETE: 'Apagou', PATCH: 'Alterou' }[r.method] || r.method; return `${v} ${esc(AUD[p[0]] || p[0])}${p[1] && /^\d+$/.test(p[1]) ? ' #' + p[1] : ''}${p[2] ? ` <span class="note">(${esc(p.slice(2).join('/'))})</span>` : ''}`; };
 function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
@@ -687,6 +689,11 @@ function viewUsers() {
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
   ${moloniCard()}
+  <div class="card" style="margin-top:16px"><h2>Cópia de segurança</h2><p class="note">Fazemos uma cópia automática todos os dias (guardada 14 dias no servidor). Pode também descarregar já uma cópia completa dos dados da empresa.</p>
+    <a class="btn ghost" href="/api/backup" download>Descarregar cópia agora</a></div>
+  <div class="card" style="margin-top:16px"><h2>Registo de alterações</h2><p class="note">Quem alterou o quê (últimas 100 ações).</p>
+    <button class="btn ghost small" data-act="loadAudit">${S.audit ? 'Atualizar' : 'Mostrar registo'}</button>
+    ${S.audit ? `<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th></tr></thead><tbody>${S.audit.slice(0, 100).map(r => `<tr><td>${new Date(r.at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(r.user_name)} <span class="note">${esc(r.role)}</span></td><td>${auditText(r)}</td></tr>`).join('') || '<tr><td colspan="3">Sem registos.</td></tr>'}</tbody></table></div>` : ''}</div>
   <div class="card" style="margin-top:16px"><h2>Email de convites</h2>
     <p class="note">${S.mail.configured ? `Envio configurado. Os convites saem de ${esc(S.mail.from)}.` : 'Ainda não configurado: o servidor precisa das variáveis SMTP_HOST, SMTP_USER, SMTP_PASS e MAIL_FROM (ver README, "Email").'}</p>
     ${S.mail.configured ? `<div class="tools"><input id="m-to" type="email" value="${esc(S.me.email)}" aria-label="Enviar teste para"><button class="btn ghost" data-act="testMail">Enviar email de teste</button></div>` : ''}</div>
@@ -920,6 +927,7 @@ document.addEventListener('click', e => {
   if (t.dataset.delitem) { if (confirm('Apagar este artigo?')) act(() => api('DELETE', `/api/items/${t.dataset.delitem}`)); return; }
   if (t.dataset.deluser) { if (confirm('Apagar este utilizador?')) act(() => api('DELETE', `/api/users/${t.dataset.deluser}`)); return; }
   ({
+    loadAudit: () => act(async () => { S.audit = await api('GET', '/api/audit'); }),
     logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
     newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),
     delProj: () => { if (confirm('Apagar este projeto e as suas reservas?')) act(() => api('DELETE', `/api/projects/${pid}`)); },

@@ -7,6 +7,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const { DatabaseSync } = require('node:sqlite');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const qr = require('./qr');
@@ -308,6 +309,7 @@ function initSchema2() {
   db.exec(`CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL, item_name TEXT NOT NULL, warehouse_id INTEGER, qty INTEGER NOT NULL CHECK(qty>0), unit_cents INTEGER NOT NULL CHECK(unit_cents>=0), bought_on TEXT NOT NULL, invoice_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
   db.exec(`CREATE TABLE IF NOT EXISTS artist_files(id INTEGER PRIMARY KEY, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS artist_files_artist ON artist_files(artist_id);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -1211,6 +1213,21 @@ async function api(req, res, url) {
   const me = userFrom(req);
   if (!me) throw new HttpError(401, 'Sessão expirada.');
   const admin = () => { if (me.role !== 'admin') throw new HttpError(403, 'Apenas administradores.'); };
+  if (method !== 'GET' && parts[0] !== 'logout') {   // registo de alterações: quem fez o quê (sem conteúdo dos pedidos)
+    const co = als.getStore(), who = { n: me.name, r: me.role }, pth = '/' + parts.join('/');
+    res.on('finish', () => { if (res.statusCode < 400) als.run(co, () => { try {
+      db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(new Date().toISOString(), who.n, who.r, method, pth, res.statusCode);
+      db.prepare('DELETE FROM audit WHERE id<=(SELECT MAX(id)-5000 FROM audit)').run();
+    } catch {} }); });
+  }
+  if (parts[0] === 'audit' && method === 'GET') { admin(); return send(res, 200, db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 300').all()); }
+  if (parts[0] === 'backup' && method === 'GET') {   // descarrega uma cópia consistente da base de dados da empresa
+    admin();
+    const tmp = path.join(os.tmpdir(), `bk-${crypto.randomBytes(6).toString('hex')}.db`);
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+    const buf = fs.readFileSync(tmp); fs.unlinkSync(tmp);
+    return send(res, 200, buf, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="backup-${als.getStore().slug}-${new Date().toISOString().slice(0, 10)}.db"` });
+  }
 
   if (parts[0] === 'logout' && method === 'POST') {
     const m = /^\d+\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'));
@@ -2132,6 +2149,21 @@ async function api(req, res, url) {
   throw new HttpError(404, 'Não encontrado.');
 }
 
+/* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
+function backupAll() {
+  const day = new Date().toISOString().slice(0, 10), dir = path.join(DATA_DIR, 'backups', day);
+  if (fs.existsSync(path.join(dir, 'master.db'))) return;
+  fs.mkdirSync(dir, { recursive: true });
+  const q = f => f.replace(/'/g, "''");
+  try {
+    master.exec(`VACUUM INTO '${q(path.join(dir, 'master.db'))}'`);
+    for (const r of master.prepare('SELECT * FROM companies').all()) { try { openCompany(r).db.exec(`VACUUM INTO '${q(path.join(dir, r.slug + '.db'))}'`); } catch (e) { console.error('Backup falhou para', r.slug, e.message); } }
+    const root = path.join(DATA_DIR, 'backups');
+    for (const d of fs.readdirSync(root).sort().slice(0, -14)) fs.rmSync(path.join(root, d), { recursive: true, force: true });
+    console.log('Backup diário feito:', day);
+  } catch (e) { console.error('Backup falhou:', e.message); }
+}
+if (process.env.BACKUPS !== '0') { setTimeout(backupAll, 5000); setInterval(backupAll, 36e5).unref(); }
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
