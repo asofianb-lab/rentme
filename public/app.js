@@ -412,12 +412,22 @@ function viewClients() {
   return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div></div>
   <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente">
     <select id="c-kindf" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option><option value="final" ${S.cKind === 'final' ? 'selected' : ''}>Clientes finais</option><option value="parceira" ${S.cKind === 'parceira' ? 'selected' : ''}>Empresas parceiras</option></select></div>
-  <div class="scroll"><table><thead><tr><th>Cliente / tipo</th><th>Morada</th><th>Contacto</th><th class="n">Desconto</th><th class="n">Projetos</th><th></th></tr></thead><tbody>
-  ${list.map(c => `<tr data-client="${c.id}"><td><input data-c="name" value="${esc(c.name)}" aria-label="Nome" maxlength="200"><br><select data-c="kind" aria-label="Tipo"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select><br><input data-c="vat" value="${esc(c.vat)}" placeholder="NIF" size="12" aria-label="NIF" maxlength="30"></td>
-    <td><textarea data-c="address" rows="2" aria-label="Morada" maxlength="200">${esc(c.address)}</textarea><br><input data-c="zip" value="${esc(c.zip || '')}" placeholder="Código postal" size="9" aria-label="Código postal" maxlength="20"> <input data-c="city" value="${esc(c.city || '')}" placeholder="Localidade" size="12" aria-label="Localidade" maxlength="100"></td>
-    <td><input data-c="contact" value="${esc(c.contact)}" placeholder="Pessoa de contacto" aria-label="Contacto"><br><input data-c="email" value="${esc(c.email)}" placeholder="Email" size="14" aria-label="Email"> <input data-c="phone" value="${esc(c.phone)}" placeholder="Telefone" size="12" aria-label="Telefone"></td>
-    <td class="n"><input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}" aria-label="Desconto %" style="min-width:60px;width:70px"> %</td>
-    <td class="n">${c.projects}</td><td><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="6">Nenhum cliente.</td></tr>'}</tbody></table></div>
+  <div class="clients">${list.map(c => `<article class="cli" data-client="${c.id}">
+    <header><input data-c="name" class="cli-name" value="${esc(c.name)}" aria-label="Nome" maxlength="200" placeholder="Nome do cliente">
+      <span class="note">${c.projects} projeto${c.projects === 1 ? '' : 's'}</span><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></header>
+    <div class="cli-grid">
+      <section><h3>Dados fiscais</h3>
+        <label>Tipo<select data-c="kind"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select></label>
+        <label>NIF<input data-c="vat" value="${esc(c.vat)}" maxlength="30"></label>
+        <label>Desconto direto (%)<input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}"></label></section>
+      <section><h3>Morada</h3>
+        <label>Rua e número<input data-c="address" value="${esc(c.address)}" maxlength="200"></label>
+        <div class="two"><label>Código postal<input data-c="zip" value="${esc(c.zip || '')}" maxlength="20" placeholder="0000-000"></label><label>Localidade<input data-c="city" value="${esc(c.city || '')}" maxlength="100"></label></div></section>
+      <section><h3>Contacto</h3>
+        <label>Pessoa<input data-c="contact" value="${esc(c.contact)}" maxlength="200"></label>
+        <label>Email<input data-c="email" type="email" value="${esc(c.email)}" maxlength="200"></label><label>Telefone<input data-c="phone" value="${esc(c.phone)}" maxlength="40"></label></section>
+      <section><h3>Notas</h3><label><textarea data-c="notes" rows="4" maxlength="1000">${esc(c.notes || '')}</textarea></label></section>
+    </div></article>`).join('') || '<p class="note">Nenhum cliente.</p>'}</div>
   <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente</h2><div class="grid2">
     <label class="span2">Tipo<select id="c-kind"><option value="final" ${F.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${F.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select></label>
     <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
@@ -805,10 +815,10 @@ document.addEventListener('change', e => {
     const g = k => erow.querySelector(`[data-e=${k}]`).value;
     return act(() => api('PUT', `/api/employees/${erow.dataset.emp}`, { category_id: g('cat') ? +g('cat') : null, name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 }));
   }
-  const clrow = el.closest('tr[data-client]');
+  const clrow = el.closest('[data-client]');
   if (clrow) {
     const g = k => clrow.querySelector(`[data-c=${k}]`).value;
-    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '', kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
+    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
   }
   const arow = el.closest('tr[data-artist]');
   if (arow) {
