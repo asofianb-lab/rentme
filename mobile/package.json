@@ -1,0 +1,17 @@
+{
+  "name": "rentme-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicação Android e iOS da RentMe (Capacitor) – abre a RentMe alojada no servidor",
+  "scripts": {
+    "sync": "cap sync",
+    "android": "cap open android",
+    "ios": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/ios": "^6.1.0"
+  }
+}
