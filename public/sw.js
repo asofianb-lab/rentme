@@ -1,5 +1,5 @@
 /* Guarda a "casca" da app para abrir depressa; os dados (/api) vão sempre à rede. */
-const CACHE = 'aluguer-v3';
+const CACHE = 'aluguer-v4';
 const SHELL = ['/', '/style.css', '/app.js', '/icon.svg', '/icon-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
