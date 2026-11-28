@@ -117,7 +117,7 @@ function render() {
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
-    <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
+    <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="changePw" class="btn ghost small">Alterar palavra-passe</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
 }
 
@@ -1047,6 +1047,23 @@ document.addEventListener('click', e => {
       await load();
     }),
     loadAudit: () => act(async () => { S.audit = await api('GET', '/api/audit'); }),
+    changePw: () => {
+      const ov = document.createElement('div'); ov.className = 'overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'Alterar palavra-passe');
+      ov.innerHTML = `<div class="card" style="max-width:420px;margin:10vh auto"><h2>Alterar palavra-passe</h2>
+        <label>Palavra-passe atual<input id="pw-cur" type="password" autocomplete="current-password"></label>
+        <label>Nova palavra-passe (mín. 8 caracteres)<input id="pw-new" type="password" autocomplete="new-password" minlength="8"></label>
+        <label>Repetir a nova palavra-passe<input id="pw-rep" type="password" autocomplete="new-password"></label>
+        <p class="note" id="pw-err" style="color:var(--bad,#ff6b6b)" role="alert"></p>
+        <div class="row"><button class="btn" id="pw-ok">Guardar</button><button class="btn ghost" id="pw-cancel">Cancelar</button></div></div>`;
+      document.body.appendChild(ov); ov.querySelector('#pw-cur').focus();
+      ov.querySelector('#pw-cancel').onclick = () => ov.remove();
+      ov.querySelector('#pw-ok').onclick = async () => {
+        const g = id => ov.querySelector(id).value, err = m => { ov.querySelector('#pw-err').textContent = m; };
+        if (g('#pw-new') !== g('#pw-rep')) return err('As palavras-passe novas não coincidem.');
+        try { await api('POST', '/api/password', { current: g('#pw-cur'), password: g('#pw-new') }); ov.remove(); toast('Palavra-passe alterada.'); await load(); render(); }
+        catch (e) { err(e.message); }
+      };
+    },
     logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
     newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),
     delProj: () => { if (confirm('Apagar este projeto e as suas reservas?')) act(() => api('DELETE', `/api/projects/${pid}`)); },

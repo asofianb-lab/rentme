@@ -196,3 +196,5 @@ Cada saída avulsa pode ter um **valor cobrado (s/ IVA)**: 0 = empréstimo sem c
 ## Acesso dos colaboradores, foto e ficha para imprimir
 
 Na ficha de cada colaborador (Colaboradores → clicar no nome): **Acesso à app** cria o utilizador (perfil colaborador) com uma palavra-passe gerada; as credenciais ficam guardadas na ficha, visíveis só a administradores, e podem ser impressas em **Imprimir ficha com credenciais** (foto, dados e acesso). "Repor palavra-passe" gera uma nova e termina as sessões; "Retirar acesso" apaga o utilizador e a palavra-passe guardada. Também há um campo para a **foto** (recortada para 400×400), que aparece na lista e na ficha.
+
+Qualquer utilizador pode mudar a sua palavra-passe em **Alterar palavra-passe** (barra lateral): pede a atual, termina as outras sessões e, se for um colaborador com credenciais guardadas na ficha, apaga a palavra-passe guardada.

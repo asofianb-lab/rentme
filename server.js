@@ -1335,13 +1335,24 @@ async function api(req, res, url) {
     if (m) db.prepare('DELETE FROM sessions WHERE token=?').run(sha(m[1]));
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' });
   }
+  if (parts[0] === 'password' && method === 'POST') {   // o utilizador muda a sua própria palavra-passe
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(me.id);
+    if (!checkPw(String(body.current ?? ''), u.pw)) throw new HttpError(403, 'A palavra-passe atual está errada.');
+    need(typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 200, 'A nova palavra-passe tem de ter pelo menos 8 caracteres.');
+    need(body.password !== body.current, 'Escolha uma palavra-passe diferente da atual.');
+    const keep = /^\d+\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'))?.[1];
+    db.prepare('UPDATE users SET pw=? WHERE id=?').run(hashPw(body.password), me.id);
+    db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(me.id, keep ? sha(keep) : '');   // termina as outras sessões
+    if (u.employee_id) db.prepare("UPDATE employees SET access_pw='' WHERE id=?").run(u.employee_id);   // a palavra-passe impressa deixa de valer
+    return send(res, 200, { ok: true });
+  }
   if (parts[0] === 'me') return send(res, 200, { ...me, company: companyName(), slug: als.getStore().slug });
 
   /* O perfil "funcionario" só vê material (sem preços) e trabalha com avarias. */
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
