@@ -1186,6 +1186,31 @@ async function labelsPdf(base, slug, items, { layout, units }) {
     for (let u = 1; u <= n; u++) { list.push({ it, u: n > 1 ? u : 0, n }); if (list.length > 600) throw new HttpError(400, 'Demasiadas etiquetas de uma vez (máximo 600). Escolha menos artigos.'); }
   }
   const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  if (layout === 'caixa') {   // etiqueta de caixa: QR + conteúdo (A6 horizontal, 148 × 105 mm)
+    const WW = 148 * MM, HH = 105 * MM, pad = 8 * MM, qs = 62 * MM, company = companyName();
+    const fit = (txt, f, size, max) => { let t = win(txt); while (t.length > 1 && f.widthOfTextAtSize(t, size) > max) t = t.slice(0, -2); return t === win(txt) ? t : t.replace(/.$/, '') + '...'; };
+    for (const { it, u, n } of list) {
+      const page = doc.addPage([WW, HH]), content = it.kind === 'simple' ? [] : contentOf(it.id);
+      const M = qr.encode(`${base}/?c=${slug}&i=${it.id}${u ? '&u=' + u : ''}`), nn = M.length, q = 2, mod = qs / (nn + 2 * q), qx = pad, qy = HH - pad - qs;
+      page.drawRectangle({ x: qx, y: qy, width: qs, height: qs, color: rgb(1, 1, 1) });
+      M.forEach((row, y) => row.forEach((v, x) => { if (v) page.drawRectangle({ x: qx + (x + q) * mod, y: qy + qs - (y + q + 1) * mod, width: mod + 0.05, height: mod + 0.05, color: rgb(0, 0, 0) }); }));
+      page.drawText(itemCode(it.id) + (u ? `  ${u}/${n}` : ''), { x: qx, y: qy - 16, size: 13, font: bold, color: rgb(0, 0, 0) });
+      page.drawText(fit(company, font, 8, qs), { x: qx, y: pad, size: 8, font, color: rgb(.4, .4, .4) });
+      const tx = pad + qs + 8 * MM, tw = WW - tx - pad; let ty = HH - pad - 16;
+      const words = win(it.name).split(/\s+/); let line = '', nl = 0;
+      for (const w of words.concat([null])) {
+        const t = line ? line + ' ' + w : w;
+        if (w === null || bold.widthOfTextAtSize(t, 17) > tw) { if (line && nl < 2) { page.drawText(line, { x: tx, y: ty, size: 17, font: bold, color: rgb(0, 0, 0) }); ty -= 20; nl++; } line = w || ''; } else line = t;
+      }
+      if (it.cat) { page.drawText(fit(it.cat, font, 9, tw), { x: tx, y: ty + 2, size: 9, font, color: rgb(.35, .35, .35) }); ty -= 14; }
+      page.drawLine({ start: { x: tx, y: ty }, end: { x: tx + tw, y: ty }, thickness: .6, color: rgb(.6, .6, .6) }); ty -= 16;
+      page.drawText(content.length ? 'CONTEUDO' : '', { x: tx, y: ty, size: 9, font: bold, color: rgb(.35, .35, .35) }); ty -= 16;
+      const maxRows = Math.floor((ty - pad) / 15);
+      content.slice(0, content.length > maxRows ? maxRows - 1 : maxRows).forEach(c => { page.drawText(String(c.qty) + 'x', { x: tx, y: ty, size: 12, font: bold, color: rgb(0, 0, 0) }); page.drawText(fit(c.name, font, 12, tw - 30), { x: tx + 30, y: ty, size: 12, font, color: rgb(0, 0, 0) }); ty -= 15; });
+      if (content.length > maxRows) page.drawText(`+ ${content.length - maxRows + 1} artigos (ver na app)`, { x: tx, y: ty, size: 10, font, color: rgb(.35, .35, .35) });
+    }
+    return Buffer.from(await doc.save());
+  }
   const A4 = layout !== 'small';
   const W = A4 ? 63.5 : 62, H = A4 ? 38.1 : 29, cols = A4 ? 3 : 1, rows = A4 ? 7 : 1, ox = A4 ? 7.2 : 0, oy = A4 ? 15.15 : 0, gx = A4 ? 2.5 : 0;
   const per = cols * rows, company = companyName();

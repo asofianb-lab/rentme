@@ -208,3 +208,5 @@ Com `DEMO_COMPANY=1`, a empresa demo recebe (uma única vez, também se já exis
 
 
 Recibos na ficha do colaborador: a ficha de cada colaborador (administrador) tem um cartão "Recibos" com os recibos que enviou, o valor acordado, o estado e as ações marcar como pago, recusar e reabrir. O menu "Recibos" continua a mostrar todos, e o colaborador continua a enviar os seus no menu Recibos.
+
+Etiquetas de caixa: em "Etiquetas QR" escolha o formato "Etiqueta de caixa com o conteúdo (A6)" (vem escolhido quando o artigo é uma caixa). Cada etiqueta tem o QR, o nome, o código e a lista do que está lá dentro, uma por caixa (1/4, 2/4…). Ao ler o QR, a caixa conta como uma só peça: dá saída ou entrada de tudo o que contém, nas Saídas avulsas ou na conferência de um projeto.

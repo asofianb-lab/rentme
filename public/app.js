@@ -329,11 +329,12 @@ function openImagePicker(name, onPick, onRemove) {
 function openLabelDialog(ids, title) {
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = `<div class="card pick" role="dialog" aria-label="Etiquetas QR"><h2>Etiquetas QR</h2><p class="note">${esc(title)}</p>
-    <div class="grid2"><label>Formato<select id="lb-layout"><option value="a4">Folha A4 (21 etiquetas, 63,5 × 38,1 mm)</option><option value="small">Etiqueta individual (62 × 29 mm, impressora de etiquetas)</option></select></label>
+    <div class="grid2"><label>Formato<select id="lb-layout"><option value="a4">Folha A4 (21 etiquetas, 63,5 × 38,1 mm)</option><option value="small">Etiqueta individual (62 × 29 mm, impressora de etiquetas)</option><option value="caixa">Etiqueta de caixa com o conteúdo (A6, 148 × 105 mm)</option></select></label>
     <label class="span2 chk"><input type="checkbox" id="lb-units"> Uma etiqueta por unidade (numeradas 1/10, 2/10…) para marcar cada peça</label></div>
     <p class="note">Ao ler o QR com o telemóvel, a app abre o artigo (é preciso ter sessão iniciada). Máximo de 600 etiquetas de cada vez.</p>
     <div class="row"><button class="btn" id="lb-go">Abrir PDF</button><button class="btn ghost" id="lb-x">Fechar</button></div></div>`;
   document.body.appendChild(ov);
+  if (ids.some(id => S.items.find(x => x.id === id)?.kind === 'case')) { ov.querySelector('#lb-layout').value = 'caixa'; ov.querySelector('#lb-units').checked = true; }
   ov.addEventListener('click', ev => {
     if (ev.target === ov || ev.target.id === 'lb-x') return ov.remove();
     if (ev.target.id === 'lb-go') {
