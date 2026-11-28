@@ -253,3 +253,6 @@ PDF para imprimir com o material do armazém do projeto, por armazém e categori
 
 #### Cláusulas do contrato
 O texto-modelo adapta-se ao projeto: o título passa a "Contrato de aluguer", "de prestação de serviços" ou "de aluguer e prestação de serviços", e só entram as cláusulas que se aplicam (aluguer de material, serviços de equipa/montagem, artistas) mais as comuns (pagamento, cancelamento, riscos do local, força maior, limitação de responsabilidade, dados pessoais, foro). Em Administração pode-se carregar o texto completo e editá-lo; texto próprio substitui o modelo. Os prazos de cancelamento do modelo (30 e 8 dias) são um ponto de partida.
+
+### Importar dados de Excel ou de outro programa
+Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores, inventário ou colaboradores) e um ficheiro **.xlsx** ou **.csv** (por exemplo uma exportação do Rentman). A app reconhece os cabeçalhos em português e inglês e propõe a correspondência das colunas; é possível corrigi-la e ver as primeiras linhas antes de importar. Registos com nome já existente são ignorados; até 2000 linhas por vez. Há um modelo CSV para descarregar.

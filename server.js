@@ -1486,7 +1486,7 @@ async function api(req, res, url) {
     const o = req.headers.origin;
     if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
   }
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : url.pathname.startsWith('/api/import/') ? 2e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
 
   /* ----- Público: planos, subscrição e estado do registo ----- */
   if (parts[0] === 'public') {
@@ -1627,7 +1627,7 @@ async function api(req, res, url) {
     need(Array.isArray(body.rows) && body.rows.length > 0 && body.rows.length <= 2000, 'O ficheiro tem de ter entre 1 e 2000 linhas.');
     const S_ = (r, k, n = 200) => String(r[k] ?? '').trim().slice(0, n), num = v => { const x = parseFloat(String(v ?? '').replace(/[€\s]/g, '').replace(',', '.')); return Number.isFinite(x) && x >= 0 ? Math.round(x * 100) : 0; };
     let created = 0; const skipped = [], kind = parts[1];
-    need(['clientes', 'fornecedores', 'inventario'].includes(kind), 'Tipo de importação inválido.');
+    need(['clientes', 'fornecedores', 'inventario', 'colaboradores'].includes(kind), 'Tipo de importação inválido.');
     mutate(0, () => {
       body.rows.forEach((r, n) => {
         const name = S_(r, 'nome', 120); const line = n + 2;
@@ -1636,6 +1636,13 @@ async function api(req, res, url) {
           if (db.prepare('SELECT 1 FROM clients WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
           const email = S_(r, 'email'); if (email && !EMAIL_RE.test(email)) { skipped.push(`Linha ${line}: email inválido.`); return; }
           db.prepare('INSERT INTO clients(name,vat,address,contact,email,phone,notes) VALUES(?,?,?,?,?,?,?)').run(name, S_(r, 'nif', 30), S_(r, 'morada', 300), S_(r, 'contacto'), email, S_(r, 'telefone', 40), S_(r, 'notas', 1000));
+        } else if (kind === 'colaboradores') {
+          if (db.prepare('SELECT 1 FROM employees WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const email = S_(r, 'email'); if (email && !EMAIL_RE.test(email)) { skipped.push(`Linha ${line}: email inválido.`); return; }
+          let cat = null; const cn = S_(r, 'categoria', 60);
+          if (cn) { const f = db.prepare('SELECT id FROM employee_categories WHERE name=? COLLATE NOCASE').get(cn); cat = f ? f.id : Number(db.prepare('INSERT INTO employee_categories(name) VALUES(?)').run(cn).lastInsertRowid); }
+          const cc = db.prepare('SELECT cost_day_cents, rate_day_cents FROM employee_categories WHERE id=?').get(cat ?? -1);
+          db.prepare('INSERT INTO employees(name,role,phone,email,cost_day_cents,rate_day_cents,category_id) VALUES(?,?,?,?,?,?,?)').run(name, S_(r, 'funcao'), S_(r, 'telefone', 40), email, num(r.custo) || cc?.cost_day_cents || 0, num(r.preco) || cc?.rate_day_cents || 0, cat);
         } else if (kind === 'fornecedores') {
           if (db.prepare('SELECT 1 FROM warehouses WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
           const id = Number(db.prepare('INSERT INTO warehouses(name,external,contact,email,phone,address) VALUES(?,1,?,?,?,?)').run(name, S_(r, 'contacto'), S_(r, 'email'), S_(r, 'telefone', 40), S_(r, 'morada', 500)).lastInsertRowid);
