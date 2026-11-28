@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const qr = require('./qr');
+const { moloni, MoloniError } = require('./moloni');
 
 const PORT = +process.env.PORT || 3000;
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'app.db');
@@ -84,6 +85,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NO
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
+/* Código postal e localidade (necessários para faturação) e id do cliente no Moloni. */
+for (const [c, d] of [['zip', "TEXT NOT NULL DEFAULT ''"], ['city', "TEXT NOT NULL DEFAULT ''"], ['moloni_id', 'INTEGER']])
+  if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === c)) db.exec(`ALTER TABLE clients ADD COLUMN ${c} ${d}`);
+/* Orçamentos exportados para o programa de faturação. */
+db.exec(`CREATE TABLE IF NOT EXISTS project_exports(project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, provider TEXT NOT NULL DEFAULT 'moloni',
+  doc_id INTEGER NOT NULL, number TEXT NOT NULL DEFAULT '', total_cents INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL);`);
 /* Desconto direto (%) do cliente: aplicado por defeito aos projetos a que o cliente é associado (continua editável em cada projeto). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'discount')) db.exec('ALTER TABLE clients ADD COLUMN discount INTEGER NOT NULL DEFAULT 0');
 /* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
@@ -269,7 +276,8 @@ CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTE
   km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
 }
 const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
-const settingsOf = () => ({ km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents') });
+const settingsOf = () => ({ km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
+  moloni_connected: !!(db.prepare("SELECT value FROM settings WHERE key='moloni_refresh_token'").get()?.value && db.prepare("SELECT value FROM settings WHERE key='moloni_company_id'").get()?.value) });
 const STATUSES = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const FIRM = ['Confirmado', 'Efetuado'];   // estados em que o material tem de estar garantido
 
@@ -444,8 +452,9 @@ function fullProject(p) {
   const companyCosts = db.prepare('SELECT c.warehouse_id, w.name, c.cost_cents FROM project_company_costs c JOIN warehouses w ON w.id=c.warehouse_id WHERE c.project_id=? ORDER BY w.name').all(p.id).map(r => ({ ...r }))
     .filter(c => c.warehouse_id !== p.sub_company_id);   // a empresa subcontratada é paga pelo valor da subcontratação
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
-  const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
-  return { ...p, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
+  const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, zip, city, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
+  const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
+  return { ...p, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
@@ -500,6 +509,23 @@ async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   for (const l of lines) { page.drawText(l, { x: M, y: ty, size: 8, font, color: grey }); ty -= 10; }
   return Math.max(30, y - ty + 18);
 }
+/* Linhas do orçamento como saem no PDF (valores sem IVA, em cêntimos), para exportar para o programa de faturação. O desconto do projeto incide só no equipamento. */
+function billingLines(full) {
+  const t = full.totals, out = [], days = t.days, d = n => `${n} dia${n > 1 ? 's' : ''}`;
+  const merged = new Map();
+  for (const l of full.lines) { const m = merged.get(l.item_id); if (m) { m.qty += l.qty; m.line_total += l.line_total; } else merged.set(l.item_id, { ...l }); }
+  for (const l of merged.values()) {
+    const exact = l.qty > 0 && l.line_total % l.qty === 0;
+    out.push({ kind: 'equip', section: l.cat, name: l.name, summary: `${l.qty} un. x ${d(days)}`, qty: exact ? l.qty : 1, unit_cents: exact ? l.line_total / l.qty : l.line_total, discount: full.discount || 0 });
+  }
+  for (const a of full.artists) out.push({ kind: 'artist', section: 'Artistas', name: a.name, summary: 'Espetáculo', qty: 1, unit_cents: a.fee_cents, discount: 0 });
+  for (const c of full.crew) out.push({ kind: 'crew', section: 'Equipa', name: c.role || c.name, summary: `${d(c.days)} a ${eur(c.rate_cents)}/dia`, qty: c.days, unit_cents: c.rate_cents, discount: 0 });
+  for (const x of full.trips.filter(x => x.rev > 0)) out.push({ kind: 'trip', section: 'Deslocações', name: x.description || 'Deslocação', summary: `${x.km_total} km${x.round_trip ? ' (ida e volta)' : ''} x ${eur(x.rate_cents)}/km`, qty: 1, unit_cents: x.rev, discount: 0 });
+  return out.filter(l => l.qty > 0);
+}
+const csvCell = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+const moloniCtx = () => moloni({ sget: k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '', sset: (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)) });
+
 async function quotePdf(p) {
   const full = fullProject(p), t = full.totals;
   const pdf = await PDFDocument.create();
@@ -520,7 +546,7 @@ async function quotePdf(p) {
   text(p.name, M, 13, bold); y -= 18;
   text(`Cliente: ${p.client || '-'}`, M); y -= 14;
   if (full.client_info) {
-    const ci = full.client_info, extra = [ci.vat && `NIF ${ci.vat}`, ci.address, ci.contact && `A/C ${ci.contact}`].filter(Boolean);
+    const ci = full.client_info, extra = [ci.vat && `NIF ${ci.vat}`, ci.address, [ci.zip, ci.city].filter(Boolean).join(' '), ci.contact && `A/C ${ci.contact}`].filter(Boolean);
     for (const s of extra) { text(s, M, 9, font, grey); y -= 12; }
     if (extra.length) y -= 2;
   }
@@ -1067,6 +1093,29 @@ async function api(req, res, url) {
     }
   }
 
+  if (parts[0] === 'moloni') {
+    admin();
+    const mo = moloniCtx();
+    try {
+      if (method === 'GET') return send(res, 200, mo.status());
+      if (method === 'DELETE') { mo.clear(); return send(res, 200, mo.status()); }
+      if (method === 'POST' && parts[1] === 'connect') {
+        const f = k => String(body[k] ?? '').trim();
+        if (body.company_id && !f('password')) {   // 2.ª fase: escolher a empresa com a autorização já guardada
+          need(int(+body.company_id, 1), 'Empresa inválida.');
+          await mo.configure(+body.company_id, f('company_name')); return send(res, 200, mo.status());
+        }
+        const saved = db.prepare("SELECT value FROM settings WHERE key='moloni_client_secret'").get()?.value || '';
+        const secret = f('client_secret') || saved;
+        need(f('client_id') && secret && f('username') && f('password'), 'Preencha o Client ID, o Client Secret, o utilizador e a palavra-passe do Moloni.');
+        const companies = await mo.connect({ client_id: f('client_id'), client_secret: secret, username: f('username'), password: f('password') });
+        need(companies.length, 'Esta conta do Moloni não tem empresas.');
+        if (companies.length === 1) { await mo.configure(companies[0].company_id, companies[0].name); return send(res, 200, mo.status()); }
+        return send(res, 200, { ...mo.status(), need_company: companies });
+      }
+    } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
+  }
+
   if (parts[0] === 'faults') {
     if (method === 'GET') {
       const all = url.searchParams.get('all') === '1';
@@ -1323,10 +1372,10 @@ async function api(req, res, url) {
       need(!o('email') || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o('email')), 'Email inválido.');
       const discount = body.discount ?? 0; need(int(discount, 0, 100), 'O desconto deve estar entre 0 e 100%.');
       const kind = body.kind ?? 'final'; need(['final', 'parceira'].includes(kind), 'Tipo de cliente inválido.');
-      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000), kind, discount];
+      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000), kind, discount, o('zip', 20), o('city', 100)];
     };
-    const cols = 'name,vat,address,contact,email,phone,notes,kind,discount';
-    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    const cols = 'name,vat,address,contact,email,phone,notes,kind,discount,zip,city';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const v = clean();
       const r = db.prepare(`UPDATE clients SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...v, id);
@@ -1498,6 +1547,38 @@ async function api(req, res, url) {
       const pdf = await serviceOrderPdf(p);
       const fname = 'ordem-servico-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
       return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'export.csv' && method === 'GET') {
+      const full = fullProject(p), rows = billingLines(full);
+      const head = ['Secção', 'Descrição', 'Detalhe', 'Quantidade', 'Preço unitário (sem IVA)', 'Desconto %', 'Total da linha (sem IVA)'];
+      const body2 = rows.map(l => { const gross = l.qty * l.unit_cents, net = Math.round(gross * (100 - l.discount) / 100);
+        return [l.section, l.name, l.summary, l.qty, (l.unit_cents / 100).toFixed(2).replace('.', ','), l.discount, (net / 100).toFixed(2).replace('.', ',')]; });
+      const csv = '\ufeff' + [head, ...body2].map(r => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
+      const fname = 'orcamento-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.csv';
+      return send(res, 200, Buffer.from(csv, 'utf8'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'moloni' && method === 'POST') {
+      const mo = moloniCtx();
+      need(mo.connected(), 'Ligue primeiro ao Moloni em Administração.');
+      need(p.client_id, 'Escolha um cliente registado no projeto (com NIF) antes de exportar.');
+      if (db.prepare('SELECT 1 FROM project_exports WHERE project_id=?').get(id) && !body.force) throw new HttpError(409, 'Este projeto já foi exportado para o Moloni. Exporte outra vez só se quiser criar um orçamento novo.');
+      const full = fullProject(p), lines = billingLines(full);
+      need(lines.length, 'O projeto não tem linhas para exportar.');
+      const client = db.prepare('SELECT * FROM clients WHERE id=?').get(p.client_id);
+      try {
+        const cust = await mo.customerId({ ...client });
+        if (cust.id !== client.moloni_id) db.prepare('UPDATE clients SET moloni_id=? WHERE id=?').run(cust.id, client.id);
+        const exp = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+        const doc = await mo.createEstimate({ customerId: cust.id, reference: p.name, expires: exp,
+          notes: `Projeto: ${p.name}\nPeríodo: ${fmtDate(p.start)} a ${fmtDate(p.end)}${p.location ? '\nLocal: ' + p.location.split('\n')[0] : ''}`,
+          lines: lines.map(l => ({ kind: l.kind, name: l.name, summary: l.summary, qty: l.qty, price: (l.unit_cents / 100).toFixed(2), discount: l.discount })) });
+        const ours = full.totals.total;
+        const theirs = doc.total !== undefined && doc.total !== '' && !isNaN(+doc.total) ? Math.round(+doc.total * 100) : null;
+        db.prepare('INSERT INTO project_exports(project_id,provider,doc_id,number,total_cents,at) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET doc_id=excluded.doc_id, number=excluded.number, total_cents=excluded.total_cents, at=excluded.at')
+          .run(id, 'moloni', doc.document_id, String(doc.number ?? ''), ours, new Date().toISOString());
+        const warning = theirs !== null && Math.abs(theirs - ours) > 1 ? `O total no Moloni (${eur(theirs)}) difere do da RentMe (${eur(ours)}). Confirme o orçamento no Moloni antes de o enviar.` : '';
+        return send(res, 200, { doc_id: doc.document_id, number: doc.number ?? '', warning, project: fullProject(getProject(id)) });
+      } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
     }
     if (parts[2] === 'processo.pdf' && method === 'GET') {
       const pdf = await crewSheetPdf(p);

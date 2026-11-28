@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -52,7 +52,7 @@ async function load() {
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
-  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); }
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); }
   applyScan();
 }
 
@@ -212,9 +212,12 @@ function projectDetail(p) {
     ${inviteBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
+      <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
+      <button class="btn ghost" data-act="exportMoloni" ${S.settings.moloni_connected ? '' : 'disabled title="Ligue ao Moloni em Administração"'}>${p.moloni_export ? 'Exportar de novo para o Moloni' : 'Exportar para o Moloni'}</button>
       ${p.sub_company_id ? `<a class="btn ghost" href="/api/projects/${p.id}/ordem-servico.pdf" target="_blank" rel="noopener">Ordem de serviço: ${esc(p.sub_company_name)} (PDF)</a>` : ''}
       ${extWh().filter(w => p.lines.some(l => l.warehouse_id === w.id)).map(w => `<a class="btn ghost" href="/api/projects/${p.id}/pedido.pdf?warehouse=${w.id}" target="_blank" rel="noopener">Pedido de material: ${esc(w.name)} (PDF)</a>`).join('')}
-      <button class="btn ghost danger" data-act="delProj">Apagar projeto</button></div></div>`;
+      <button class="btn ghost danger" data-act="delProj">Apagar projeto</button></div>
+    ${p.moloni_export ? `<p class="note" style="margin-top:8px">Exportado para o Moloni em ${new Date(p.moloni_export.at).toLocaleString('pt-PT')} (orçamento ${esc(p.moloni_export.number || p.moloni_export.doc_id)}, ${eur(p.moloni_export.total_cents)} com IVA). Fica como rascunho no Moloni.</p>` : ''}</div>`;
 }
 
 /* Convites de agenda por email (funcionários e empresas externas do projeto) */
@@ -402,7 +405,7 @@ function viewClients() {
     <select id="c-kindf" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option><option value="final" ${S.cKind === 'final' ? 'selected' : ''}>Clientes finais</option><option value="parceira" ${S.cKind === 'parceira' ? 'selected' : ''}>Empresas parceiras</option></select></div>
   <div class="scroll"><table><thead><tr><th>Cliente / tipo</th><th>Morada</th><th>Contacto</th><th class="n">Desconto</th><th class="n">Projetos</th><th></th></tr></thead><tbody>
   ${list.map(c => `<tr data-client="${c.id}"><td><input data-c="name" value="${esc(c.name)}" aria-label="Nome" maxlength="200"><br><select data-c="kind" aria-label="Tipo"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select><br><input data-c="vat" value="${esc(c.vat)}" placeholder="NIF" size="12" aria-label="NIF" maxlength="30"></td>
-    <td><textarea data-c="address" rows="2" aria-label="Morada" maxlength="200">${esc(c.address)}</textarea></td>
+    <td><textarea data-c="address" rows="2" aria-label="Morada" maxlength="200">${esc(c.address)}</textarea><br><input data-c="zip" value="${esc(c.zip || '')}" placeholder="Código postal" size="9" aria-label="Código postal" maxlength="20"> <input data-c="city" value="${esc(c.city || '')}" placeholder="Localidade" size="12" aria-label="Localidade" maxlength="100"></td>
     <td><input data-c="contact" value="${esc(c.contact)}" placeholder="Pessoa de contacto" aria-label="Contacto"><br><input data-c="email" value="${esc(c.email)}" placeholder="Email" size="14" aria-label="Email"> <input data-c="phone" value="${esc(c.phone)}" placeholder="Telefone" size="12" aria-label="Telefone"></td>
     <td class="n"><input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}" aria-label="Desconto %" style="min-width:60px;width:70px"> %</td>
     <td class="n">${c.projects}</td><td><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="6">Nenhum cliente.</td></tr>'}</tbody></table></div>
@@ -410,6 +413,7 @@ function viewClients() {
     <label class="span2">Tipo<select id="c-kind"><option value="final" ${F.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${F.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select></label>
     <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
     <label class="span2">Morada<input id="c-address" value="${esc(F.address)}" maxlength="200"></label>
+    <label>Código postal<input id="c-zip" value="${esc(F.zip)}" maxlength="20" placeholder="0000-000"></label><label>Localidade<input id="c-city" value="${esc(F.city)}" maxlength="100"></label>
     <label>Desconto direto (%)<input id="c-discount" type="number" min="0" max="100" step="1" value="${esc(F.discount)}" placeholder="0"></label><span></span>
     <label>Pessoa de contacto<input id="c-contact" value="${esc(F.contact)}" maxlength="200"></label><label>Telefone<input id="c-phone" value="${esc(F.phone)}" maxlength="40"></label>
     <label class="span2">Email<input id="c-email" type="email" value="${esc(F.email)}" maxlength="200"></label>
@@ -466,6 +470,24 @@ function viewEmployees() {
     <button class="btn" data-act="addEmployee">Adicionar funcionário</button></div>` : '<p class="note">Só os administradores podem editar funcionários e valores.</p>'}</div>`;
 }
 
+function moloniCard() {
+  const M = S.mo || {};
+  if (M.connected) return `<div class="card" style="margin-top:16px"><h2>Faturação: Moloni</h2>
+    <p class="ok">Ligado ao Moloni: <b>${esc(M.company_name)}</b>${M.set_name ? ` · série ${esc(M.set_name)}` : ''}${M.tax_value ? ` · IVA ${M.tax_value}%` : ''}.</p>
+    <p class="note">Em cada projeto, o botão "Exportar para o Moloni" cria um orçamento em rascunho no Moloni, com o cliente (criado pelo NIF se ainda não existir) e as linhas do orçamento. A palavra-passe do Moloni não fica guardada; se a ligação expirar, basta voltar a ligar.</p>
+    <button class="btn ghost danger" data-act="moDisconnect">Desligar do Moloni</button></div>`;
+  const pick = S.moCompanies;
+  return `<div class="card" style="margin-top:16px"><h2>Faturação: Moloni</h2>
+    <p class="note">Ligue a RentMe ao Moloni para exportar orçamentos. Em <b>moloni.pt/dev</b> (Moloni → Programadores) obtenha o <b>Developer ID</b> (Client ID) e o <b>Client Secret</b>. O utilizador e a palavra-passe são os do seu acesso ao Moloni e só são usados para esta ligação.</p>
+    ${pick ? `<div class="grid2"><label class="span2">Empresa do Moloni<select id="mo-company">${pick.map(c => `<option value="${c.company_id}">${esc(c.name)}</option>`).join('')}</select></label></div>
+      <button class="btn" data-act="moPick">Usar esta empresa</button>`
+    : `<div class="grid2"><label>Client ID<input id="mo-id" value="${esc(M.client_id || '')}" autocomplete="off"></label>
+      <label>Client Secret<input id="mo-secret" type="password" autocomplete="off" placeholder="${M.has_secret ? 'Guardado (deixe vazio para manter)' : ''}"></label>
+      <label>Utilizador (email do Moloni)<input id="mo-user" autocomplete="off"></label>
+      <label>Palavra-passe do Moloni<input id="mo-pass" type="password" autocomplete="new-password"></label></div>
+      <button class="btn" data-act="moConnect">Ligar ao Moloni</button>`}</div>`;
+}
+
 function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
@@ -483,6 +505,7 @@ function viewUsers() {
     <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
+  ${moloniCard()}
   <div class="card" style="margin-top:16px"><h2>Email de convites</h2>
     <p class="note">${S.mail.configured ? `Envio configurado. Os convites saem de ${esc(S.mail.from)}.` : 'Ainda não configurado: o servidor precisa das variáveis SMTP_HOST, SMTP_USER, SMTP_PASS e MAIL_FROM (ver README, "Email").'}</p>
     ${S.mail.configured ? `<div class="tools"><input id="m-to" type="email" value="${esc(S.me.email)}" aria-label="Enviar teste para"><button class="btn ghost" data-act="testMail">Enviar email de teste</button></div>` : ''}</div>
@@ -646,7 +669,7 @@ document.addEventListener('click', e => {
     theme: () => { THEME = THEME === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('rm-theme', THEME); } catch {} applyTheme(); render(); },
     addClient: () => act(async () => {
       await api('POST', '/api/clients', { ...S.cForm, discount: Math.min(100, Math.max(0, parseInt(S.cForm.discount) || 0)) });
-      S.cForm = { discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };
+      S.cForm = { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };
     }),
     addArtist: () => act(async () => {
       const F = S.aForm;
@@ -687,6 +710,25 @@ document.addEventListener('click', e => {
     requestMissing: () => act(() => api('POST', `/api/projects/${pid}/request-missing`, { warehouse_id: +$('#req-wh').value })),
     addWh: () => act(() => api('POST', '/api/warehouses', { name: $('#w-name').value, external: $('#w-ext').value === '1', contact: $('#w-contact').value, email: $('#w-email').value, phone: $('#w-phone').value })),
     addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
+    moConnect: () => act(async () => {
+      const r = await api('POST', '/api/moloni/connect', { client_id: $('#mo-id').value, client_secret: $('#mo-secret').value, username: $('#mo-user').value, password: $('#mo-pass').value });
+      if (r.need_company) { S.moCompanies = r.need_company; return; }
+      S.moCompanies = null; toast('Ligado ao Moloni.');
+    }),
+    moPick: () => act(async () => {
+      const sel = $('#mo-company'); await api('POST', '/api/moloni/connect', { company_id: +sel.value, company_name: sel.options[sel.selectedIndex].text });
+      S.moCompanies = null; toast('Ligado ao Moloni.');
+    }),
+    moDisconnect: () => { if (confirm('Desligar do Moloni? Os orçamentos já criados no Moloni mantêm-se.')) act(() => api('DELETE', '/api/moloni')); },
+    exportMoloni: () => act(async () => {
+      const go = async force => {
+        try { return await api('POST', `/api/projects/${pid}/moloni`, force ? { force: true } : {}); }
+        catch (e) { if (/já foi exportado/.test(e.message) && confirm(e.message + '\n\nCriar um orçamento novo?')) return go(true); throw e; }
+      };
+      if (!confirm('Criar este orçamento no Moloni (como rascunho)?')) return;
+      const r = await go(false);
+      if (r) toast(r.warning || `Orçamento criado no Moloni (nº ${r.number || r.doc_id}).`);
+    }),
     saveSettings: () => act(() => api('PUT', '/api/settings', { km_rate_cents: perKm($('#s-rate').value), km_cost_cents: perKm($('#s-cost').value) })),
     addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value })),
   })[t.dataset.act]?.();
@@ -735,7 +777,7 @@ document.addEventListener('change', e => {
   const clrow = el.closest('tr[data-client]');
   if (clrow) {
     const g = k => clrow.querySelector(`[data-c=${k}]`).value;
-    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '', kind: g('kind'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
+    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '', kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) }));
   }
   const arow = el.closest('tr[data-artist]');
   if (arow) {
@@ -765,7 +807,7 @@ document.addEventListener('input', e => {
   if (ef) { S.eForm[ef] = e.target.value; return; }
   if (e.target.id === 'e-search') { S.eSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#e-search'); x.focus(); x.setSelectionRange(p, p); return; }
   if (e.target.id === 'c-kind') { S.cForm.kind = e.target.value; return; }
-  const cf = { 'c-name': 'name', 'c-vat': 'vat', 'c-address': 'address', 'c-contact': 'contact', 'c-email': 'email', 'c-phone': 'phone', 'c-notes': 'notes', 'c-discount': 'discount' }[e.target.id];
+  const cf = { 'c-name': 'name', 'c-vat': 'vat', 'c-address': 'address', 'c-contact': 'contact', 'c-email': 'email', 'c-phone': 'phone', 'c-notes': 'notes', 'c-discount': 'discount', 'c-zip': 'zip', 'c-city': 'city' }[e.target.id];
   if (cf) { S.cForm[cf] = e.target.value; return; }
   if (e.target.id === 'c-search') { S.cSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#c-search'); x.focus(); x.setSelectionRange(p, p); return; }
   const af = { 'a-name': 'name', 'a-genre': 'genre', 'a-contact': 'contact', 'a-email': 'email', 'a-phone': 'phone', 'a-fee': 'fee', 'a-value': 'value' }[e.target.id];

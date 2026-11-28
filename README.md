@@ -133,3 +133,8 @@ O cliente pode ter um **desconto direto (%)**: ao associar o cliente a um projet
 
 ## Aspeto
 Tema escuro profissional por defeito, com menu lateral agrupado (Operações, Material, Equipa, Sistema) e ícones; barra inferior no telemóvel. O botão "Tema claro/escuro" no fundo do menu muda e guarda a escolha neste dispositivo.
+
+## Faturação: exportar para o Moloni
+Em **Administração → Faturação: Moloni** o administrador liga a RentMe ao Moloni com o Developer ID e o Client Secret (moloni.pt/dev) e os dados de acesso. A palavra-passe não é guardada, só a autorização (refresh token). A RentMe escolhe a primeira série de documentos, o IVA de 23% e cria a categoria "RentMe" e produtos genéricos (equipamento, artistas, equipa, deslocações).
+Em cada projeto, **Exportar para o Moloni** cria um **orçamento em rascunho** com o cliente (procurado pelo NIF e criado se não existir; sem NIF usa 999999990) e as linhas do orçamento; o desconto do projeto vai nas linhas de equipamento. Se o total no Moloni diferir do da RentMe, a app avisa. O projeto mostra quando foi exportado e pede confirmação antes de exportar outra vez. Também há **Orçamento em CSV** para importar noutros programas.
+Variável opcional `MOLONI_API_BASE` (por defeito `https://api.moloni.pt/v1`).
