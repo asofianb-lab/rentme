@@ -1009,11 +1009,80 @@ function seedShowcase() {
   fa.run(I['Coluna ativa 12"'], '#12', 'Ruído no canal 2', 'baixa', 'resolvida', 'Carla Dias', now, now, 'Cabo substituído');
 }
 /* Cria (ou devolve) a empresa de demonstração. */
+/* Exemplos das funcionalidades mais recentes (financeiro, compras, saídas avulsas, portal, conferência, acessos). Corre uma vez por empresa demo (marcador demo_v2). */
+function seedShowcaseExtras() {
+  if (db.prepare("SELECT 1 FROM settings WHERE key='demo_v2'").get()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try { seedShowcaseExtras0(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+function seedShowcaseExtras0() {
+  const main = internalIds()[0], day = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }, iso = n => new Date(Date.now() + n * 864e5).toISOString();
+  const set = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  set.run('co_iban', 'PT50 0035 0000 0000 0000 0000 0'); set.run('co_terms', 'Orçamento válido por 30 dias. 50% na adjudicação e 50% após o evento. Transporte e montagem incluídos salvo indicação em contrário.');
+  const cid = n => db.prepare('SELECT id FROM clients WHERE name=?').get(n).id, eid = n => db.prepare('SELECT id FROM employees WHERE name=?').get(n).id, iid = n => db.prepare('SELECT id FROM items WHERE name=?').get(n).id;
+  const proj = n => db.prepare('SELECT id FROM projects WHERE name=?').get(n).id;
+  /* fornecedores de equipamento + compras (os artigos novos entram no inventário pela compra) */
+  const wh = db.prepare('INSERT INTO warehouses(name,external,contact,email,phone,address,vat,notes) VALUES(?,1,?,?,?,?,?,?)');
+  const sup1 = Number(wh.run('Som Pro Distribuição, Lda', 'Nuno Teixeira', 'vendas@somprodist.pt', '+351 218 000 300', 'Zona Industrial de Alcochete', '505 123 456', 'Fornecedor de colunas e iluminação. Prazo de pagamento 30 dias.').lastInsertRowid);
+  const sup2 = Number(wh.run('LuzImport Portugal', 'Helena Gomes', 'comercial@luzimport.pt', '+351 226 000 400', 'Rua da Indústria 8, Maia', '508 765 432', 'Importador de iluminação e comunicações.').lastInsertRowid);
+  const cat = db.prepare('SELECT id FROM categories LIMIT 1').get().id;
+  const buy = (supplier, name, path, qty, unit, price, boughtOn, ref, pay, due, amort) => {
+    const catId = ensureCategoryPath(path.split(SEP));
+    let item = db.prepare('SELECT id FROM items WHERE name=?').get(name)?.id;
+    if (!item) item = Number(db.prepare("INSERT INTO items(name,cat,category_id,qty,price_cents,kind,cost_cents,day_rule,day_extra) VALUES(?,'',?,0,?,'simple',?,'',1)").run(name, catId, price, unit).lastInsertRowid);
+    db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(item, main, qty);
+    db.prepare('UPDATE items SET qty=qty+? WHERE id=?').run(qty, item);
+    db.prepare('INSERT INTO purchases(supplier_id,item_id,item_name,warehouse_id,qty,unit_cents,bought_on,invoice_ref,notes,pay_status,paid_at,due_on,amortize_months) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(supplier, item, name, main, qty, unit, boughtOn, ref, '', pay, pay === 'pago' ? boughtOn : null, due, amort);
+  };
+  buy(sup1, 'Projetor de perfil LED 200 W', 'Luz > Projetores fixos', 6, 48000, 3500, day(-45), 'FC 2026/118', 'pago', day(-15), 12);
+  buy(sup2, 'Intercom sem fios (belt pack)', 'Som > Comunicações', 4, 31000, 2500, day(-12), 'F-5521', 'por pagar', day(-3), 0);
+  buy(sup1, 'Cabo HDMI 15 m', 'Vídeo > Cabos', 20, 1400, 150, day(-4), 'FC 2026/187', 'pago', null, 0);
+  buy(sup2, 'Tripé de coluna reforçado', 'Som > Suportes', 10, 5200, 500, day(-1), 'F-5560', 'por pagar', day(+25), 6);
+  /* projetos passados para o Financeiro: pago, faturado e em atraso */
+  const mkp = (name, client, s, e, status, pay, ref, paidAt, lines, team) => {
+    const id = Number(db.prepare('INSERT INTO projects(name,client,client_id,start,end,status,discount,location,lodging,meals,pay_status,invoice_ref,paid_at) VALUES(?,?,?,?,?,?,0,?,?,?,?,?,?)').run(name, client, cid(client), day(s), day(e), status, 'Cascais', '', '', pay, ref, paidAt ? day(paidAt) : null).lastInsertRowid);
+    lines.forEach(([n, q]) => db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty) VALUES(?,?,?,?)').run(id, iid(n), main, q));
+    team.forEach(n => { const r = db.prepare('SELECT cost_day_cents c, rate_day_cents r FROM employees WHERE id=?').get(eid(n)); db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle) VALUES(?,?,?,?,?,?,?)').run(id, eid(n), e - s + 1, r.r, r.c, '', ''); });
+    return id;
+  };
+  mkp('Feira Gourmet Cascais', 'Atlântico Eventos, Lda', -40, -38, 'Efetuado', 'pago', 'FT 2026/37', -20, [['Coluna ativa 12"', 8], ['Par LED RGBW', 16], ['Microfone sem fios', 4]], ['Miguel Santos', 'Rui Costa']);
+  mkp('Jantar de Gala Banco do Tejo', 'Tejo Seguros, S.A.', -75, -75, 'Efetuado', 'faturado', 'FT 2026/22', null, [['Moving head LED', 10], ['Coluna ativa 15"', 6], ['Mesa de mistura digital 32 canais', 1]], ['Ana Pereira', 'Miguel Santos']);
+  db.prepare("UPDATE projects SET pay_status='faturado', invoice_ref='FT 2026/41' WHERE id=?").run(proj('Lançamento Produto Marca X'));
+  /* portal do cliente: um orçamento aprovado online e outro enviado */
+  const tok = () => crypto.randomBytes(18).toString('base64url');
+  db.prepare("UPDATE projects SET portal_token=?, approved_at=?, approved_by='Inês Barbosa' WHERE id=?").run(tok(), iso(-1), proj('Gala Anual Seguros Tejo'));
+  db.prepare("UPDATE projects SET portal_token=? WHERE id=?").run(tok(), proj('Concerto de Natal Sintra'));
+  /* conferência de material do projeto já efetuado (falta devolver 2 pares LED) */
+  const lan = proj('Lançamento Produto Marca X'), chk = db.prepare('INSERT OR REPLACE INTO project_checks(project_id,item_id,out_qty,in_qty,out_by,out_at,in_by,in_at) VALUES(?,?,?,?,?,?,?,?)');
+  chk.run(lan, iid('Par LED RGBW'), 20, 18, 'Miguel Santos', iso(-13), 'Miguel Santos', iso(-10)); chk.run(lan, iid('Barra LED'), 10, 10, 'Miguel Santos', iso(-13), 'Miguel Santos', iso(-10));
+  chk.run(lan, iid('Coluna ativa 12"'), 6, 6, 'Miguel Santos', iso(-13), 'Miguel Santos', iso(-10)); chk.run(lan, iid('Máquina de fumo'), 2, 2, 'Miguel Santos', iso(-13), 'Miguel Santos', iso(-10));
+  /* saídas avulsas: empréstimos sem custo e alugueres com valor */
+  const ln = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,returned_qty,client_id,client_name,due_on,notes,out_at,out_by,returned_at,returned_by,price_cents,pay_status,invoice_ref,paid_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  ln.run(iid('Coluna ativa 12"'), main, '', 2, 0, cid('Atlântico Eventos, Lda'), 'Atlântico Eventos, Lda', day(3), 'Empréstimo para ensaio', iso(-2), 'Miguel Santos', null, '', 0, 'por faturar', '', null);
+  ln.run(iid('Microfone sem fios'), main, '', 4, 0, null, 'Escola de Dança de Lisboa', day(-2), 'Espetáculo de fim de ano', iso(-6), 'Sara Comercial', null, '', 12000, 'faturado', 'FT 2026/44', null);
+  ln.run(iid('Projetor 10 000 lm'), main, '', 1, 0, cid('Tejo Seguros, S.A.'), 'Tejo Seguros, S.A.', day(5), 'Reunião de administração', iso(-1), 'Sara Comercial', null, '', 35000, 'por faturar', '', null);
+  ln.run(iid('Controlador DMX'), main, 'unidade 2', 1, 0, null, 'Banda Horizonte (ensaio)', day(1), '', iso(0), 'Miguel Santos', null, '', 0, 'por faturar', '', null);
+  ln.run(iid('Moving head LED'), main, '', 4, 4, cid('Hotel Mar & Serra'), 'Hotel Mar & Serra', day(-18), 'Festa de aniversário', iso(-20), 'Sara Comercial', iso(-17), 'Miguel Santos', 28000, 'pago', 'FT 2026/35', day(-15));
+  /* colaborador com acesso e credenciais na ficha; ficheiro de artista */
+  db.prepare('UPDATE employees SET access_pw=? WHERE id=?').run(DEMO_PW(), eid('Miguel Santos'));
+  const aid = db.prepare("SELECT id FROM artists WHERE name='Marta Ventura'").get()?.id;
+  if (aid) {
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+    const stream = 'BT /F1 18 Tf 30 130 Td (Rider tecnico - Marta Ventura) Tj 0 -28 Td /F1 11 Tf (Exemplo: 2 microfones, 1 monitor, DI para guitarra portuguesa) Tj ET';
+    objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    let pdf = '%PDF-1.4\n'; const off = [];
+    objs.forEach((o, i) => { off.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xr = pdf.length; pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + off.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`;
+    const buf = Buffer.from(pdf, 'latin1');
+    db.prepare('INSERT INTO artist_files(artist_id,name,type,size,data,uploader,created_at) VALUES(?,?,?,?,?,?,?)').run(aid, 'Rider técnico.pdf', 'application/pdf', buf.length, buf, 'Administrador Demo', iso(-5));
+  }
+  set.run('demo_v2', '1');
+}
 function ensureDemoCompany() {
   let row = master.prepare('SELECT * FROM companies WHERE slug=?').get(DEMO_SLUG);
-  if (row) return { row, created: false };
+  if (row) { try { als.run(openCompany(row), () => { if (db.prepare('SELECT 1 FROM employees WHERE name=?').get('Miguel Santos')) seedShowcaseExtras(); }); } catch (e) { console.error('Exemplos da demo falharam:', e.message); } return { row, created: false }; }
   row = createCompany({ name: 'Som & Luz Eventos (demo)', slug: DEMO_SLUG, file: path.join(CO_DIR, DEMO_SLUG + '.db') });
-  als.run(openCompany(row), () => { seedAdmin('demo@rentme.pt', 'Administrador Demo', DEMO_PW()); seedShowcase(); });
+  als.run(openCompany(row), () => { seedAdmin('demo@rentme.pt', 'Administrador Demo', DEMO_PW()); seedShowcase(); seedShowcaseExtras(); });
   return { row, created: true };
 }
 if (process.env.DEMO_COMPANY === '1') { const r = ensureDemoCompany(); if (r.created) console.log(`\n>>> Empresa demo criada: demo@rentme.pt  palavra-passe: ${DEMO_PW()}\n`); }

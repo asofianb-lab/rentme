@@ -198,3 +198,7 @@ Cada saída avulsa pode ter um **valor cobrado (s/ IVA)**: 0 = empréstimo sem c
 Na ficha de cada colaborador (Colaboradores → clicar no nome): **Acesso à app** cria o utilizador (perfil colaborador) com uma palavra-passe gerada; as credenciais ficam guardadas na ficha, visíveis só a administradores, e podem ser impressas em **Imprimir ficha com credenciais** (foto, dados e acesso). "Repor palavra-passe" gera uma nova e termina as sessões; "Retirar acesso" apaga o utilizador e a palavra-passe guardada. Também há um campo para a **foto** (recortada para 400×400), que aparece na lista e na ficha.
 
 Qualquer utilizador pode mudar a sua palavra-passe em **Alterar palavra-passe** (barra lateral): pede a atual, termina as outras sessões e, se for um colaborador com credenciais guardadas na ficha, apaga a palavra-passe guardada.
+
+## Dados de exemplo da empresa demo
+
+Com `DEMO_COMPANY=1`, a empresa demo recebe (uma única vez, também se já existia) exemplos das funcionalidades recentes: fornecedores de equipamento e compras (pagas, por pagar, em atraso, com amortização), projetos pagos/faturados/em atraso, orçamento aprovado online, conferência de material com devolução incompleta, saídas avulsas (empréstimos e alugueres com valor), credenciais de colaborador na ficha e um ficheiro de artista.
