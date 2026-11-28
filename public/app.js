@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -448,30 +448,43 @@ function viewClients() {
     <div class="row"><button class="btn" data-act="addClient">Adicionar cliente</button><button class="btn ghost" data-cact="newcancel">Cancelar</button></div></div>` : ''}</div>`;
 }
 
+function viewArtistDetail(a, admin) {
+  const ps = S.projects.filter(p => (p.artists || []).some(x => x.artist_id === a.id)), live = ps.filter(p => p.status !== 'Cancelado');
+  const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.aEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
+  const inp = (k, v, type = 'text') => `<input data-a="${k}" type="${type}" value="${esc(v || '')}" maxlength="200">`;
+  return `<div class="head"><div><p><button class="btn ghost small" data-aact="back">← Artistas</button></p><h1>${esc(a.name)}</h1></div>${admin ? `<button class="btn ghost danger" data-delartist="${a.id}">Apagar artista</button>` : ''}</div>
+  <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${eur(a.fee_cents)}</b><span>Valor ao cliente</span></div><div class="tile"><b>${eur(a.commission_cents)}</b><span>Comissão da empresa</span></div><div class="tile"><b>${eur(a.net_cents)}</b><span>Líquido do artista</span></div></div>
+  <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do artista</h2>${admin ? (S.aEdit ? '<div class="row"><button class="btn" data-aact="save">Guardar</button><button class="btn ghost" data-aact="cancel">Cancelar</button></div>' : '<button class="btn" data-aact="edit">Editar</button>') : ''}</div>
+    <table class="kv" data-adetail="${a.id}"><tbody>
+    ${row('Nome', esc(a.name), inp('name', a.name))}${row('Género', esc(a.genre), inp('genre', a.genre))}${row('Contacto (agência ou manager)', esc(a.contact), inp('contact', a.contact))}
+    ${row('Email', esc(a.email), inp('email', a.email, 'email'))}${row('Telefone', esc(a.phone), inp('phone', a.phone))}
+    ${row('Valor ao cliente', eur(a.fee_cents), `<input data-a="fee" class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}"> €`)}
+    ${row('Comissão da empresa', commText(a), `<select data-a="type"><option value="percent" ${a.commission_type === 'percent' ? 'selected' : ''}>Percentagem do valor</option><option value="fixed" ${a.commission_type === 'fixed' ? 'selected' : ''}>Valor fixo (€)</option></select> <input data-a="value" class="num" type="number" min="0" step="0.01" value="${commInput(a)}">`)}
+    ${row('Notas', esc(a.notes || ''), `<textarea data-a="notes" rows="4" maxlength="1000">${esc(a.notes || '')}</textarea>`)}</tbody></table></div>
+  <div class="card"><h2>Projetos com este artista</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th><th class="n">Valor do artista</th></tr></thead><tbody>
+    ${ps.map(p => `<tr class="click" data-aproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td><td class="n">${eur(p.artists.find(x => x.artist_id === a.id).fee_cents)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há projetos com este artista. Adicione-o num projeto, na secção de artistas.</p>'}</div>`;
+}
 function viewArtists() {
   const admin = S.me.role === 'admin', F = S.aForm, q = S.aSearch.toLowerCase();
+  const sel = S.aSel && S.artists.find(a => a.id === S.aSel); if (sel) return viewArtistDetail(sel, admin);
   const list = S.artists.filter(a => (a.name + ' ' + a.genre).toLowerCase().includes(q));
   const sum = k => list.reduce((s, a) => s + a[k], 0);
-  return `<div class="head"><div><h1>Artistas</h1><p>Artistas nacionais, valor para o cliente e comissão para a empresa.</p></div></div>
+  const nproj = a => S.projects.filter(p => (p.artists || []).some(x => x.artist_id === a.id)).length;
+  return `<div class="head"><div><h1>Artistas</h1><p>Artistas nacionais, valor para o cliente e comissão para a empresa.</p></div>${admin ? '<button class="btn" data-aact="new">Novo artista</button>' : ''}</div>
   <div class="tiles"><div class="tile"><b>${list.length}</b><span>Artistas</span></div>
     <div class="tile"><b>${eur(sum('fee_cents'))}</b><span>Soma dos valores ao cliente</span></div>
     <div class="tile"><b>${eur(sum('commission_cents'))}</b><span>Comissões se todos atuarem</span></div></div>
   <div class="card"><div class="tools"><input type="search" id="a-search" placeholder="Pesquisar artista ou género" value="${esc(S.aSearch)}" aria-label="Pesquisar artista"></div>
-  <div class="scroll"><table><thead><tr><th>Artista</th><th>Contacto</th><th class="n">Valor ao cliente</th><th class="n">Comissão</th><th class="n">Comissão (€)</th><th class="n">Líquido artista</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
-  ${list.map(a => admin ? `<tr data-artist="${a.id}"><td><input data-a="name" value="${esc(a.name)}" aria-label="Nome"> <input data-a="genre" value="${esc(a.genre)}" size="9" aria-label="Género"></td>
-      <td><input data-a="contact" value="${esc(a.contact)}" size="12" aria-label="Contacto"><br><input data-a="email" value="${esc(a.email)}" size="12" aria-label="Email"> <input data-a="phone" value="${esc(a.phone)}" size="12" aria-label="Telefone"></td>
-      <td class="n"><input data-a="fee" class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}" aria-label="Valor ao cliente"></td>
-      <td class="n"><input data-a="value" class="num" type="number" min="0" step="0.01" value="${commInput(a)}" aria-label="Comissão"><select data-a="type" aria-label="Tipo de comissão"><option value="percent" ${a.commission_type === 'percent' ? 'selected' : ''}>%</option><option value="fixed" ${a.commission_type === 'fixed' ? 'selected' : ''}>€</option></select></td>
-      <td class="n">${eur(a.commission_cents)}</td><td class="n">${eur(a.net_cents)}</td><td><button class="btn ghost small danger" data-delartist="${a.id}">Apagar</button></td></tr>`
-    : `<tr><td><b>${esc(a.name)}</b><br><span class="note">${esc(a.genre)}</span></td><td>${esc(a.contact)}<br><span class="note">${esc(a.email)} ${esc(a.phone)}</span></td>
-      <td class="n">${eur(a.fee_cents)}</td><td class="n">${commText(a)}</td><td class="n">${eur(a.commission_cents)}</td><td class="n">${eur(a.net_cents)}</td></tr>`).join('') || '<tr><td colspan="7">Nenhum artista.</td></tr>'}</tbody></table></div>
-  ${admin ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo artista</h2><div class="grid2">
+  <div class="scroll"><table><thead><tr><th>Artista</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Valor ao cliente</th><th class="n">Comissão</th><th class="n">Líquido artista</th><th class="n">Projetos</th></tr></thead><tbody>
+  ${list.map(a => `<tr class="click" data-ashow="${a.id}" tabindex="0"><td><b>${esc(a.name)}</b><br><span class="note">${esc(a.genre)}</span></td><td>${esc(a.contact) || '—'}</td><td>${esc(a.email) || '—'}</td><td>${esc(a.phone) || '—'}</td>
+    <td class="n">${eur(a.fee_cents)}</td><td class="n">${commText(a)}<br><span class="note">${eur(a.commission_cents)}</span></td><td class="n">${eur(a.net_cents)}</td><td class="n">${nproj(a)}</td></tr>`).join('') || '<tr><td colspan="8">Nenhum artista.</td></tr>'}</tbody></table></div>
+  ${admin && S.aNew ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo artista</h2><div class="grid2">
     <label>Nome<input id="a-name" value="${esc(F.name)}"></label><label>Género<input id="a-genre" value="${esc(F.genre)}"></label>
     <label>Contacto (agência ou manager)<input id="a-contact" value="${esc(F.contact)}"></label><label>Email<input id="a-email" type="email" value="${esc(F.email)}"></label>
     <label>Telefone<input id="a-phone" value="${esc(F.phone)}"></label><label>Valor ao cliente (€)<input id="a-fee" type="number" min="0" step="0.01" value="${esc(F.fee)}"></label>
     <label>Tipo de comissão<select id="a-type"><option value="percent" ${F.type === 'percent' ? 'selected' : ''}>Percentagem do valor</option><option value="fixed" ${F.type === 'fixed' ? 'selected' : ''}>Valor fixo (€)</option></select></label>
     <label>Comissão (${F.type === 'percent' ? '%' : '€'})<input id="a-value" type="number" min="0" step="0.01" value="${esc(F.value)}"></label></div>
-    <button class="btn" data-act="addArtist">Adicionar artista</button></div>` : '<p class="note">Só os administradores podem editar artistas e comissões.</p>'}</div>`;
+    <div class="row"><button class="btn" data-act="addArtist">Adicionar artista</button><button class="btn ghost" data-aact="newcancel">Cancelar</button></div></div>` : ''}</div>`;
 }
 
 function crewOptions(p) {
@@ -665,9 +678,24 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
+  if (t.dataset.aact) {
+    const A = t.dataset.aact;
+    if (A === 'new') { S.aNew = true; return render(); }
+    if (A === 'newcancel') { S.aNew = false; return render(); }
+    if (A === 'edit') { S.aEdit = true; return render(); }
+    if (A === 'cancel') { S.aEdit = false; return render(); }
+    if (A === 'back') { S.aSel = null; S.aEdit = false; return render(); }
+    const box = document.querySelector('[data-adetail]'), g = k => box.querySelector(`[data-a=${k}]`).value, type = g('type');
+    return act(async () => {
+      await api('PUT', `/api/artists/${box.dataset.adetail}`, { name: g('name'), genre: g('genre'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), fee_cents: euros(g('fee')) || 0, commission_type: type, commission_value: commPayload(type, g('value')) });
+      S.aEdit = false; toast('Artista guardado.');
+    });
+  }
+  if (t.dataset.ashow) { S.aSel = +t.dataset.ashow; S.aEdit = false; return render(); }
+  if (t.dataset.aproj) { S.sel = +t.dataset.aproj; S.view = 'projetos'; return render(); }
   if (t.dataset.cact) {
     if (t.dataset.cact === 'new') { S.cNew = true; return render(); }
     if (t.dataset.cact === 'newcancel') { S.cNew = false; return render(); }
@@ -682,7 +710,7 @@ document.addEventListener('click', e => {
   if (t.dataset.cshow) { S.cSel = +t.dataset.cshow; S.cEdit = false; return render(); }
   if (t.dataset.cback) { S.cSel = null; S.cEdit = false; return render(); }
   if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; return render(); }
-  if (t.dataset.nav) { S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.nav) { S.aSel = null; S.aEdit = false; S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
   if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
   if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
   if (t.dataset.catadd !== undefined) {
@@ -707,7 +735,7 @@ document.addEventListener('click', e => {
   if (t.dataset.delecat) { if (confirm('Apagar esta categoria? Os colaboradores ficam sem categoria.')) act(() => api('DELETE', `/api/employee-categories/${t.dataset.delecat}`)); return; }
   if (t.dataset.delemp) { if (confirm('Apagar este colaborador?')) act(() => api('DELETE', `/api/employees/${t.dataset.delemp}`)); return; }
   if (t.dataset.delclient) { if (confirm('Apagar este cliente? Os projetos mantêm o nome como texto.')) act(() => { S.cSel = null; return api('DELETE', `/api/clients/${t.dataset.delclient}`); }); return; }
-  if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => api('DELETE', `/api/artists/${t.dataset.delartist}`)); return; }
+  if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => { S.aSel = null; return api('DELETE', `/api/artists/${t.dataset.delartist}`); }); return; }
   if (t.dataset.rmcontent) { S.form.content.splice(+t.dataset.rmcontent, 1); return render(); }
   if (t.dataset.rm) return act(() => api('PUT', `/api/projects/${pid}/lines/${t.dataset.rm}`, { qty: 0, warehouse_id: +t.dataset.wh }));
   if (t.dataset.xrm) return act(() => api('PUT', `/api/warehouses/${S.extCo || extWh()[0].id}/stock/${t.dataset.xrm}`, { qty: 0 }));
@@ -732,7 +760,7 @@ document.addEventListener('click', e => {
     addArtist: () => act(async () => {
       const F = S.aForm;
       await api('POST', '/api/artists', { name: F.name, genre: F.genre, contact: F.contact, email: F.email, phone: F.phone, fee_cents: euros(F.fee) || 0, commission_type: F.type, commission_value: commPayload(F.type, F.value) });
-      S.aForm = { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' };
+      S.aNew = false; S.aForm = { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' };
     }),
     addProjArtist: () => act(() => api('PUT', `/api/projects/${pid}/artists/${$('#add-artist').value}`, {})),
     addCrew: () => act(() => api('PUT', `/api/projects/${pid}/employees/${$('#add-crew').value}`, {})),
@@ -793,7 +821,7 @@ document.addEventListener('click', e => {
   })[t.dataset.act]?.();
 });
 document.addEventListener('keydown', e => {
-  const cr = e.target.closest?.('[data-cshow],[data-cproj]');
+  const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj]');
   if (cr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cr.click(); return; }
   const r = e.target.closest?.('[data-proj]');
   if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
