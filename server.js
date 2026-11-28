@@ -321,6 +321,7 @@ function initSchema2() {
   db.exec('CREATE TABLE IF NOT EXISTS employee_photos(employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE, data BLOB NOT NULL, type TEXT NOT NULL)');
   for (const [c, d] of [['contract', "TEXT NOT NULL DEFAULT 'recibo'"], ['salary_cents', 'INTEGER NOT NULL DEFAULT 0'], ['charges_bp', 'INTEGER NOT NULL DEFAULT 2375'], ['work_days', 'INTEGER NOT NULL DEFAULT 22']])
     if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === c)) db.exec(`ALTER TABLE employees ADD COLUMN ${c} ${d}`);
+  db.exec(`CREATE TABLE IF NOT EXISTS employee_absences(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   /* Colaboradores a contrato: salário mensal + encargos, com custo por dia calculado; prémios por mês, com projeto opcional. */
   db.exec(`CREATE TABLE IF NOT EXISTS employee_bonuses(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
     month TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
@@ -2346,6 +2347,19 @@ async function api(req, res, url) {
     } catch (e) { if (/UNIQUE/.test(String(e.message))) throw new HttpError(409, 'Já existe uma categoria com esse nome.'); throw e; }
   }
 
+  if (parts[0] === 'absences') {   // férias e ausências dos colaboradores (para avisar de conflitos no planeamento)
+    if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.');
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT a.id, a.employee_id, a.from_date, a.to_date, a.reason FROM employee_absences a WHERE a.to_date>=? ORDER BY a.from_date').all(new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10)).map(r => ({ ...r })));
+    if (method === 'POST') {
+      need(int(body.employee_id, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(body.employee_id), 'Colaborador inválido.');
+      const isD = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v));
+      need(isD(body.from_date) && isD(body.to_date) && body.to_date >= body.from_date, 'Indique as datas (a data final não pode ser anterior à inicial).');
+      need(typeof (body.reason ?? '') === 'string' && (body.reason ?? '').length <= 200, 'Motivo demasiado longo.');
+      db.prepare('INSERT INTO employee_absences(employee_id,from_date,to_date,reason,created_by,created_at) VALUES(?,?,?,?,?,?)').run(body.employee_id, body.from_date, body.to_date, String(body.reason ?? '').trim(), me.name, new Date().toISOString());
+      return send(res, 201, { ok: true });
+    }
+    if (method === 'DELETE' && parts[1]) { db.prepare('DELETE FROM employee_absences WHERE id=?').run(+parts[1]); return send(res, 200, { ok: true }); }
+  }
   if (parts[0] === 'bonuses') {   // prémios dos colaboradores
     admin();
     if (method === 'GET') {
@@ -2845,6 +2859,14 @@ function alertsOf(role) {
     if (p.approved_at && p.status === 'Pendente') out.push({ level: 'info', view: 'projetos', pid: p.id, text: `O cliente aprovou online "${p.name}" (${p.approved_by}). Falta confirmar.` });
     if (role === 'admin' && FIRM.includes(p.status) && p.pay_status !== 'pago' && p.end < minus(30)) out.push({ level: 'warn', view: 'financeiro', text: `Pagamento em atraso (mais de 30 dias): "${p.name}" (${p.pay_status}).` });
     if (role === 'admin' && p.status === 'Efetuado' && p.pay_status === 'por faturar') out.push({ level: 'info', view: 'financeiro', text: `"${p.name}" já foi efetuado e ainda não foi faturado.` });
+    if (p.end >= today && !['Rascunho'].includes(p.status) && role !== 'funcionario') {
+      for (const c of db.prepare('SELECT pe.employee_id, e.name FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=?').all(p.id)) {
+        const other = projs.find(o => o.id !== p.id && o.status !== 'Rascunho' && o.start <= p.end && o.end >= p.start && db.prepare('SELECT 1 FROM project_employees WHERE project_id=? AND employee_id=?').get(o.id, c.employee_id));
+        const ab = db.prepare('SELECT reason FROM employee_absences WHERE employee_id=? AND from_date<=? AND to_date>=?').get(c.employee_id, p.end, p.start);
+        if (other) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `${c.name} está em "${p.name}" e também em "${other.name}" nas mesmas datas.` });
+        if (ab) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `${c.name} está em "${p.name}" mas tem uma ausência registada${ab.reason ? ' (' + ab.reason + ')' : ''} nessas datas.` });
+      }
+    }
     if (p.end < today && FIRM.includes(p.status)) {
       const miss = db.prepare('SELECT COUNT(*) n FROM project_checks WHERE project_id=? AND out_qty>in_qty').get(p.id).n;
       if (miss) out.push({ level: 'warn', view: 'saidas', pid: p.id, text: `Material de "${p.name}" ainda não devolvido (${miss} artigos).` });

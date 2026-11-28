@@ -52,7 +52,7 @@ async function load() {
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
-  await loadWork(); await loadPayroll();
+  await loadWork(); await loadPayroll(); await loadAbsences();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.ical = (await api('GET', '/api/ical')).token; }
@@ -215,7 +215,7 @@ function projectDetail(p) {
       <button class="btn ghost" data-act="addProjArtist" ${S.artists.length > p.artists.length ? '' : 'disabled'}>Adicionar artista</button></div>
     <h2 style="margin:18px 0 8px;font-size:16px">Equipa</h2>
     <div class="scroll"><table><thead><tr><th>Colaborador</th><th class="n">Dias</th><th class="n">Cobrado/dia</th><th class="n">Pago/dia</th><th class="n">Ao cliente</th><th class="n">Ganho</th><th></th></tr></thead><tbody>
-    ${p.crew.map(c => `<tr><td>${esc(c.name)}
+    ${p.crew.map(c => `<tr><td>${esc(c.name)}${clashNote(c.employee_id, p)}
         <input class="wide" value="${esc(c.role)}" data-crew="role" data-eid="${c.employee_id}" placeholder="Função no projeto" aria-label="Função de ${esc(c.name)} neste projeto">
         <input class="wide" value="${esc(c.vehicle)}" data-crew="vehicle" data-eid="${c.employee_id}" placeholder="Viatura" aria-label="Viatura de ${esc(c.name)}"></td>
       <td class="n"><input type="number" class="num" min="1" value="${c.days}" data-crew="days" data-eid="${c.employee_id}" aria-label="Dias de ${esc(c.name)}"></td>
@@ -651,7 +651,7 @@ function viewArtists() {
 
 function crewOptions(p) {
   const free = S.employees.filter(e => !p.crew.some(c => c.employee_id === e.id));
-  const opt = e => `<option value="${e.id}">${esc(e.name)}${e.role ? ' (' + esc(e.role) + ')' : ''}</option>`;
+  const opt = e => { const cl = empClashes(e.id, p); return `<option value="${e.id}">${esc(e.name)}${e.role ? ' (' + esc(e.role) + ')' : ''}${cl.length ? (cl.some(x => x.kind === 'ausencia') ? ' ⚠ ausente' : ' ⚠ ocupado') : ''}</option>`; };
   const groups = S.empCats.map(c => [c.name, free.filter(e => e.category_id === c.id)]).filter(([, l]) => l.length);
   const none = free.filter(e => !S.empCats.some(c => c.id === e.category_id));
   return groups.map(([n, l]) => `<optgroup label="${esc(n)}">${l.map(opt).join('')}</optgroup>`).join('') + (groups.length && none.length ? `<optgroup label="Sem categoria">${none.map(opt).join('')}</optgroup>` : none.map(opt).join(''));
@@ -718,6 +718,7 @@ function viewEmployeeDetail(e, admin) {
     : `<p class="note">Cria um acesso para este colaborador entrar na app, com perfil de colaborador (sem valores nem preços).</p><div class="row"><input id="acc-email" type="email" value="${esc(e.email)}" placeholder="Email de acesso" aria-label="Email de acesso"><button class="btn" data-eact="access">Criar acesso</button></div>`}
     <p class="note">A palavra-passe fica guardada na ficha (visível só a administradores) para poder ser impressa; é apagada ao retirar o acesso ou substituída ao repor.</p></div>` : ''}
   ${admin ? empReceipts(e) : ''}
+  ${admin ? absenceCard(e) : ''}
   <div class="card"><h2>Projetos com este colaborador</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th></tr></thead><tbody>
     ${ps.map(p => `<tr class="click" data-eproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não está em nenhum projeto.</p>'}</div>`;
 }

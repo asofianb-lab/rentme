@@ -73,3 +73,28 @@ document.addEventListener('click', e => { if (S.menuOpen && e.target.closest?.('
 
 /* Menu do telemóvel: tocar fora do menu fecha-o. */
 document.addEventListener('click', e => { if (S.menuOpen && !e.target.closest?.('nav')) { S.menuOpen = false; render(); } }, true);
+
+/* Planeamento da equipa: ausências e conflitos (mesmo colaborador em dois projetos ou ausente nas datas). */
+async function loadAbsences() { S.absences = S.me?.role === 'funcionario' ? [] : await api('GET', '/api/absences').catch(() => []); }
+function empClashes(eid, p) {
+  const out = [];
+  for (const o of S.projects) {
+    if (o.id === p.id || o.status === 'Cancelado' || o.status === 'Rascunho' || p.status === 'Cancelado') continue;
+    if (o.start <= p.end && o.end >= p.start && (o.crew || []).some(c => c.employee_id === eid)) out.push({ kind: 'projeto', name: o.name, start: o.start, end: o.end });
+  }
+  for (const a of S.absences || []) if (a.employee_id === eid && a.from_date <= p.end && a.to_date >= p.start) out.push({ kind: 'ausencia', reason: a.reason, start: a.from_date, end: a.to_date });
+  return out;
+}
+const clashNote = (eid, p) => empClashes(eid, p).map(c => `<br><span class="note bad">⚠ ${c.kind === 'projeto' ? `Também em "${esc(c.name)}" (${fmt(c.start)} – ${fmt(c.end)})` : `Ausente ${fmt(c.start)} – ${fmt(c.end)}${c.reason ? ' · ' + esc(c.reason) : ''}`}</span>`).join('');
+function absenceCard(e) {
+  const list = (S.absences || []).filter(a => a.employee_id === e.id);
+  return `<div class="card"><h2>Férias e ausências</h2><p class="note">Ao planear um projeto, a app avisa se o colaborador estiver ausente ou já noutro projeto nas mesmas datas.</p>
+    ${list.length ? `<div class="scroll"><table><thead><tr><th>De</th><th>Até</th><th>Motivo</th><th></th></tr></thead><tbody>${list.map(a => `<tr><td>${fmt(a.from_date)}</td><td>${fmt(a.to_date)}</td><td>${esc(a.reason) || '<span class="note">—</span>'}</td><td><button class="btn ghost small danger" data-abs-del="${a.id}">Apagar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem ausências registadas.</p>'}
+    <div class="tools" data-abs-form="${e.id}"><input id="ab-from" type="date" value="${todayIso()}" aria-label="De"><input id="ab-to" type="date" value="${todayIso()}" aria-label="Até"><input id="ab-reason" maxlength="200" placeholder="Motivo (férias, baixa…)" aria-label="Motivo"><button class="btn" data-abs-add="${e.id}">Adicionar ausência</button></div></div>`;
+}
+document.addEventListener('click', e => {
+  const d = e.target.closest?.('[data-abs-del]');
+  if (d) { if (confirm('Apagar esta ausência?')) act(() => api('DELETE', '/api/absences/' + d.dataset.absDel)); return; }
+  const add = e.target.closest?.('[data-abs-add]');
+  if (add) { const box = add.closest('[data-abs-form]'), g = id => box.querySelector('#' + id).value; act(async () => { await api('POST', '/api/absences', { employee_id: +add.dataset.absAdd, from_date: g('ab-from'), to_date: g('ab-to'), reason: g('ab-reason') }); toast('Ausência registada.'); }); }
+});

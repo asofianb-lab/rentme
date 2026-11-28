@@ -240,3 +240,8 @@ Na barra do topo (versão móvel) há um ícone de QR que abre a câmara dentro 
 
 ### Folha de carga
 PDF para imprimir com o material do armazém do projeto, por armazém e categoria, com quadrados de **Saída** e **Volta**, quantidades, conteúdo das caixas e linhas de assinatura (sem preços). Está no detalhe do projeto ("Folha de carga (PDF)") e em *Saída e devolução* (também para colaboradores da equipa). Material de fornecedores externos aparece numa secção "A recolher". A conferência no ecrã continua a ser feita com os botões ou lendo os QR.
+
+### Planeamento da equipa (conflitos e ausências)
+- Na ficha do colaborador, **Férias e ausências** (datas e motivo).
+- Ao planear um projeto, a lista de colaboradores a adicionar marca "⚠ ocupado" (já noutro projeto nas mesmas datas) ou "⚠ ausente", e na equipa do projeto cada conflito aparece escrito debaixo do nome.
+- Os conflitos de projetos futuros também aparecem nos **Alertas** (e podem ser dispensados). Projetos em rascunho ou cancelados não contam.
