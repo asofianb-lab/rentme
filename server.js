@@ -1186,6 +1186,9 @@ async function labelsPdf(base, slug, items, { layout, units }) {
     for (let u = 1; u <= n; u++) { list.push({ it, u: n > 1 ? u : 0, n }); if (list.length > 600) throw new HttpError(400, 'Demasiadas etiquetas de uma vez (máximo 600). Escolha menos artigos.'); }
   }
   const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  let logoImg = null;
+  try { const lg = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get(); if (lg) logoImg = lg.type === 'image/png' ? await doc.embedPng(lg.data) : await doc.embedJpg(lg.data); } catch { logoImg = null; }
+  const putLogo = (page, x, y, bw, bh) => { if (!logoImg) return false; const sc = Math.min(bw / logoImg.width, bh / logoImg.height); page.drawImage(logoImg, { x, y, width: logoImg.width * sc, height: logoImg.height * sc }); return true; };
   if (layout === 'caixa') {   // etiqueta de caixa: QR + conteúdo (A6 horizontal, 148 × 105 mm)
     const WW = 148 * MM, HH = 105 * MM, pad = 8 * MM, qs = 62 * MM, company = companyName();
     const fit = (txt, f, size, max) => { let t = win(txt); while (t.length > 1 && f.widthOfTextAtSize(t, size) > max) t = t.slice(0, -2); return t === win(txt) ? t : t.replace(/.$/, '') + '...'; };
@@ -1195,7 +1198,7 @@ async function labelsPdf(base, slug, items, { layout, units }) {
       page.drawRectangle({ x: qx, y: qy, width: qs, height: qs, color: rgb(1, 1, 1) });
       M.forEach((row, y) => row.forEach((v, x) => { if (v) page.drawRectangle({ x: qx + (x + q) * mod, y: qy + qs - (y + q + 1) * mod, width: mod + 0.05, height: mod + 0.05, color: rgb(0, 0, 0) }); }));
       page.drawText(itemCode(it.id) + (u ? `  ${u}/${n}` : ''), { x: qx, y: qy - 16, size: 13, font: bold, color: rgb(0, 0, 0) });
-      page.drawText(fit(company, font, 8, qs), { x: qx, y: pad, size: 8, font, color: rgb(.4, .4, .4) });
+      if (!putLogo(page, qx, pad, qs, 15 * MM)) page.drawText(fit(company, font, 8, qs), { x: qx, y: pad, size: 8, font, color: rgb(.4, .4, .4) });
       const tx = pad + qs + 8 * MM, tw = WW - tx - pad; let ty = HH - pad - 16;
       const words = win(it.name).split(/\s+/); let line = '', nl = 0;
       for (const w of words.concat([null])) {
@@ -1237,9 +1240,10 @@ async function labelsPdf(base, slug, items, { layout, units }) {
     for (const l of wrap(lb.it.name, bold, nameSize, tw, 3)) { page.drawText(l, { x: tx, y: ty, size: nameSize, font: bold, color: rgb(0, 0, 0) }); ty -= nameSize + 1.5; }
     const cat = wrap(lb.it.cat || '', font, 6.5, tw, 1)[0];
     if (cat) { page.drawText(cat, { x: tx, y: ty - 1, size: 6.5, font, color: rgb(.35, .35, .35) }); ty -= 9; }
-    const code = itemCode(lb.it.id) + (lb.u ? `  ${lb.u}/${lb.n}` : '');
-    page.drawText(code, { x: tx, y: y0 + pad + 9, size: 9.5, font: bold, color: rgb(0, 0, 0) });
-    page.drawText(wrap(company, font, 6, tw, 1)[0] || '', { x: tx, y: y0 + pad + 1, size: 6, font, color: rgb(.4, .4, .4) });
+    const code = itemCode(lb.it.id) + (lb.u ? `  ${lb.u}/${lb.n}` : ''), lh = A4 ? 15 : 11;
+    const hasLogo = putLogo(page, tx, y0 + pad, tw, lh);
+    page.drawText(code, { x: tx, y: y0 + pad + (hasLogo ? lh + 3 : 9), size: 9.5, font: bold, color: rgb(0, 0, 0) });
+    if (!hasLogo) page.drawText(wrap(company, font, 6, tw, 1)[0] || '', { x: tx, y: y0 + pad + 1, size: 6, font, color: rgb(.4, .4, .4) });
     if (A4) page.drawRectangle({ x: x0, y: y0, width: W * MM, height: H * MM, borderColor: rgb(.85, .85, .85), borderWidth: .3 });
   });
   return Buffer.from(await doc.save());
