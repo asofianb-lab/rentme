@@ -652,6 +652,34 @@ function crewOptions(p) {
 }
 const catSelect = (cur, attr) => `<select ${attr} aria-label="Categoria"><option value="">Sem categoria</option>${S.empCats.map(c => `<option value="${c.id}" ${String(cur ?? '') === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
 
+S.photoV = 0;
+const empAvatar = (e, size = 36) => e.has_photo ? `<img src="/api/employees/${e.id}/photo?v=${S.photoV}" alt="" width="${size}" height="${size}" style="border-radius:50%;object-fit:cover;flex:none">` : `<span aria-hidden="true" style="width:${size}px;height:${size}px;border-radius:50%;background:var(--line,#334);display:inline-grid;place-items:center;font-weight:600;flex:none">${esc((e.name || '?').trim().charAt(0).toUpperCase())}</span>`;
+/* Ficha para imprimir: foto, dados e credenciais de acesso */
+function printEmployee(e) {
+  let sh = document.getElementById('printsheet'); if (!sh) { sh = document.createElement('div'); sh.id = 'printsheet'; document.body.appendChild(sh); }
+  const cat = S.empCats.find(c => c.id === e.category_id)?.name;
+  sh.innerHTML = `<div class="ps"><div class="ps-h"><div><div class="ps-co">${esc(S.me.company || 'RentMe')}</div><h1>${esc(e.name)}</h1><div>${esc([...new Set([cat, e.role].filter(Boolean))].join(' · '))}</div></div>${e.has_photo ? `<img src="/api/employees/${e.id}/photo?v=${S.photoV}" alt="" class="ps-ph">` : ''}</div>
+    <table><tr><th>Telefone</th><td>${esc(e.phone) || '—'}</td></tr><tr><th>Email</th><td>${esc(e.email) || '—'}</td></tr></table>
+    ${e.access_email ? `<h2>Acesso à aplicação</h2><table><tr><th>Endereço</th><td>${esc(location.origin)}</td></tr><tr><th>Email</th><td>${esc(e.access_email)}</td></tr><tr><th>Palavra-passe</th><td><b>${esc(e.access_pw) || '(pedir nova ao administrador)'}</b></td></tr></table><p class="ps-n">Guarde estes dados em segurança e não os partilhe.</p>` : ''}</div>`;
+  const img = sh.querySelector('img'); const go = () => setTimeout(() => window.print(), 50);
+  if (img && !img.complete) { img.onload = img.onerror = go; } else go();
+}
+/* Foto redimensionada (quadrada, 400 px, JPG) */
+function photoData(file) {
+  return new Promise((res, rej) => {
+    if (!/^image\//.test(file.type)) return rej(new Error('Use uma foto JPG ou PNG.'));
+    const fr = new FileReader(); fr.onerror = () => rej(new Error('Não foi possível ler a foto.'));
+    fr.onload = () => { const im = new Image(); im.onerror = () => rej(new Error('Imagem inválida.'));
+      im.onload = () => { const s = Math.min(im.width, im.height), c = document.createElement('canvas'); c.width = c.height = 400; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 400, 400); g.drawImage(im, (im.width - s) / 2, (im.height - s) / 2, s, s, 0, 0, 400, 400); res(c.toDataURL('image/jpeg', .85)); };
+      im.src = fr.result; };
+    fr.readAsDataURL(file);
+  });
+}
+document.addEventListener('change', async ev => {
+  if (ev.target.id !== 'emp-photo' || !ev.target.files[0]) return;
+  const id = ev.target.dataset.eid, f = ev.target.files[0];
+  act(async () => { await api('PUT', `/api/employees/${id}/photo`, { data: await photoData(f) }); S.photoV++; toast('Foto guardada.'); });
+});
 function viewEmployeeDetail(e, admin) {
   const ps = S.projects.filter(p => (p.crew || []).some(c => c.employee_id === e.id)), cat = S.empCats.find(c => c.id === e.category_id);
   const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.eEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
@@ -659,11 +687,17 @@ function viewEmployeeDetail(e, admin) {
   const money = k => `<input data-e="${k}" class="num" type="number" min="0" step="0.01" value="${(e[k + '_day_cents'] / 100).toFixed(2)}"> €`;
   return `<div class="head"><div><p><button class="btn ghost small" data-eact="back">← Colaboradores</button></p><h1>${esc(e.name)}</h1></div>${admin ? `<button class="btn ghost danger" data-delemp="${e.id}">Apagar colaborador</button>` : ''}</div>
   <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${eur(e.cost_day_cents)}</b><span>Pago por dia</span></div><div class="tile"><b>${eur(e.rate_day_cents)}</b><span>Cobrado por dia</span></div><div class="tile"><b>${eur(e.rate_day_cents - e.cost_day_cents)}</b><span>Margem por dia</span></div></div>
+  <div class="card"><div class="row">${empAvatar(e, 96)}<div><h2 style="margin:0">Foto</h2>${admin ? `<div class="row" style="margin-top:8px"><label class="btn ghost small" style="cursor:pointer">${e.has_photo ? 'Trocar foto' : 'Carregar foto'}<input id="emp-photo" type="file" accept="image/*" hidden data-eid="${e.id}"></label>${e.has_photo ? `<button class="btn ghost small danger" data-eact="rmphoto">Remover</button>` : ''}</div>` : ''}</div></div></div>
   <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do colaborador</h2>${admin ? (S.eEdit ? '<div class="row"><button class="btn" data-eact="save">Guardar</button><button class="btn ghost" data-eact="cancel">Cancelar</button></div>' : '<button class="btn" data-eact="edit">Editar</button>') : ''}</div>
     <table class="kv" data-edetail="${e.id}"><tbody>
     ${row('Nome', esc(e.name), inp('name', e.name))}${row('Categoria', esc(cat?.name), catSelect(e.category_id, 'data-e="cat"'))}${row('Função (aparece no orçamento)', esc(e.role), inp('role', e.role))}
     ${row('Telefone', esc(e.phone), inp('phone', e.phone))}${row('Email', esc(e.email), inp('email', e.email, 'email'))}
     ${admin ? row('Valor pago por dia', eur(e.cost_day_cents), money('cost')) + row('Valor cobrado ao cliente por dia', eur(e.rate_day_cents), money('rate')) : ''}</tbody></table></div>
+  ${admin ? `<div class="card"><h2>Acesso à app</h2>${e.access_email ? `<p>Tem acesso com o email <b>${esc(e.access_email)}</b> (perfil colaborador: vê os projetos em que está, material, despesas e recibos).</p>
+    ${e.access_pw ? `<div class="ok"><b>Credenciais</b><br>Endereço: ${esc(location.origin)}<br>Email: ${esc(e.access_email)}<br>Palavra-passe: <code>${esc(e.access_pw)}</code></div>` : '<p class="note">A palavra-passe não está guardada. Use "Repor palavra-passe" para gerar uma nova.</p>'}
+    <div class="row" style="margin-top:10px"><button class="btn" data-eact="printsheet">Imprimir ficha com credenciais</button><button class="btn ghost" data-eact="reset">Repor palavra-passe</button><button class="btn ghost danger" data-eact="revoke">Retirar acesso</button></div>`
+    : `<p class="note">Cria um acesso para este colaborador entrar na app, com perfil de colaborador (sem valores nem preços).</p><div class="row"><input id="acc-email" type="email" value="${esc(e.email)}" placeholder="Email de acesso" aria-label="Email de acesso"><button class="btn" data-eact="access">Criar acesso</button></div>`}
+    <p class="note">A palavra-passe fica guardada na ficha (visível só a administradores) para poder ser impressa; é apagada ao retirar o acesso ou substituída ao repor.</p></div>` : ''}
   <div class="card"><h2>Projetos com este colaborador</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th></tr></thead><tbody>
     ${ps.map(p => `<tr class="click" data-eproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não está em nenhum projeto.</p>'}</div>`;
 }
@@ -678,7 +712,7 @@ function viewEmployees() {
   <div class="card"><div class="tools"><input type="search" id="e-search" placeholder="Pesquisar nome, função ou categoria" value="${esc(S.eSearch)}" aria-label="Pesquisar colaborador">
     <select id="e-catf" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option>${S.empCats.map(c => `<option value="${c.id}" ${S.eCat === String(c.id) ? 'selected' : ''}>${esc(c.name)} (${c.employees})</option>`).join('')}<option value="0" ${S.eCat === '0' ? 'selected' : ''}>Sem categoria</option></select></div>
   <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Categoria</th><th>Telefone</th><th>Email</th>${admin ? '<th class="n">Pago/dia</th><th class="n">Cobrado/dia</th><th class="n">Margem/dia</th>' : ''}<th class="n">Projetos</th></tr></thead><tbody>
-  ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><b>${esc(e.name)}</b><br><span class="note">${esc(e.role)}</span></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
+  ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><div class="row" style="flex-wrap:nowrap">${empAvatar(e)}<div><b>${esc(e.name)}</b><br><span class="note">${esc(e.role)}</span></div></div></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
     ${admin ? `<td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td>` : ''}<td class="n">${nproj(e)}</td></tr>`).join('') || `<tr><td colspan="${admin ? 8 : 5}">Nenhum colaborador.</td></tr>`}</tbody></table></div>
   ${admin && S.eCats ? `<div class="card" style="margin-top:16px"><h2>Categorias</h2><p class="note">Agrupe a equipa por tipo de trabalho (técnico de som, luz, vídeo, motorista, produção…). A categoria aparece ao escolher a equipa de um projeto.</p>
     <div class="row">${S.empCats.map(c => `<span class="row" data-ecat="${c.id}" style="gap:4px"><input data-ec="name" value="${esc(c.name)}" size="14" maxlength="60" aria-label="Nome da categoria"><span class="note">${c.employees}</span><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></span>`).join('') || '<span class="note">Ainda não há categorias.</span>'}</div>
@@ -922,19 +956,24 @@ document.addEventListener('click', e => {
   if (t.dataset.sproj) { S.sel = +t.dataset.sproj; S.view = 'projetos'; return render(); }
   if (t.dataset.eact) {
     const A = t.dataset.eact;
+    if (A === 'copycred') { const c = S.eCred; navigator.clipboard?.writeText(`RentMe: ${location.origin}\nEmail: ${c.email}\nPalavra-passe: ${c.password}`).then(() => toast('Credenciais copiadas.'), () => prompt('Copie:', c.password)); return; }
+    if (A === 'access' || A === 'reset') return act(async () => { await api('POST', `/api/employees/${S.eSel}/access`, { email: $('#acc-email')?.value }); toast('Credenciais criadas e guardadas na ficha.'); });
+    if (A === 'revoke') { if (confirm('Retirar o acesso a este colaborador?')) act(async () => { await api('DELETE', `/api/employees/${S.eSel}/access`); S.eCred = null; }); return; }
+    if (A === 'printsheet') { printEmployee(S.employees.find(x => x.id === S.eSel)); return; }
+    if (A === 'rmphoto') return act(async () => { await api('DELETE', `/api/employees/${S.eSel}/photo`); S.photoV++; });
     if (A === 'new') { S.eNew = true; return render(); }
     if (A === 'newcancel') { S.eNew = false; return render(); }
     if (A === 'cats') { S.eCats = !S.eCats; return render(); }
     if (A === 'edit') { S.eEdit = true; return render(); }
     if (A === 'cancel') { S.eEdit = false; return render(); }
-    if (A === 'back') { S.eSel = null; S.eEdit = false; return render(); }
+    if (A === 'back') { S.eSel = null; S.eEdit = false; S.eCred = null; return render(); }
     const box = document.querySelector('[data-edetail]'), g = k => box.querySelector(`[data-e=${k}]`).value;
     return act(async () => {
       await api('PUT', `/api/employees/${box.dataset.edetail}`, { category_id: g('cat') ? +g('cat') : null, name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 });
       S.eEdit = false; toast('Colaborador guardado.');
     });
   }
-  if (t.dataset.eshow) { S.eSel = +t.dataset.eshow; S.eEdit = false; return render(); }
+  if (t.dataset.eshow) { S.eSel = +t.dataset.eshow; S.eEdit = false; S.eCred = null; return render(); }
   if (t.dataset.eproj) { S.sel = +t.dataset.eproj; S.view = 'projetos'; return render(); }
   if (t.dataset.aact) {
     const A = t.dataset.aact;

@@ -316,6 +316,8 @@ function initSchema2() {
   db.exec(`CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL, unit TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL CHECK(qty>0), returned_qty INTEGER NOT NULL DEFAULT 0, client_id INTEGER, client_name TEXT NOT NULL, due_on TEXT, notes TEXT NOT NULL DEFAULT '', out_at TEXT NOT NULL, out_by TEXT NOT NULL DEFAULT '', returned_at TEXT, returned_by TEXT NOT NULL DEFAULT '')`);
   for (const [c, d] of [['price_cents', 'INTEGER NOT NULL DEFAULT 0'], ['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
     if (!db.prepare('PRAGMA table_info(loans)').all().some(x => x.name === c)) db.exec(`ALTER TABLE loans ADD COLUMN ${c} ${d}`);
+  db.exec('CREATE TABLE IF NOT EXISTS employee_photos(employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE, data BLOB NOT NULL, type TEXT NOT NULL)');
+  if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'access_pw')) db.exec("ALTER TABLE employees ADD COLUMN access_pw TEXT NOT NULL DEFAULT ''");
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -1907,8 +1909,40 @@ async function api(req, res, url) {
 
   if (parts[0] === 'employees') {
     const id = +parts[1];
-    if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM employees ORDER BY name').all());
+    if (parts[2] === 'photo' && method === 'GET') {
+      if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.');
+      const ph = db.prepare('SELECT data, type FROM employee_photos WHERE employee_id=?').get(id);
+      if (!ph) throw new HttpError(404, 'Sem foto.');
+      return send(res, 200, Buffer.from(ph.data), { 'Content-Type': ph.type, 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+    }
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT e.*, (SELECT u.email FROM users u WHERE u.employee_id=e.id LIMIT 1) AS access_email, EXISTS(SELECT 1 FROM employee_photos p WHERE p.employee_id=e.id) AS has_photo FROM employees e ORDER BY e.name').all().map(r => ({ ...r, has_photo: !!r.has_photo, access_pw: me.role === 'admin' ? r.access_pw : '' })));
     admin();
+    if (parts[2] === 'photo') {
+      if (method === 'DELETE') { db.prepare('DELETE FROM employee_photos WHERE employee_id=?').run(id); return send(res, 200, { ok: true }); }
+      if (method === 'PUT') {
+        need(db.prepare('SELECT 1 FROM employees WHERE id=?').get(id), 'Colaborador não encontrado.');
+        const m = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(body.data || ''); need(m, 'Use uma foto JPG ou PNG.');
+        const buf = Buffer.from(m[2], 'base64'); need(buf.length > 0 && buf.length <= 400e3, 'A foto é demasiado grande.');
+        need(m[1] === 'image/jpeg' ? (buf[0] === 0xff && buf[1] === 0xd8) : (buf[0] === 0x89 && buf[1] === 0x50), 'O ficheiro não é uma imagem válida.');
+        db.prepare('INSERT INTO employee_photos(employee_id,data,type) VALUES(?,?,?) ON CONFLICT(employee_id) DO UPDATE SET data=excluded.data, type=excluded.type').run(id, buf, m[1]);
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (parts[2] === 'access') {   // credenciais de acesso do colaborador (perfil colaborador): criar, repor palavra-passe ou retirar
+      const emp = db.prepare('SELECT * FROM employees WHERE id=?').get(id); if (!emp) throw new HttpError(404, 'Colaborador não encontrado.');
+      const u = db.prepare('SELECT * FROM users WHERE employee_id=?').get(id);
+      if (method === 'DELETE') { if (u) db.prepare('DELETE FROM users WHERE id=?').run(u.id); db.prepare("UPDATE employees SET access_pw='' WHERE id=?").run(id); return send(res, 200, { ok: true }); }
+      if (method === 'POST') {
+        const pw = Array.from(crypto.randomBytes(10), b => 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 55]).join('');
+        if (u) { db.prepare('UPDATE users SET pw=? WHERE id=?').run(hashPw(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); db.prepare('UPDATE employees SET access_pw=? WHERE id=?').run(pw, id); return send(res, 200, { email: u.email, password: pw, created: false }); }
+        const email = String(body.email || emp.email || '').trim().toLowerCase();
+        need(/^\S+@\S+\.\S+$/.test(email), 'Indique um email válido para o acesso.');
+        try { db.prepare("INSERT INTO users(email,name,role,pw,employee_id) VALUES(?,?,'funcionario',?,?)").run(email, emp.name, hashPw(pw), id); }
+        catch { throw new HttpError(409, 'Já existe um utilizador com esse email.'); }
+        db.prepare('UPDATE employees SET access_pw=? WHERE id=?').run(pw, id);
+        return send(res, 201, { email, password: pw, created: true });
+      }
+    }
     const clean = () => {
       need(str(body.name) && int(body.cost_day_cents) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
       const o = (f, n = 200) => String(body[f] ?? '').slice(0, n);

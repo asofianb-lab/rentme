@@ -232,3 +232,16 @@ b.bad{color:var(--bad)}
 .mapbox iframe{width:100%;height:240px;border:1px solid var(--line2);border-radius:10px;background:var(--surface2)}
 
 .rbar.cur{background:var(--accent,#e8590c)}.rbar.prev{background:#667085}
+
+#printsheet{display:none}
+@media print{
+  body>*:not(#printsheet){display:none!important}
+  body{background:#fff!important}
+  #printsheet{display:block!important;color:#000;font:14px/1.5 system-ui,sans-serif;padding:24px}
+  #printsheet .ps-h{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #000;padding-bottom:12px;margin-bottom:16px}
+  #printsheet h1{margin:4px 0;font-size:28px}#printsheet h2{font-size:16px;margin:24px 0 8px;text-transform:uppercase}
+  #printsheet .ps-co{font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+  #printsheet .ps-ph{width:140px;height:140px;object-fit:cover;border-radius:8px}
+  #printsheet table{border-collapse:collapse;width:100%}#printsheet th{text-align:left;width:160px;padding:6px 0;color:#444}#printsheet td{padding:6px 0;border-bottom:1px solid #ddd}
+  #printsheet .ps-n{font-size:12px;color:#444;margin-top:16px}
+}
