@@ -252,6 +252,7 @@ function initSchema2() {
       CREATE TABLE users_new(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','comercial','funcionario')), pw TEXT NOT NULL);
       INSERT INTO users_new SELECT id,email,name,role,pw FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
   }
+  db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
     reported_by INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter TEXT NOT NULL DEFAULT '', reported_at TEXT NOT NULL, resolved_at TEXT, resolution TEXT NOT NULL DEFAULT '');`);
@@ -463,6 +464,34 @@ const eur = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency
 /* pdf-lib só escreve caracteres WinAnsi: o resto (emojis, etc.) passa a "?" em vez de rebentar */
 const clean = s => String(s ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF€–—‘’“”]/g, '?');
 const fmtDate = s => s.split('-').reverse().join('/');
+/* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
+const coInfo = () => {
+  const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email') };
+};
+async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
+  const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
+  const logo = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get();
+  let img = null, iw = 0, ih = 0;
+  if (logo) {
+    try {
+      img = logo.type === 'image/png' ? await pdf.embedPng(logo.data) : await pdf.embedJpg(logo.data);
+      const k = Math.min(160 / img.width, 54 / img.height, 1); iw = img.width * k; ih = img.height * k;
+    } catch { img = null; }
+  }
+  const name = clean(companyName());
+  if (img) {
+    page.drawImage(img, { x: M, y: y + 10 - ih, width: iw, height: ih });
+    let ty = y; const nameW = bold.widthOfTextAtSize(name, 11);
+    page.drawText(name, { x: W - M - nameW, y: ty, size: 11, font: bold, color: grey }); ty -= 12;
+    for (const l of lines) { page.drawText(l, { x: W - M - font.widthOfTextAtSize(l, 8), y: ty, size: 8, font, color: grey }); ty -= 10; }
+    return Math.max(ih - 10, y - ty) + 26;
+  }
+  page.drawText(name, { x: M, y, size: 11, font: bold, color: grey });
+  let ty = y - 12;
+  for (const l of lines) { page.drawText(l, { x: M, y: ty, size: 8, font, color: grey }); ty -= 10; }
+  return Math.max(30, y - ty + 18);
+}
 async function quotePdf(p) {
   const full = fullProject(p), t = full.totals;
   const pdf = await PDFDocument.create();
@@ -478,7 +507,7 @@ async function quotePdf(p) {
     right('Dias', cols.days, 9, bold); right('Subtotal', cols.sub, 9, bold);
     y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16;
   };
-  text(companyName(), M, 11, bold, grey); y -= 30;
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
   text('Orçamento', M, 24, bold); y -= 28;
   text(p.name, M, 13, bold); y -= 18;
   text(`Cliente: ${p.client || '-'}`, M); y -= 14;
@@ -556,7 +585,7 @@ async function crewSheetPdf(p) {
   };
   const head = (label) => { ensure(60); y -= 6; put(label, M, 12, bold); y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16; };
   const days = daysOf(p);
-  put(companyName(), M, 11, bold, grey); y -= 30;
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
   put('Processo', M, 24, bold); y -= 28;
   put(p.name, M, 13, bold); y -= 18;
   put(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})`, M); y -= 26;
@@ -615,7 +644,7 @@ async function requestPdf(p, ext) {
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const fmtDate = d => d.split('-').reverse().join('/');
-  put(companyName(), M, 11, bold, grey); y -= 30;
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
   put('Pedido de material', M, 24, bold); y -= 30;
   put(`Para: ${ext.name}`, M, 12, bold); y -= 16;
   for (const [k, v] of [['Contacto', ext.contact], ['Email', ext.email], ['Telefone', ext.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
@@ -656,7 +685,7 @@ async function serviceOrderPdf(p) {
     return out;
   };
   const block = (title, text) => { if (!text) return; ensure(40); put(title.toUpperCase(), M, 9, bold, grey); y -= 15; for (const l of wrap(text, W - 2 * M, 10)) { ensure(16); put(l, M); y -= 13; } y -= 10; };
-  put(companyName(), M, 11, bold, grey); y -= 30;
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
   put('Ordem de serviço', M, 24, bold); y -= 30;
   put(`Para: ${co.name}`, M, 12, bold); y -= 16;
   for (const [k, v] of [['Contacto', co.contact], ['Email', co.email], ['Telefone', co.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
@@ -711,10 +740,10 @@ function send(res, code, body, headers = {}) {
   res.writeHead(code, { ...SEC, ...(isJson ? { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } : {}), ...headers });
   res.end(isJson ? JSON.stringify(body) : body);
 }
-function readBody(req) {
+function readBody(req, max = 100e3) {
   return new Promise((resolve, reject) => {
     let n = 0; const chunks = [];
-    req.on('data', c => { n += c.length; if (n > 100e3) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { n += c.length; if (n > max) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}); } catch { reject(new HttpError(400, 'JSON inválido.')); } });
   });
 }
@@ -880,7 +909,7 @@ async function api(req, res, url) {
     const o = req.headers.origin;
     if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
   }
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, url.pathname === '/api/company/logo' ? 1.6e6 : 100e3);
 
   /* ----- Super-administrador: gere as empresas ----- */
   if (parts[0] === 'super') {
@@ -988,6 +1017,42 @@ async function api(req, res, url) {
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
+
+
+  if (parts[0] === 'company') {
+    const sel = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
+    if (parts[1] === 'logo') {
+      if (method === 'GET') {
+        const r = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get();
+        if (!r) throw new HttpError(404, 'Sem logótipo.');
+        return send(res, 200, Buffer.from(r.data), { 'Content-Type': r.type, 'Cache-Control': 'no-cache' });
+      }
+      admin();
+      if (method === 'POST') {
+        const m = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(body.data || '');
+        need(m, 'Use uma imagem PNG ou JPG.');
+        const buf = Buffer.from(m[2], 'base64');
+        need(buf.length > 100 && buf.length <= 1.2e6, 'A imagem é demasiado grande (máximo 1 MB).');
+        const okPng = buf[0] === 0x89 && buf[1] === 0x50, okJpg = buf[0] === 0xff && buf[1] === 0xd8;
+        need((m[1] === 'image/png' && okPng) || (m[1] === 'image/jpeg' && okJpg), 'Ficheiro de imagem inválido.');
+        db.prepare('INSERT INTO company_logo(id,data,type) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, type=excluded.type').run(buf, m[1]);
+        return send(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') { db.prepare('DELETE FROM company_logo').run(); return send(res, 200, { ok: true }); }
+    }
+    if (method === 'GET') return send(res, 200, { name: companyName(), ...coInfo(), has_logo: !!db.prepare('SELECT 1 FROM company_logo').get() });
+    admin();
+    if (method === 'PUT') {
+      need(str(body.name, 100), 'Indique o nome da empresa.');
+      const f = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+      if (body.email) need(EMAIL_RE.test(f(body.email, 200)), 'Email da empresa inválido.');
+      master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), als.getStore().id);
+      als.getStore().name = body.name.trim();
+      const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200));
+      return send(res, 200, { ok: true });
+    }
+  }
 
   if (parts[0] === 'faults') {
     if (method === 'GET') {

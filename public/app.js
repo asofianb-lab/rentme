@@ -52,7 +52,7 @@ async function load() {
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
-  if (S.view === 'utilizadores' && S.me.role === 'admin') S.users = await api('GET', '/api/users');
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); }
   applyScan();
 }
 
@@ -428,8 +428,19 @@ function viewEmployees() {
 }
 
 function viewUsers() {
-  return `<div class="head"><div><h1>Administração</h1><p>Armazéns, preços das deslocações e utilizadores.</p></div></div>
-  <div class="card"><h2>Deslocações: preço por km</h2><p class="note">Valores por defeito ao adicionar uma deslocação a um projeto. Cada deslocação pode depois ser ajustada.</p>
+  const C = S.co || {};
+  return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
+  <div class="card"><h2>A minha empresa</h2><p class="note">O nome, o logótipo e os dados aparecem no topo dos orçamentos e das folhas de processo.</p>
+    <div class="grid2"><label class="span2">Nome da empresa<input id="co-name" value="${esc(C.name || '')}" maxlength="100"></label>
+    <label class="span2">Morada<input id="co-address" value="${esc(C.address || '')}" maxlength="200"></label>
+    <label>NIF<input id="co-vat" value="${esc(C.vat || '')}" maxlength="30"></label><label>Telefone<input id="co-phone" value="${esc(C.phone || '')}" maxlength="40"></label>
+    <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label></div>
+    <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
+      <label class="btn ghost small" style="cursor:pointer">${C.has_logo ? 'Trocar logótipo' : 'Carregar logótipo'}<input id="co-logo" type="file" accept="image/png,image/jpeg" hidden></label>
+      ${C.has_logo ? '<button class="btn ghost small danger" data-act="rmLogo">Remover logótipo</button>' : ''}</div>
+    <p class="note">Logótipo em PNG ou JPG; é reduzido automaticamente. Fundo transparente fica melhor (PNG).</p>
+    <button class="btn" data-act="saveCompany">Guardar dados da empresa</button></div>
+  <div class="card" style="margin-top:16px"><h2>Deslocações: preço por km</h2><p class="note">Valores por defeito ao adicionar uma deslocação a um projeto. Cada deslocação pode depois ser ajustada.</p>
     <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
@@ -617,6 +628,11 @@ document.addEventListener('click', e => {
       await api('POST', '/api/faults', { item_id: +F.item_id || 0, unit: F.unit, description: F.description, severity: F.severity });
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
+    saveCompany: () => act(async () => {
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value });
+      S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
+    }),
+    rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),
     sendInvites: () => act(async () => {
       const r = (await api('POST', `/api/projects/${pid}/send-invites`)).summary;
       alert([`Convites enviados: ${r.sent}`, r.cancelled ? `Cancelamentos enviados: ${r.cancelled}` : '', r.no_email.length ? `Sem email: ${r.no_email.join(', ')}` : '', ...r.failed.map(f => `Falhou (${f.name}): ${f.error}`)].filter(Boolean).join('\n'));
@@ -707,7 +723,31 @@ document.addEventListener('input', e => {
   const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos);
 });
 
+function shrinkLogo(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onerror = () => rej(new Error('Não foi possível ler a imagem.'));
+    fr.onload = () => {
+      const im = new Image();
+      im.onerror = () => rej(new Error('Imagem inválida.'));
+      im.onload = () => {
+        const k = Math.min(1, 700 / im.width, 300 / im.height), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        let d = c.toDataURL('image/png');
+        if (d.length > 1.1e6) d = c.toDataURL('image/jpeg', .88);
+        res(d);
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
 document.addEventListener('change', async e => {
+  if (e.target.id === 'co-logo' && e.target.files[0]) {
+    const f = e.target.files[0];
+    return act(async () => { await api('POST', '/api/company/logo', { data: await shrinkLogo(f) }); S.logoV = (S.logoV || 0) + 1; toast('Logótipo guardado.'); });
+  }
   if (e.target.dataset.fstatus) {
     const f = S.faults.find(x => x.id === +e.target.dataset.fstatus); let resolution = f.resolution;
     if (e.target.value === 'resolvida') { const r = prompt('Como foi resolvida? (opcional)', f.resolution || ''); if (r !== null) resolution = r; }

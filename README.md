@@ -123,3 +123,6 @@ Ao escrever o nome de um artigo novo (e sair do campo), a app pesquisa imagens n
 
 - Separador **Avarias**: qualquer utilizador reporta uma avaria num artigo (peça opcional, gravidade baixa/média/alta, descrição). Administradores e comerciais mudam o estado (aberta, em reparação, resolvida) e registam a resolução; só administradores apagam. Os artigos com avarias por resolver mostram uma etiqueta no inventário e há um contador no menu.
 - Perfil **funcionário** (Administração → Novo utilizador): só vê o material, **sem preços nem custos**, e a área de avarias. Não acede a projetos, orçamentos, artistas, equipas nem administração.
+
+## A minha empresa (nome e logótipo)
+Em **Administração → A minha empresa** o administrador altera o nome da empresa, a morada, NIF, telefone e email, e carrega o logótipo (PNG/JPG, reduzido automaticamente). Aparecem no topo dos orçamentos, folhas de processo, pedidos de material e ordens de serviço.
