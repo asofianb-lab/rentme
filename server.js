@@ -311,6 +311,8 @@ function initSchema2() {
   db.exec(`CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL, item_name TEXT NOT NULL, warehouse_id INTEGER, qty INTEGER NOT NULL CHECK(qty>0), unit_cents INTEGER NOT NULL CHECK(unit_cents>=0), bought_on TEXT NOT NULL, invoice_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
   db.exec(`CREATE TABLE IF NOT EXISTS artist_files(id INTEGER PRIMARY KEY, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS artist_files_artist ON artist_files(artist_id);`);
+  for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por pagar'"], ['paid_at', 'TEXT'], ['due_on', 'TEXT'], ['amortize_months', 'INTEGER NOT NULL DEFAULT 0'], ['file_name', "TEXT NOT NULL DEFAULT ''"], ['file_data', 'BLOB']])
+    if (!db.prepare('PRAGMA table_info(purchases)').all().some(x => x.name === c)) db.exec(`ALTER TABLE purchases ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -1273,6 +1275,12 @@ async function api(req, res, url) {
     return send(res, 200, { token: tok });
   }
   if (parts[0] === 'ical' && method === 'GET') { admin(); return send(res, 200, { token: db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value || '' }); }
+  if (parts[0] === 'purchase-files' && parts[1] && method === 'GET') {
+    admin();
+    const f = db.prepare('SELECT file_name AS name, file_data AS data FROM purchases WHERE id=? AND file_data IS NOT NULL').get(+parts[1]);
+    if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');
+    return sendFile(res, f);
+  }
   if (parts[0] === 'audit' && method === 'GET') { admin(); return send(res, 200, db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 300').all()); }
   if (parts[0] === 'backup' && method === 'GET') {   // descarrega uma cópia consistente da base de dados da empresa
     admin();
@@ -2143,10 +2151,27 @@ async function api(req, res, url) {
   if (parts[0] === 'purchases') {
     admin();
     const id = +parts[1];
-    if (method === 'GET') return send(res, 200, db.prepare('SELECT p.*, w.name AS supplier FROM purchases p LEFT JOIN warehouses w ON w.id=p.supplier_id ORDER BY p.bought_on DESC, p.id DESC').all());
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT p.id,p.supplier_id,p.item_id,p.item_name,p.warehouse_id,p.qty,p.unit_cents,p.bought_on,p.invoice_ref,p.notes,p.pay_status,p.paid_at,p.due_on,p.amortize_months,p.file_name,(p.file_data IS NOT NULL) AS has_file, w.name AS supplier FROM purchases p LEFT JOIN warehouses w ON w.id=p.supplier_id ORDER BY p.bought_on DESC, p.id DESC').all().map(r => ({ ...r })));
+    if (method === 'PUT' && id) {   // estado de pagamento ao fornecedor
+      const pu = db.prepare('SELECT * FROM purchases WHERE id=?').get(id); if (!pu) throw new HttpError(404, 'Compra não encontrada.');
+      const st = body.pay_status ?? pu.pay_status; need(['por pagar', 'pago'].includes(st), 'Estado inválido.');
+      const paid = st === 'pago' ? (body.paid_at || pu.paid_at || new Date().toISOString().slice(0, 10)) : null; if (paid) need(isDate(paid), 'Data inválida.');
+      db.prepare('UPDATE purchases SET pay_status=?, paid_at=? WHERE id=?').run(st, paid, id);
+      return send(res, 200, { ok: true });
+    }
     if (method === 'POST') {
       need(int(body.qty, 1, 1000000) && int(body.unit_cents, 0, 100000000), 'Indique a quantidade e o preço unitário.');
       need(isDate(body.bought_on), 'Data inválida.');
+      const payst = body.pay_status ?? 'por pagar', am = body.amortize_months ?? 0;
+      need(['por pagar', 'pago'].includes(payst) && int(am, 0, 120), 'Pagamento ou amortização inválidos.');
+      need(!body.due_on || isDate(body.due_on), 'Data de vencimento inválida.');
+      let fbuf = null, fname = '';
+      if (body.file) {
+        fname = String(body.file_name || 'fatura').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').slice(0, 200);
+        need(FILE_TYPES[extOfName(fname)], 'Tipo de ficheiro não permitido para a fatura.');
+        const m = /^data:[^;,]*;base64,([A-Za-z0-9+/=]+)$/.exec(body.file); need(m, 'Ficheiro inválido.');
+        fbuf = Buffer.from(m[1], 'base64'); need(fbuf.length > 0 && fbuf.length <= MAX_FILE, `O ficheiro é demasiado grande (máximo ${MAX_FILE / 1e6} MB).`);
+      }
       const ref = body.invoice_ref ?? '', notes = body.notes ?? '';
       need(typeof ref === 'string' && ref.length <= 60 && typeof notes === 'string' && notes.length <= 500, 'Texto demasiado longo.');
       if (body.supplier_id) need(db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(body.supplier_id), 'Fornecedor inválido.');
@@ -2166,7 +2191,7 @@ async function api(req, res, url) {
         }
         db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(itemId, wid, body.qty);
         db.prepare('UPDATE items SET qty=qty+? WHERE id=?').run(body.qty, itemId);
-        return Number(db.prepare('INSERT INTO purchases(supplier_id,item_id,item_name,warehouse_id,qty,unit_cents,bought_on,invoice_ref,notes) VALUES(?,?,?,?,?,?,?,?,?)').run(body.supplier_id || null, itemId, name, wid, body.qty, body.unit_cents, body.bought_on, ref.trim(), notes.trim()).lastInsertRowid);
+        return Number(db.prepare('INSERT INTO purchases(supplier_id,item_id,item_name,warehouse_id,qty,unit_cents,bought_on,invoice_ref,notes,pay_status,paid_at,due_on,amortize_months,file_name,file_data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(body.supplier_id || null, itemId, name, wid, body.qty, body.unit_cents, body.bought_on, ref.trim(), notes.trim(), payst, payst === 'pago' ? body.bought_on : null, body.due_on || null, am, fname, fbuf).lastInsertRowid);
       }) });
     }
     if (method === 'DELETE' && id) {
@@ -2244,6 +2269,8 @@ function alertsOf(role) {
   }
   if (role === 'admin') {
     const ex = db.prepare("SELECT COUNT(*) n FROM expenses WHERE status='pendente'").get().n, rc = db.prepare("SELECT COUNT(*) n FROM payment_receipts WHERE status='enviado'").get().n;
+    const od = db.prepare("SELECT COUNT(*) n FROM purchases WHERE pay_status='por pagar' AND due_on IS NOT NULL AND due_on<?").get(today).n;
+    if (od) out.push({ level: 'warn', view: 'compras', text: `${od} compra(s) com pagamento ao fornecedor em atraso.` });
     if (ex) out.push({ level: 'info', view: 'despesas', text: `${ex} despesa(s) por aprovar.` });
     if (rc) out.push({ level: 'info', view: 'recibos', text: `${rc} recibo(s) por pagar.` });
   }

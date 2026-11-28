@@ -182,3 +182,7 @@ Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, p
 - **Relatórios** (administradores): faturação mês a mês vs ano anterior, rentabilidade por cliente, equipamento que mais rende e taxa de orçamentos ganhos.
 - **Saída e devolução**: por projeto, com leitura do QR das etiquetas (cada leitura conta +1 no modo ativo) e registo de avarias na devolução.
 - **Backups**: diários em `<dados>/backups` (14 dias); desligar com `BACKUPS=0`.
+
+## Compras: fatura, contas a pagar e amortização
+
+Cada compra pode ter a fatura do fornecedor anexada, estado de pagamento (por pagar/pago) com vencimento, e o custo pode ser diluído em N meses (amortização). No Financeiro, o lucro líquido usa o custo repartido pelos meses e há um total "A pagar a fornecedores"; compras vencidas e por pagar geram alerta.
