@@ -144,3 +144,61 @@ document.addEventListener('click', e => {
   if (a === 'rno') { const note = prompt('Motivo da recusa (ex.: valor errado):'); if (note === null) return; return act(() => api('PUT', `/api/receipts/${id}`, { status: 'recusado', note })); }
   if (a === 'rreopen') return act(() => api('PUT', `/api/receipts/${id}`, { status: 'enviado' }));
 });
+
+/* ---------- Ficheiros dos projetos ---------- */
+const fSize = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+const fIcon = n => ({ pdf: 'PDF', png: 'IMG', jpg: 'IMG', jpeg: 'IMG', gif: 'IMG', webp: 'IMG', doc: 'DOC', docx: 'DOC', xls: 'XLS', xlsx: 'XLS', ppt: 'PPT', pptx: 'PPT', zip: 'ZIP' }[(n.split('.').pop() || '').toLowerCase()] || 'FICH');
+const shareUrl = t => `${location.origin}/s/${S.me.slug}/${t}`;
+function fileRows(files, staff, pid) {
+  if (!files.length) return '<p class="note">Ainda não há ficheiros.</p>';
+  return `<div class="tablewrap"><table><thead><tr><th>Ficheiro</th><th>Tamanho</th><th>Enviado por</th>${staff ? '<th>Visível à equipa</th><th>Ligação pública</th><th></th>' : ''}</tr></thead><tbody>${files.map(f => `<tr>
+    <td><a href="/api/files/${f.id}" target="_blank" rel="noopener"><span class="pill muted">${fIcon(f.name)}</span> ${esc(f.name)}</a></td><td>${fSize(f.size)}</td><td>${esc(f.uploader)} <span class="note">${new Date(f.created_at).toLocaleDateString('pt-PT')}</span></td>
+    ${staff ? `<td><input type="checkbox" data-fvis="${f.id}" data-pid="${pid}" ${f.visible_crew ? 'checked' : ''} aria-label="Visível à equipa"></td>
+    <td>${f.shared ? `<div class="row"><button class="btn ghost small" data-fact="fcopy" data-id="${f.id}" data-url="${esc(shareUrl(f.share_token))}">Copiar link</button><button class="btn ghost small" data-fact="funshare" data-id="${f.id}" data-pid="${pid}">Revogar</button></div>` : `<button class="btn ghost small" data-fact="fshare" data-id="${f.id}" data-pid="${pid}">Criar link</button>`}</td>
+    <td><button class="btn ghost small danger" data-fact="fdel" data-id="${f.id}" data-pid="${pid}" aria-label="Apagar ${esc(f.name)}">×</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+function filesBlock(p) {
+  return `<div class="card"><h2>Ficheiros do projeto</h2>
+    <p class="note">PDF, imagens, Word, Excel, PowerPoint, ZIP, DWG… (máx. 8 MB cada). Os ficheiros visíveis ficam disponíveis a todos os funcionários da equipa do projeto, na página "Projetos" deles. O link público abre o ficheiro sem iniciar sessão — use para clientes ou externos.</p>
+    ${fileRows(p.files || [], true, p.id)}
+    <div class="row" style="margin-top:10px"><input id="pf-file" type="file" multiple aria-label="Escolher ficheiros"><label><input type="checkbox" id="pf-vis" checked> Visível à equipa</label><button class="btn" data-fact="fadd" data-pid="${p.id}">Anexar</button></div></div>`;
+}
+function readDataUrl(file) {
+  return new Promise((res, rej) => {
+    if (file.size > 8e6) return rej(new Error(`"${file.name}" é demasiado grande (máximo 8 MB).`));
+    const fr = new FileReader(); fr.onerror = () => rej(new Error('Não foi possível ler o ficheiro.')); fr.onload = () => res(fr.result); fr.readAsDataURL(file);
+  });
+}
+/* Funcionário: lista dos meus projetos e detalhe com ficheiros */
+S.myProjId = null; S.myProj = null;
+function viewMyProjects() {
+  if (S.myProjId && S.myProj) {
+    const p = S.myProj;
+    return `<h1>${esc(p.name)}</h1><p><button class="btn ghost small" data-fact="fback">← Os meus projetos</button></p>
+      <div class="card"><h2>Detalhes</h2><p>${fmt(p.start)} a ${fmt(p.end)} · ${esc(p.status)}</p>
+        ${p.location ? `<p><b>Local:</b> ${esc(p.location)}</p>` : ''}${p.lodging ? `<p><b>Alojamento:</b> ${esc(p.lodging)}</p>` : ''}${p.meals ? `<p><b>Refeições:</b> ${esc(p.meals)}</p>` : ''}
+        <p class="note">Equipa: ${p.crew.map(c => esc(c.name) + (c.role ? ' (' + esc(c.role) + ')' : '')).join(', ') || '—'}</p></div>
+      <div class="card"><h2>Ficheiros</h2>${fileRows(p.files, false, p.id)}</div>`;
+  }
+  return `<h1>Projetos</h1><div class="card">${S.myProjects.length ? `<div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th></th></tr></thead><tbody>${S.myProjects.map(p => `<tr><td>${esc(p.name)}</td><td>${fmt(p.start)} a ${fmt(p.end)}</td><td>${esc(p.status)}</td><td><button class="btn small" data-fact="fopen" data-id="${p.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Não está em nenhum projeto de momento.</p>'}</div>`;
+}
+document.addEventListener('change', e => {
+  const el = e.target; if (el.dataset?.fvis === undefined) return;
+  act(() => api('PUT', `/api/projects/${el.dataset.pid}/files/${el.dataset.fvis}`, { visible_crew: el.checked }));
+});
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-fact]'); if (!t) return;
+  const a = t.dataset.fact, id = +t.dataset.id, pid = +t.dataset.pid;
+  if (a === 'fadd') return act(async () => {
+    const files = [...($('#pf-file')?.files || [])]; if (!files.length) throw new Error('Escolha um ou mais ficheiros.');
+    const vis = $('#pf-vis').checked;
+    for (const f of files) await api('POST', `/api/projects/${pid}/files`, { name: f.name, data: await readDataUrl(f), visible_crew: vis });
+    toast(files.length > 1 ? 'Ficheiros anexados.' : 'Ficheiro anexado.');
+  });
+  if (a === 'fdel') { if (confirm('Apagar este ficheiro?')) act(() => api('DELETE', `/api/projects/${pid}/files/${id}`)); return; }
+  if (a === 'fshare') return act(() => api('PUT', `/api/projects/${pid}/files/${id}`, { share: true }));
+  if (a === 'funshare') { if (confirm('Revogar a ligação? Quem a tiver deixa de conseguir abrir o ficheiro.')) act(() => api('PUT', `/api/projects/${pid}/files/${id}`, { share: false })); return; }
+  if (a === 'fcopy') { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); return; }
+  if (a === 'fopen') return act(async () => { S.myProjId = id; S.myProj = await api('GET', '/api/my-projects/' + id); });
+  if (a === 'fback') { S.myProjId = null; S.myProj = null; render(); }
+});

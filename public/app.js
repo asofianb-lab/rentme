@@ -44,7 +44,8 @@ async function load() {
     const [categories, items, warehouses, faults] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/warehouses'), api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''))]);
     S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.clients = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
     await loadWork();
-    if (!['inventario', 'avarias', 'despesas', 'recibos'].includes(S.view)) S.view = 'inventario';
+    if (!['projetos', 'inventario', 'avarias', 'despesas', 'recibos'].includes(S.view)) S.view = 'projetos';
+    if (S.myProjId) S.myProj = await api('GET', '/api/my-projects/' + S.myProjId).catch(() => { S.myProjId = null; return null; });
     applyScan(); return;
   }
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
@@ -81,10 +82,10 @@ function render() {
   document.body.classList.remove('loginmode');
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
-  const groups = S.me.role === 'funcionario' ? [['Material', [['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
+  const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
     : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Disponibilidade']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Funcionários'], ['despesas', 'Despesas'], ['recibos', 'Recibos']]]];
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
@@ -216,6 +217,7 @@ function projectDetail(p) {
         ${t.exp_cost || t.exp_rev ? `<span>Despesas aprovadas: custo</span><span>− ${eur(t.exp_cost)}</span>${t.exp_rev ? `<span>Despesas: faturado ao cliente</span><span>${eur(t.exp_rev)}</span>` : ''}` : ''}
         <span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span></div>
       <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
+    ${filesBlock(p)}
     ${inviteBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>

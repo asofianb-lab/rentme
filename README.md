@@ -143,3 +143,7 @@ Variável opcional `MOLONI_API_BASE` (por defeito `https://api.moloni.pt/v1`).
 - **Ligar utilizador a funcionário:** em Administração → Utilizadores, o utilizador de perfil *funcionário* liga-se à sua ficha de funcionário (assim vê só os seus projetos e dias).
 - **Despesas:** o funcionário lança tipo, valor, data e foto do talão num projeto; o administrador aprova (e pode indicar um valor a faturar ao cliente, que passa a linha "Despesas" no orçamento e no Moloni) ou recusa, e marca como reembolsada. As despesas aprovadas entram no custo do projeto.
 - **Recibos:** depois de o projeto terminar, o funcionário envia o recibo (PDF ou foto) com o valor; o administrador vê o valor acordado (dias × pago/dia), marca como pago ou recusa com motivo.
+
+## Ficheiros dos projetos
+
+Em cada projeto, a secção **Ficheiros do projeto** permite anexar PDF, imagens, Word, Excel, PowerPoint, TXT/CSV, ZIP e DWG/DXF (máx. 8 MB cada, 60 por projeto; HTML, SVG e executáveis são recusados). Cada ficheiro pode ficar **visível à equipa**: os funcionários ligados (Administração → Utilizadores) a uma ficha que esteja na equipa do projeto veem-no na página **Projetos** deles e só nesses projetos. Para clientes ou externos, **Criar link** gera uma ligação pública (`/s/<empresa>/<token>`) que abre só esse ficheiro; **Revogar** desativa-a. Os ficheiros ficam na base de dados da empresa (fazem parte das cópias de segurança).

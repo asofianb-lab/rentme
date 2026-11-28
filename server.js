@@ -284,6 +284,10 @@ function initSchema2() {
     file BLOB NOT NULL, file_type TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'enviado', note TEXT NOT NULL DEFAULT '',
     decided_by TEXT NOT NULL DEFAULT '', paid_at TEXT, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS payment_receipts_pe ON payment_receipts(project_id, employee_id);`);
+  /* Ficheiros anexados aos projetos (PDF, imagens, documentos). A equipa do projeto vê os marcados como visíveis; o link de partilha (token) serve quem não tem conta. */
+  db.exec(`CREATE TABLE IF NOT EXISTS project_files(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL,
+    size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', visible_crew INTEGER NOT NULL DEFAULT 1, share_token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -473,8 +477,9 @@ function fullProject(p) {
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
   const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, zip, city, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
   const expenses = db.prepare("SELECT id, reporter, kind, description, amount_cents, spent_on, bill_cents, reimbursed FROM expenses WHERE project_id=? AND status='aprovada' ORDER BY spent_on, id").all(p.id).map(r => ({ ...r }));
+  const files = filesOf(p.id);
   const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
-  return { ...p, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
+  return { ...p, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
@@ -529,6 +534,20 @@ async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   for (const l of lines) { page.drawText(l, { x: M, y: ty, size: 8, font, color: grey }); ty -= 10; }
   return Math.max(30, y - ty + 18);
 }
+/* Tipos de ficheiro aceites nos projetos (por extensão; HTML, SVG, scripts e executáveis ficam de fora). Só PDF e imagens abrem no browser; os restantes descarregam. */
+const FILE_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', txt: 'text/plain; charset=utf-8', csv: 'text/csv; charset=utf-8',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', zip: 'application/zip', dwg: 'application/octet-stream', dxf: 'application/octet-stream' };
+const INLINE_TYPES = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp']);
+const extOfName = n => (/\.([A-Za-z0-9]+)$/.exec(n) || [])[1]?.toLowerCase() || '';
+const MAX_FILE = 8e6;
+function sendFile(res, f) {
+  const ext = extOfName(f.name), inline = INLINE_TYPES.has(ext);
+  return send(res, 200, Buffer.from(f.data), { 'Content-Type': FILE_TYPES[ext] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`, 'Cache-Control': 'private, no-store' });
+}
+const filesOf = pid => db.prepare('SELECT id, name, size, uploader, visible_crew, share_token, created_at FROM project_files WHERE project_id=? ORDER BY created_at, id').all(pid).map(r => ({ ...r, visible_crew: !!r.visible_crew, shared: !!r.share_token }));
+
 /* Linhas do orçamento como saem no PDF (valores sem IVA, em cêntimos), para exportar para o programa de faturação. O desconto do projeto incide só no equipamento. */
 function billingLines(full) {
   const t = full.totals, out = [], days = t.days, d = n => `${n} dia${n > 1 ? 's' : ''}`;
@@ -976,7 +995,7 @@ async function api(req, res, url) {
     const o = req.headers.origin;
     if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
   }
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : 100e3);
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
 
   /* ----- Super-administrador: gere as empresas ----- */
   if (parts[0] === 'super') {
@@ -1081,7 +1100,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work'].includes(parts[0]) && method === 'GET') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -1439,6 +1458,22 @@ async function api(req, res, url) {
     if (method === 'DELETE') { db.prepare('DELETE FROM artists WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
 
+  /* equipa: um funcionário vê os ficheiros visíveis dos projetos em que está na equipa */
+  const onCrew = pid => { const emp = me.role === 'funcionario' && db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id; return !!emp && !!db.prepare('SELECT 1 FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp); };
+  if (parts[0] === 'files' && parts[1] && method === 'GET') {
+    const f = db.prepare('SELECT * FROM project_files WHERE id=?').get(+parts[1]);
+    if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');
+    if (me.role === 'funcionario' && !(f.visible_crew && onCrew(f.project_id))) throw new HttpError(403, 'Sem acesso a este ficheiro.');
+    return sendFile(res, f);
+  }
+  if (parts[0] === 'my-projects' && parts[1] && method === 'GET') {
+    const pid = +parts[1];
+    if (me.role === 'funcionario') need(onCrew(pid), 'Não está na equipa deste projeto.');
+    const p = db.prepare("SELECT id, name, start, end, status, location, lodging, meals FROM projects WHERE id=? AND status<>'Cancelado'").get(pid);
+    if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+    return send(res, 200, { ...p, files: filesOf(pid).filter(f => f.visible_crew).map(({ share_token, ...f }) => f),
+      crew: db.prepare("SELECT e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name").all(pid).map(r => ({ ...r })) });
+  }
   if (parts[0] === 'my-projects' && method === 'GET') {   // lista mínima, sem valores, para escolher o projeto de uma despesa
     const emp = db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id;
     const mine = me.role === 'funcionario' && emp;   // com ficha ligada, só os projetos em que está na equipa
@@ -1724,6 +1759,31 @@ async function api(req, res, url) {
       const fname = 'ordem-servico-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
       return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
     }
+    if (parts[2] === 'files') {
+      const fid = +parts[3];
+      if (method === 'GET' && !parts[3]) return send(res, 200, filesOf(id));
+      if (method === 'POST' && !parts[3]) {
+        need(str(body.name, 200), 'Indique o nome do ficheiro.');
+        const name = body.name.trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_'), ext = extOfName(name);
+        need(FILE_TYPES[ext], 'Tipo de ficheiro não permitido. Aceites: PDF, imagens, Word, Excel, PowerPoint, TXT, CSV, ZIP, DWG/DXF.');
+        const m = /^data:[^;,]*;base64,([A-Za-z0-9+/=]+)$/.exec(body.data || ''); need(m, 'Ficheiro inválido.');
+        const buf = Buffer.from(m[1], 'base64');
+        need(buf.length > 0 && buf.length <= MAX_FILE, `O ficheiro é demasiado grande (máximo ${MAX_FILE / 1e6} MB).`);
+        const magic = { pdf: b => b.slice(0, 4).toString() === '%PDF', png: b => b[0] === 0x89 && b[1] === 0x50, jpg: b => b[0] === 0xff && b[1] === 0xd8, jpeg: b => b[0] === 0xff && b[1] === 0xd8, gif: b => b.slice(0, 3).toString() === 'GIF' }[ext];
+        need(!magic || magic(buf), 'O conteúdo do ficheiro não corresponde ao tipo.');
+        need(db.prepare('SELECT COUNT(*) n FROM project_files WHERE project_id=?').get(id).n < 60, 'Este projeto já tem 60 ficheiros.');
+        const r = db.prepare('INSERT INTO project_files(project_id,name,type,size,data,uploader,visible_crew,created_at) VALUES(?,?,?,?,?,?,?,?)')
+          .run(id, name.slice(0, 200), FILE_TYPES[ext], buf.length, buf, me.name, body.visible_crew === false ? 0 : 1, new Date().toISOString());
+        return send(res, 201, { id: Number(r.lastInsertRowid), files: filesOf(id) });
+      }
+      if (method === 'PUT' && parts[3]) {
+        need(db.prepare('SELECT 1 FROM project_files WHERE id=? AND project_id=?').get(fid, id), 'Ficheiro não encontrado.');
+        if (body.visible_crew !== undefined) db.prepare('UPDATE project_files SET visible_crew=? WHERE id=?').run(body.visible_crew ? 1 : 0, fid);
+        if (body.share !== undefined) db.prepare('UPDATE project_files SET share_token=? WHERE id=?').run(body.share ? crypto.randomBytes(18).toString('base64url') : '', fid);
+        return send(res, 200, { files: filesOf(id) });
+      }
+      if (method === 'DELETE' && parts[3]) { db.prepare('DELETE FROM project_files WHERE id=? AND project_id=?').run(fid, id); return send(res, 200, { files: filesOf(id) }); }
+    }
     if (parts[2] === 'export.csv' && method === 'GET') {
       const full = fullProject(p), rows = billingLines(full);
       const head = ['Secção', 'Descrição', 'Detalhe', 'Quantidade', 'Preço unitário (sem IVA)', 'Desconto %', 'Total da linha (sem IVA)'];
@@ -1868,6 +1928,13 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     if (url.pathname.startsWith('/api/')) { const c = tenantOf(req); return await (c ? als.run(c, () => api(req, res, url)) : api(req, res, url)); }
+    const sh = /^\/s\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})$/.exec(url.pathname);   // link de partilha de um ficheiro (sem sessão)
+    if (sh) {
+      const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(sh[1]);
+      const f = row && als.run(openCompany(row), () => db.prepare("SELECT * FROM project_files WHERE share_token=? AND share_token<>''").get(sh[2]));
+      if (!f) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
+      return sendFile(res, f);
+    }
     const name = url.pathname === '/' ? 'index.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
     const f = files.get(name);
     if (!f) return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' });
