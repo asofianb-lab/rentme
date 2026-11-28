@@ -116,7 +116,7 @@ function render() {
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
   const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, parceiros: viewPartners, financeiro: viewFinance, emprestimos: viewLoans, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal" class="${S.menuOpen ? 'open' : ''}">
-    <div class="mbar"><span>RentMe<small>${esc(S.me.company || '')}</small></span><button data-act="menu" aria-label="${S.menuOpen ? 'Fechar menu' : 'Abrir menu'}" aria-expanded="${!!S.menuOpen}">${S.menuOpen ? '✕' : '☰'}</button></div>
+    <div class="mbar"><span>RentMe<small>${esc(S.me.company || '')}</small></span><span class="mact"><button data-act="scan" aria-label="Ler QR code" title="Ler QR code"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 11h3V8H8zM13 8h3v3h-3zM8 13h3v3H8zM13 13h1.5M16 13v3M13 16h1"/></svg></button><button data-act="menu" aria-label="${S.menuOpen ? 'Fechar menu' : 'Abrir menu'}" aria-expanded="${!!S.menuOpen}">${S.menuOpen ? '✕' : '☰'}</button></span></div>
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'parceiros' && ptPending() ? `<span class="badge" title="Por responder">${ptPending()}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
     <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="changePw" class="btn ghost small">Alterar palavra-passe</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
@@ -348,7 +348,7 @@ function openLabelDialog(ids, title) {
   });
 }
 /* Ao abrir o endereço de um QR (?c=empresa&i=artigo&u=unidade) mostra o artigo no inventário */
-const SCAN = (() => { const q = new URLSearchParams(location.search); return q.get('i') ? { c: q.get('c') || '', i: +q.get('i'), u: +q.get('u') || 0 } : null; })();
+let SCAN = (() => { const q = new URLSearchParams(location.search); return q.get('i') ? { c: q.get('c') || '', i: +q.get('i'), u: +q.get('u') || 0 } : null; })();
 let scanPending = !!SCAN;
 function applyScan() {
   if (!scanPending || !S.me) return;
@@ -1111,6 +1111,7 @@ document.addEventListener('click', e => {
       const wid = +$('#add-wh').value, have = S.projects.find(x => x.id === pid).lines.find(l => l.item_id === id && l.warehouse_id === wid)?.qty || 0;
       return api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: have + n, warehouse_id: wid });
     }),
+    scan: () => { S.menuOpen = false; openScanner(); },
     menu: () => { S.menuOpen = !S.menuOpen; render(); },
     theme: () => { THEME = THEME === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('rm-theme', THEME); } catch {} applyTheme(); render(); },
     addClient: () => act(async () => {

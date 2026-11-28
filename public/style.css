@@ -161,6 +161,7 @@ html[data-theme=light] body.loginmode .login{background:rgba(255,255,255,.96)}
   .mbar{display:flex;justify-content:space-between;align-items:center;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;min-height:54px;position:sticky;top:0;background:var(--side);font-weight:700;color:#fff}
   .mbar small{display:block;font-weight:400;font-size:11.5px;color:var(--side-ink)}
   .mbar button{all:unset;cursor:pointer;width:44px;height:38px;display:grid;place-items:center;border-radius:9px;color:#fff;font-size:24px;line-height:1}
+  .mbar .mact{display:flex;gap:4px}
   .mbar button:focus-visible{outline:2px solid var(--accent)}
   nav>*:not(.mbar){display:none}
   nav.open{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:0 10px 12px;max-height:62dvh;box-shadow:0 0 0 100vmax rgba(0,0,0,.4);border-radius:0 0 16px 16px}
@@ -254,3 +255,11 @@ b.bad{color:var(--bad)}
   #printsheet table{border-collapse:collapse;width:100%}#printsheet th{text-align:left;width:160px;padding:6px 0;color:#444}#printsheet td{padding:6px 0;border-bottom:1px solid #ddd}
   #printsheet .ps-n{font-size:12px;color:#444;margin-top:16px}
 }
+
+/* Leitor de QR (câmara) */
+#scanner{position:fixed;inset:0;z-index:60;background:#000;display:flex;flex-direction:column}
+#scanner video{flex:1;width:100%;min-height:0;object-fit:cover}
+#scanner .frame{position:absolute;left:50%;top:44%;width:min(70vw,300px);aspect-ratio:1;transform:translate(-50%,-50%);border:3px solid var(--accent);border-radius:18px;box-shadow:0 0 0 100vmax rgba(0,0,0,.45);pointer-events:none}
+#scanner .bar{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;color:#fff;font-weight:600}
+#scanner .bar button{all:unset;cursor:pointer;width:44px;height:44px;display:grid;place-items:center;font-size:24px;color:#fff}
+#scanner .hint{position:absolute;left:0;right:0;bottom:0;padding:16px 18px calc(22px + env(safe-area-inset-bottom));text-align:center;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7));font-size:14px}
