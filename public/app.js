@@ -273,6 +273,7 @@ function projectDetail(p) {
     ${filesBlock(p)}
     ${inviteBlock(p)}
     ${portalBlock(p)}
+    ${contractBlock(p)}
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/load-sheet.pdf" target="_blank" rel="noopener">Folha de carga (PDF)</a>
@@ -793,7 +794,8 @@ function viewUsers() {
     <label>NIF<input id="co-vat" value="${esc(C.vat || '')}" maxlength="30"></label><label>Telefone<input id="co-phone" value="${esc(C.phone || '')}" maxlength="40"></label>
     <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label>
     <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
-    <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label></div>
+    <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label>
+    <label class="span2">Condições gerais do contrato de aluguer <button type="button" class="btn ghost small" data-act="contractDefault">Usar texto-modelo</button><textarea id="co-contract" rows="6" maxlength="6000" placeholder="Vazio = texto-modelo da app (revê-o com o teu advogado).">${esc(C.contract || '')}</textarea></label></div>
     <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
       <label class="btn ghost small" style="cursor:pointer">${C.has_logo ? 'Trocar logótipo' : 'Carregar logótipo'}<input id="co-logo" type="file" accept="image/png,image/jpeg" hidden></label>
       ${C.has_logo ? '<button class="btn ghost small danger" data-act="rmLogo">Remover logótipo</button>' : ''}</div>
@@ -1114,6 +1116,7 @@ document.addEventListener('click', e => {
       return api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: have + n, warehouse_id: wid });
     }),
     scan: () => { S.menuOpen = false; openScanner(); },
+    contractDefault: () => { const t = $('#co-contract'); if (t && S.co?.contract_default) t.value = S.co.contract_default; },
     menu: () => { S.menuOpen = !S.menuOpen; render(); },
     theme: () => { THEME = THEME === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('rm-theme', THEME); } catch {} applyTheme(); render(); },
     addClient: () => act(async () => {
@@ -1147,7 +1150,7 @@ document.addEventListener('click', e => {
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
     saveCompany: () => act(async () => {
-      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value });
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
     }),
     rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),

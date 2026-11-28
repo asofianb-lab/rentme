@@ -321,6 +321,8 @@ function initSchema2() {
   db.exec('CREATE TABLE IF NOT EXISTS employee_photos(employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE, data BLOB NOT NULL, type TEXT NOT NULL)');
   for (const [c, d] of [['contract', "TEXT NOT NULL DEFAULT 'recibo'"], ['salary_cents', 'INTEGER NOT NULL DEFAULT 0'], ['charges_bp', 'INTEGER NOT NULL DEFAULT 2375'], ['work_days', 'INTEGER NOT NULL DEFAULT 22']])
     if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === c)) db.exec(`ALTER TABLE employees ADD COLUMN ${c} ${d}`);
+  db.exec(`CREATE TABLE IF NOT EXISTS contract_signatures(project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, signed_by TEXT NOT NULL, signed_at TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT 'portal',
+    clauses TEXT NOT NULL, hash TEXT NOT NULL, png BLOB NOT NULL);`);
   db.exec(`CREATE TABLE IF NOT EXISTS employee_absences(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   /* Colaboradores a contrato: salário mensal + encargos, com custo por dia calculado; prémios por mês, com projeto opcional. */
   db.exec(`CREATE TABLE IF NOT EXISTS employee_bonuses(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
@@ -521,7 +523,8 @@ function fullProject(p) {
   const bonuses = db.prepare('SELECT b.id, b.employee_id, e.name, b.amount_cents, b.month, b.reason FROM employee_bonuses b JOIN employees e ON e.id=b.employee_id WHERE b.project_id=? ORDER BY b.month, b.id').all(p.id).map(r => ({ ...r }));
   const files = filesOf(p.id);
   const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
-  return { ...p, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
+  const sig = db.prepare('SELECT signed_by, signed_at, via FROM contract_signatures WHERE project_id=?').get(p.id);
+  return { ...p, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
@@ -551,7 +554,7 @@ const fmtDate = s => s.split('-').reverse().join('/');
 /* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
 const coInfo = () => {
   const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
-  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms') };
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract') };
 };
 async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
@@ -767,6 +770,83 @@ async function crewSheetPdf(p) {
   if (!full.lines.length) { put('Sem material.', M, 10, font, grey); y -= 18; }
   y -= 10; ensure(20); put('Documento interno da equipa. Não contém valores.', M, 8, font, grey);
   return Buffer.from(await pdf.save());
+}
+
+const CONTRACT_DEFAULT = `1. Objeto. O Locador aluga ao Cliente o material e/ou serviços descritos neste contrato, para o evento, local e datas indicados.
+2. Utilização. O material destina-se exclusivamente ao evento indicado e não pode ser cedido, subalugado nem usado noutro local sem autorização escrita do Locador. A operação de equipamento técnico deve ser feita por pessoas com formação adequada.
+3. Entrega e devolução. O material é conferido pelas duas partes na saída e na devolução. O Cliente devolve-o nas datas acordadas e no mesmo estado, salvo o desgaste normal de utilização.
+4. Responsabilidade. Desde a entrega até à devolução, o Cliente é responsável pelo material, incluindo perda, furto e danos, e deve repor ou reparar o que não for devolvido ou for devolvido danificado, ao valor de reposição ou de reparação.
+5. Atraso na devolução. Cada dia de atraso na devolução é faturado ao preço de aluguer diário do material em atraso.
+6. Pagamento. O pagamento segue as condições do orçamento. A falta de pagamento nos prazos acordados permite ao Locador suspender o fornecimento.
+7. Cancelamento. O cancelamento pelo Cliente deve ser comunicado por escrito. Podem ser cobrados os custos já incorridos e uma parte do valor contratado, conforme as condições do orçamento.
+8. Seguro e riscos. O Cliente deve garantir que o local é seguro e adequado ao material, incluindo alimentação elétrica, estabilidade e condições meteorológicas.
+9. Dados pessoais. As partes tratam os dados pessoais trocados para execução do contrato, nos termos da lei aplicável.
+10. Lei e foro. Aplica-se a lei portuguesa. Para qualquer litígio é competente o tribunal da comarca da sede do Locador.`;
+const contractClauses = () => coInfo().contract || CONTRACT_DEFAULT;
+const ctrHash = (p, full, clauses) => sha(JSON.stringify([p.id, p.name, p.client, p.start, p.end, p.location, full.totals.total, full.lines.map(l => [l.item_id, l.qty]), clauses])).slice(0, 16);
+
+async function contractPdf(p) {
+  const full = fullProject(p), t = full.totals, ci = coInfo();
+  const sig = db.prepare('SELECT * FROM contract_signatures WHERE project_id=?').get(p.id);
+  const clauses = sig ? sig.clauses : contractClauses();
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const wrap = (s, w, size, f = font) => { const out = []; for (const para of String(s ?? '').split(/\r?\n/).map(clean)) { let line = ''; for (const word of para.split(' ')) { const x = line ? line + ' ' + word : word; if (f.widthOfTextAtSize(x, size) > w && line) { out.push(line); line = word; } else line = x; } out.push(line); } return out; };
+  const para = (s, size = 10, f = font, color = ink, gap = 13) => { for (const l of wrap(s, W - 2 * M, size, f)) { ensure(gap + 4); put(l, M, size, f, color); y -= gap; } };
+  const head = label => { ensure(50); y -= 8; put(label, M, 11, bold); y -= 5; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: grey }); y -= 14; };
+  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
+  put('Contrato de aluguer', M, 22, bold); y -= 26;
+  put(`Processo: ${p.name}`, M, 11, bold); y -= 18;
+  head('Partes');
+  para(`LOCADOR: ${companyName()}${ci.vat ? ', NIF ' + ci.vat : ''}${ci.address ? ', ' + ci.address : ''}.`);
+  const c = full.client_info;
+  para(`CLIENTE: ${p.client || '-'}${c?.vat ? ', NIF ' + c.vat : ''}${c?.address ? ', ' + c.address : ''}${c?.city ? ', ' + [c.zip, c.city].filter(Boolean).join(' ') : ''}${c?.contact ? ' (A/C ' + c.contact + ')' : ''}.`);
+  head('Evento');
+  const days = t.days;
+  para(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})${p.location ? '\nLocal: ' + p.location : ''}`);
+  head('Material e serviços');
+  const merged = new Map(); for (const l of full.lines) { const m = merged.get(l.item_id); if (m) m.qty += l.qty; else merged.set(l.item_id, { name: l.name, qty: l.qty }); }
+  for (const l of [...merged.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'))) { ensure(16); put(l.name, M + 6, 10); const q = `${l.qty} un.`; put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 13; }
+  for (const a of full.artists) { ensure(16); put(`Artista: ${a.name}`, M + 6, 10); y -= 13; }
+  for (const cr of full.crew) { ensure(16); put(`Equipa: ${cr.role || cr.name} (${cr.days} dia${cr.days > 1 ? 's' : ''})`, M + 6, 10); y -= 13; }
+  if (!merged.size && !full.artists.length && !full.crew.length) { put('(ver orçamento)', M + 6, 10, font, grey); y -= 13; }
+  head('Valor');
+  const money = x => (x / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+  para(`Base tributável ${money(t.base)}  +  IVA 23% ${money(t.vat)}  =  Total ${money(t.total)}`, 11, bold);
+  if (ci.terms) para('Condições de pagamento: ' + ci.terms, 9, font, grey, 12);
+  if (ci.iban) para('IBAN: ' + ci.iban, 9, font, grey, 12);
+  head('Condições gerais');
+  for (const l of String(clauses).split(/\r?\n/).filter(x => x.trim())) para(l, 9, font, ink, 12);
+  ensure(170); y -= 14; head('Assinaturas');
+  const colW = (W - 2 * M - 30) / 2, x2 = M + colW + 30;
+  const top = y;
+  put('O Locador', M, 9, bold, grey); put('O Cliente', x2, 9, bold, grey); y -= 70;
+  if (sig) {
+    try { const img = await pdf.embedPng(sig.png); const sc = Math.min(colW / img.width, 62 / img.height, 1); page.drawImage(img, { x: x2, y: y + 4, width: img.width * sc, height: img.height * sc }); } catch { }
+  }
+  page.drawLine({ start: { x: M, y }, end: { x: M + colW, y }, thickness: .7, color: grey }); page.drawLine({ start: { x: x2, y }, end: { x: x2 + colW, y }, thickness: .7, color: grey });
+  y -= 13; put(companyName(), M, 9); put(sig ? sig.signed_by : p.client || '', x2, 9);
+  if (sig) {
+    const d = new Date(sig.signed_at), pad = n => String(n).padStart(2, '0'), when = `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+    y -= 13; put(`Assinado digitalmente em ${when}`, x2, 8, font, grey);
+    y -= 11; put(`Codigo de verificacao ${sig.hash}${sig.ip ? ' · IP ' + sig.ip : ''}`, x2, 7, font, grey);
+  } else { y -= 13; put('Data: ____/____/________', x2, 9, font, grey); }
+  return Buffer.from(await pdf.save());
+}
+function signContract(p, { name, signature, ip, via }) {
+  if (db.prepare('SELECT 1 FROM contract_signatures WHERE project_id=?').get(p.id)) throw new HttpError(409, 'Este contrato já está assinado.');
+  need(typeof name === 'string' && name.trim().length >= 2 && name.length <= 100, 'Indique o nome de quem assina.');
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(signature || ''));
+  need(m && m[1].length <= 400000, 'Assinatura inválida.');
+  const png = Buffer.from(m[1], 'base64');
+  need(png.length > 200 && png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'Assinatura inválida.');
+  const clauses = contractClauses(), full = fullProject(p), now = new Date().toISOString();
+  db.prepare('INSERT INTO contract_signatures(project_id,signed_by,signed_at,ip,via,clauses,hash,png) VALUES(?,?,?,?,?,?,?,?)').run(p.id, name.trim(), now, String(ip || '').slice(0, 60), via, clauses, ctrHash(p, full, clauses), png);
+  db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, name.trim(), via === 'portal' ? 'cliente' : 'equipa', 'POST', `/projects/${p.id}/contrato-assinado`, 200);
 }
 
 /* Folha de carga: material do projeto por armazém e categoria, com quadrados para marcar à saída e à volta (caixas mostram o conteúdo). Sem preços. */
@@ -1683,7 +1763,7 @@ async function api(req, res, url) {
       }
       if (method === 'DELETE') { db.prepare('DELETE FROM company_logo').run(); return send(res, 200, { ok: true }); }
     }
-    if (method === 'GET') return send(res, 200, { name: companyName(), ...coInfo(), has_logo: !!db.prepare('SELECT 1 FROM company_logo').get() });
+    if (method === 'GET') return send(res, 200, { name: companyName(), ...coInfo(), contract_default: CONTRACT_DEFAULT, has_logo: !!db.prepare('SELECT 1 FROM company_logo').get() });
     admin();
     if (method === 'PUT') {
       need(str(body.name, 100), 'Indique o nome da empresa.');
@@ -1692,7 +1772,7 @@ async function api(req, res, url) {
       master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), als.getStore().id);
       als.getStore().name = body.name.trim();
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000));
+      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 6000));
       return send(res, 200, { ok: true });
     }
   }
@@ -2646,6 +2726,14 @@ async function api(req, res, url) {
         return send(res, 200, { doc_id: doc.document_id, number: doc.number ?? '', warning, project: fullProject(getProject(id)) });
       } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
     }
+    if (parts[2] === 'contract.pdf' && method === 'GET') {
+      staff();
+      return send(res, 200, await contractPdf(p), { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="contrato-${p.id}.pdf"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'contract-sign') {   // assinatura do cliente no telemóvel da equipa (ou anulação, só admin)
+      if (method === 'POST') { staff(); signContract(p, { name: body.name, signature: body.signature, ip: req.socket.remoteAddress, via: 'equipa' }); return send(res, 200, fullProject(getProject(id))); }
+      if (method === 'DELETE') { admin(); db.prepare('DELETE FROM contract_signatures WHERE project_id=?').run(id); return send(res, 200, fullProject(getProject(id))); }
+    }
     if (parts[2] === 'load-sheet.pdf' && method === 'GET') {
       const pdf = await loadSheetPdf(p);
       return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="folha-de-carga-${p.id}.pdf"`, 'Cache-Control': 'no-store' });
@@ -2925,7 +3013,12 @@ function portalHtml(pr, here, err) {
 <div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
 <div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
 <p><a class="b g" href="${here}/orcamento.pdf" target="_blank" rel="noopener">Ver orçamento completo (PDF)</a></p>${co.iban ? `<p class="n">Pagamento por transferência: IBAN ${hx(co.iban)}</p>` : ''}${co.terms ? `<p class="n">${hx(co.terms).replace(/\n/g, '<br>')}</p>` : ''}</div>
-<div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div></main></body></html>`;
+<div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div>
+${pr.status === 'Cancelado' ? '' : `<div class="c"><h2>Contrato de aluguer</h2>${full.contract ? `<div class="ok">✔ Contrato assinado por ${hx(full.contract.signed_by)} em ${fmtDate(full.contract.signed_at.slice(0, 10))}.</div><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ver contrato assinado (PDF)</a></p>`
+  : `<p class="n">Leia o contrato e assine com o dedo ou o rato.</p><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ler o contrato (PDF)</a></p>
+<div data-signform data-url="${here}/assinar"><label>O seu nome<input name="name" maxlength="100" autocomplete="name"></label><canvas style="width:100%;height:160px;border:1px dashed #9aa5b5;border-radius:10px;background:#fff;display:block;margin:8px 0" aria-label="Quadro de assinatura"></canvas>
+<div class="er" data-msg role="alert"></div><button class="b g" type="button" data-clear>Limpar</button> <button class="b" type="button" data-sign>Assinar contrato</button>
+<p class="n">Ao assinar, aceita as condições do contrato. Ficam registados o nome, a data e hora e o endereço de rede.</p></div><script src="/sign.js"></script>`}</div>`}</main></body></html>`;
 }
 /* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
 function backupAll() {
@@ -2979,7 +3072,7 @@ http.createServer(async (req, res) => {
       if (!body) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return send(res, 200, body, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
     }
-    const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
+    const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar|\/contrato\.pdf|\/assinar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
     if (po) {
       const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(po[1]);
       const nf = () => send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -2989,6 +3082,13 @@ http.createServer(async (req, res) => {
         if (!pr) return nf();
         const here = `/c/${po[1]}/${po[2]}`;
         if (po[3] === '/orcamento.pdf') return send(res, 200, await quotePdf(pr), { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="orcamento.pdf"', 'Cache-Control': 'no-store' });
+        if (po[3] === '/contrato.pdf') return send(res, 200, await contractPdf(pr), { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="contrato.pdf"', 'Cache-Control': 'no-store' });
+        if (po[3] === '/assinar' && req.method === 'POST') {
+          let b; try { b = JSON.parse((await readBodyRaw(req, 450e3)).toString('utf8')); } catch { return send(res, 400, { error: 'Pedido inválido.' }); }
+          if (pr.status === 'Cancelado') return send(res, 400, { error: 'Este projeto foi cancelado.' });
+          try { signContract(pr, { name: b.name, signature: b.signature, ip: req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress, via: 'portal' }); } catch (e) { if (e instanceof HttpError) return send(res, e.code, { error: e.message }); throw e; }
+          return send(res, 200, { ok: true });
+        }
         if (po[3] === '/aprovar' && req.method === 'POST') {
           const form = new URLSearchParams((await readBodyRaw(req)).toString()), nm = (form.get('name') || '').trim().slice(0, 100);
           if (!nm) return send(res, 303, '', { Location: here + '?e=1' });

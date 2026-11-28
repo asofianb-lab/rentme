@@ -98,3 +98,38 @@ document.addEventListener('click', e => {
   const add = e.target.closest?.('[data-abs-add]');
   if (add) { const box = add.closest('[data-abs-form]'), g = id => box.querySelector('#' + id).value; act(async () => { await api('POST', '/api/absences', { employee_id: +add.dataset.absAdd, from_date: g('ab-from'), to_date: g('ab-to'), reason: g('ab-reason') }); toast('Ausência registada.'); }); }
 });
+
+/* Contrato de aluguer: PDF gerado a partir do projeto; o cliente assina no portal ou no telemóvel da equipa. */
+function contractBlock(p) {
+  const c = p.contract;
+  return `<div class="card"><h2>Contrato de aluguer</h2><p class="note">Gerado com os dados do projeto e as condições gerais da empresa (Administração). O cliente pode assinar no portal ou aqui, no telemóvel.</p>
+    ${c ? `<div class="ok">✔ Assinado por ${esc(c.signed_by)} em ${fmt(c.signed_at.slice(0, 10))} (${c.via === 'portal' ? 'portal do cliente' : 'no telemóvel da equipa'})</div>` : ''}
+    <div class="row" style="margin-top:8px"><a class="btn ${c ? '' : 'ghost'}" href="/api/projects/${p.id}/contract.pdf" target="_blank" rel="noopener">${c ? 'Contrato assinado (PDF)' : 'Ver contrato (PDF)'}</a>
+    ${c ? (S.me.role === 'admin' ? `<button class="btn ghost small danger" data-ctr-revoke="${p.id}">Anular assinatura</button>` : '') : `<button class="btn" data-ctr-sign="${p.id}">Assinar agora (no telemóvel)</button>`}</div></div>`;
+}
+function signDialog(pid, client) {
+  const ov = document.createElement('div'); ov.className = 'overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.6);display:grid;place-items:center;padding:14px';
+  ov.innerHTML = `<div class="card" style="width:min(520px,100%);margin:0"><h2>Assinatura do cliente</h2><p class="note">Entregue o telemóvel ao cliente. Ao assinar, aceita as condições do contrato.</p>
+    <label>Nome de quem assina<input id="sg-name" maxlength="100" value="${esc(client || '')}"></label>
+    <canvas id="sg-pad" style="width:100%;height:180px;border:1px dashed #9aa5b5;border-radius:10px;background:#fff;display:block;margin:8px 0" aria-label="Quadro de assinatura"></canvas>
+    <div class="row"><button class="btn ghost" data-sg="clear">Limpar</button><button class="btn" data-sg="ok">Assinar contrato</button><button class="btn ghost" data-sg="cancel">Cancelar</button></div></div>`;
+  document.body.appendChild(ov);
+  const pad = SignPad(ov.querySelector('#sg-pad'));
+  ov.addEventListener('click', e => {
+    const b = e.target.closest('[data-sg]'); if (!b) return;
+    if (b.dataset.sg === 'clear') return pad.clear();
+    if (b.dataset.sg === 'cancel') return ov.remove();
+    const name = ov.querySelector('#sg-name').value.trim();
+    if (name.length < 2) return toast('Indique o nome de quem assina.');
+    if (pad.isEmpty()) return toast('O cliente tem de assinar no quadro.');
+    const sig = pad.png(); ov.remove();
+    act(async () => { await api('POST', `/api/projects/${pid}/contract-sign`, { name, signature: sig }); toast('Contrato assinado.'); });
+  });
+}
+document.addEventListener('click', e => {
+  const s = e.target.closest?.('[data-ctr-sign]');
+  if (s) { const p = S.projects.find(x => x.id === +s.dataset.ctrSign); return signDialog(+s.dataset.ctrSign, p?.client); }
+  const r = e.target.closest?.('[data-ctr-revoke]');
+  if (r && confirm('Anular a assinatura deste contrato? O cliente poderá assinar de novo.')) act(() => api('DELETE', `/api/projects/${r.dataset.ctrRevoke}/contract-sign`));
+});

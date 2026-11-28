@@ -245,3 +245,8 @@ PDF para imprimir com o material do armazém do projeto, por armazém e categori
 - Na ficha do colaborador, **Férias e ausências** (datas e motivo).
 - Ao planear um projeto, a lista de colaboradores a adicionar marca "⚠ ocupado" (já noutro projeto nas mesmas datas) ou "⚠ ausente", e na equipa do projeto cada conflito aparece escrito debaixo do nome.
 - Os conflitos de projetos futuros também aparecem nos **Alertas** (e podem ser dispensados). Projetos em rascunho ou cancelados não contam.
+
+### Contratos de aluguer com assinatura
+- **Contrato em PDF** gerado a partir do projeto: partes, evento, material/serviços (sem preços por linha), valor total, condições de pagamento e **condições gerais**. As condições gerais editam-se em Administração (campo "Condições gerais do contrato"; vazio = texto-modelo da app, que deve ser revisto por um advogado).
+- **Assinatura:** o cliente assina no portal (link do portal, com o dedo ou o rato) ou no telemóvel da equipa ("Assinar agora"). Fica gravado o nome, a data/hora UTC, o IP, uma cópia das condições nessa data e um código de verificação; o PDF assinado mostra a assinatura. Só se assina uma vez; o administrador pode anular a assinatura.
+- Uma assinatura eletrónica simples como esta serve como prova de aceitação; não é assinatura qualificada (Chave Móvel Digital).
