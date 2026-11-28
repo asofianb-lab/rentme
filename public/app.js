@@ -54,7 +54,6 @@ async function load() {
   await loadWork();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
-  if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
   if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); }
   applyScan();
 }
@@ -86,7 +85,7 @@ function render() {
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
     : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
@@ -305,19 +304,42 @@ function applyScan() {
   toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}`);
 }
 
+/* Disponibilidade de material numa data (ou intervalo): total alugável menos o reservado por projetos não cancelados que se sobrepõem. */
+function invAvail(i, from, to) {
+  const total = i.kind === 'simple' ? i.usable : Object.values(i.stock || {}).reduce((s, n) => s + n, 0);
+  const uses = S.projects.filter(p => p.status !== 'Cancelado' && p.start <= to && p.end >= from)
+    .map(p => ({ p, qty: p.lines.filter(l => l.item_id === i.id && !l.external).reduce((a, l) => a + l.qty, 0) })).filter(u => u.qty > 0);
+  const used = uses.reduce((s, u) => s + u.qty, 0);
+  return { total, used, free: total - used, uses };
+}
+function invDetail(i) {
+  const from = S.invFrom || todayIso(), to = S.invTo && S.invTo >= from ? S.invTo : from, a = invAvail(i, from, to);
+  const strip = Array.from({ length: 14 }, (_, k) => { const d = isoAdd(from, k), x = invAvail(i, d, d); const cls = x.free < 0 ? 'full' : x.used === 0 ? 'free' : x.used / Math.max(x.total, 1) >= .7 ? 'mid' : 'free';
+    return `<div class="day ${cls}"><b>${new Date(d + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })}</b><span class="q">${x.free}</span> <span class="note">livres</span></div>`; }).join('');
+  return `<div class="card" id="inv-detail"><div class="row" style="justify-content:space-between"><h2>${esc(i.name)} · disponibilidade</h2><button class="btn ghost small" data-invact="close">Fechar</button></div>
+    <div class="row" style="margin:8px 0 14px"><label>De <input type="date" id="inv-from" value="${from}"></label><label>Até <input type="date" id="inv-to" value="${to}" min="${from}"></label></div>
+    <div class="tiles"><div class="tile"><b>${a.total}</b><span>Total alugável${i.kind === 'simple' ? ' (solto)' : ''}</span></div><div class="tile"><b>${a.used}</b><span>Reservado no período</span></div><div class="tile"><b class="${a.free < 0 ? 'bad' : ''}">${a.free}</b><span>Livre no período</span></div></div>
+    ${a.uses.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Quantidade</th></tr></thead><tbody>${a.uses.map(u => `<tr class="click" data-cproj="${u.p.id}" tabindex="0"><td><b>${esc(u.p.name)}</b><br><span class="note">${esc(u.p.client)}</span></td><td>${fmt(u.p.start)} – ${fmt(u.p.end)}</td><td><span class="pill muted">${esc(u.p.status)}</span></td><td class="n">${u.qty}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Nenhum projeto usa este material no período.</p>'}
+    <h3 style="margin:16px 0 8px;font-size:.8rem;color:var(--muted)">Próximos 14 dias a partir de ${fmt(from)}</h3><div class="cal">${strip}</div>
+    <p class="note">Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado.${i.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
+}
 function viewInventory() {
   const admin = S.me.role === 'admin', F = S.form, money = S.me.role !== 'funcionario';
   const cats = ['Todas', ...S.categories.map(c => c.path)];
   const list = S.items.filter(i => (S.cat === 'Todas' || i.cat === S.cat || i.cat.startsWith(S.cat + ' > ')) && i.name.toLowerCase().includes(S.search.toLowerCase()));
   const reserved = id => S.projects.filter(p => p.status !== 'Cancelado').reduce((s, p) => s + p.lines.filter(l => l.item_id === id && !l.external).reduce((a, l) => a + l.qty, 0), 0);
   const simples = S.items.filter(i => i.kind === 'simple');
+  const avail = S.me.role !== 'funcionario', selItem = avail && S.invSel && S.items.find(i => i.id === S.invSel && i.kind !== 'kit');
+  const iFrom = S.invFrom || todayIso(), iTo = S.invTo && S.invTo >= iFrom ? S.invTo : iFrom;
   return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div></div>
   <div class="tiles"><div class="tile"><b>${S.items.length}</b><span>Referências</span></div><div class="tile"><b>${S.items.filter(i => i.kind === 'case').length}</b><span>Caixas</span></div>
     <div class="tile"><b>${S.items.filter(i => i.kind === 'kit').length}</b><span>Kits</span></div></div>
+  ${selItem ? invDetail(selItem) : ''}
   <div class="card"><div class="tools"><input type="search" id="search" placeholder="Pesquisar material" value="${esc(S.search)}" aria-label="Pesquisar material">
     <select id="cat" aria-label="Categoria">${cats.map(c => `<option ${c === S.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    ${avail ? `<label class="note">Datas: <input type="date" id="inv-from2" value="${iFrom}" aria-label="Data inicial"> a <input type="date" id="inv-to2" value="${iTo}" min="${iFrom}" aria-label="Data final"></label>` : ''}
     ${S.me.role !== 'funcionario' ? '<button class="btn ghost" data-act="labelsList">Etiquetas QR da lista</button>' : ''}</div>
-    <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${money ? '<th class="n">Reservado</th><th class="n">€/dia</th><th class="n">Custo/dia</th>' : ''}${admin ? '<th></th>' : ''}</tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${avail ? `<th class="n">Livre ${iFrom === iTo ? fmt(iFrom) : fmt(iFrom) + '–' + fmt(iTo)}</th>` : ''}${money ? '<th class="n">Reservado</th><th class="n">€/dia</th><th class="n">Custo/dia</th>' : ''}${admin ? '<th></th>' : ''}</tr></thead><tbody>
     ${list.map(i => {
       const rule = admin ? `<br><input data-f="day_rule" class="wide" value="${esc((i.day_rule || '').replace(/\./g, ',').replace(/;/g, '; '))}" placeholder="Regra de dias, ex.: 1; 1,7; 2,2" aria-label="Regra de dias de ${esc(i.name)}"> <span class="note">Dia extra</span> <input data-f="day_extra" class="num" type="number" min="0" step="0.01" value="${i.day_extra}" aria-label="Dia extra de ${esc(i.name)}" title="Multiplicador de cada dia além da regra">`
         : (i.day_rule ? `<br><span class="note">Tarifa: ${esc(ruleText(i.day_rule))}</span>` : '');
@@ -327,13 +349,13 @@ function viewInventory() {
       const usableTxt = i.kind !== 'simple' ? '—' : multi ? `${i.usable}<br>${intWh().map(w => `<span class="note">${esc(w.name)}: ${i.usable_by[w.id]}</span>`).join('<br>')}` : i.usable;
       const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" ${i.image_credit ? `title="${esc(i.image_credit)}"` : ''}>` : '';
       const imgBtn = admin ? `<button type="button" class="thumbbtn" data-img="${i.id}" aria-label="Imagem de ${esc(i.name)}">${img || '<span>+ foto</span>'}</button>` : img;
-      return `<tr data-item="${i.id}" ${S.scanned?.id === i.id ? 'class="sel"' : ''}><td><div class="namecell">${imgBtn}<div>${admin ? `<input data-f="name" value="${esc(i.name)}" aria-label="Nome"> <select data-f="category_id" aria-label="Categoria de ${esc(i.name)}">${catOptions(i.category_id)}</select>` : esc(i.name) + `<br><span class="note">${esc(i.cat)}</span>`}${rule}${sub}<div class="row" style="margin-top:4px">${i.open_faults ? `<span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}<button type="button" class="btn ghost small" data-fault="${i.id}">Reportar avaria</button></div></div></div></td>
+      return `<tr data-item="${i.id}" ${S.scanned?.id === i.id || (avail && S.invSel === i.id) ? 'class="sel"' : ''}><td><div class="namecell">${imgBtn}<div>${admin ? `<input data-f="name" value="${esc(i.name)}" aria-label="Nome"> <select data-f="category_id" aria-label="Categoria de ${esc(i.name)}">${catOptions(i.category_id)}</select>` : esc(i.name) + `<br><span class="note">${esc(i.cat)}</span>`}${rule}${sub}<div class="row" style="margin-top:4px">${i.open_faults ? `<span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}<button type="button" class="btn ghost small" data-fault="${i.id}">Reportar avaria</button></div></div></div></td>
       <td><span class="pill ${i.kind === 'simple' ? 'muted' : i.kind === 'case' ? 'warn' : 'good'}">${kindLabel[i.kind]}</span></td>
-      <td class="n">${stock}</td><td class="n">${usableTxt}</td>${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td>` : ''}
+      <td class="n">${stock}</td><td class="n">${usableTxt}</td>${avail ? `<td class="n">${i.kind === 'kit' ? '—' : (f => `<b class="${f < 0 ? 'bad' : ''}">${f}</b>`)(invAvail(i, iFrom, iTo).free)}</td>` : ''}${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td>` : ''}
  ${money ? `<td class="n">${admin ? `<input data-f="price" class="num" type="number" min="0" step="0.01" value="${(i.price_cents / 100).toFixed(2)}" aria-label="Preço por dia">` : eur(i.price_cents)}</td>
       <td class="n">${admin ? `<input data-f="cost" class="num" type="number" min="0" step="0.01" value="${(i.cost_cents / 100).toFixed(2)}" aria-label="Custo interno por dia">` : eur(i.cost_cents)}</td>` : ''}
       ${admin ? `<td><div class="row"><button class="btn ghost small" data-qr="${i.id}" title="Etiqueta QR">QR</button><button class="btn ghost small danger" data-delitem="${i.id}">Apagar</button></div></td>` : ''}</tr>`;
-    }).join('') || '<tr><td colspan="8">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
+    }).join('') || '<tr><td colspan="9">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
     <p class="note">Caixa: as unidades que lá vivem deixam de estar disponíveis soltas, e a caixa reserva-se como um só artigo. Kit: não tem stock próprio; ao adicioná-lo a um projeto entra o conteúdo, que pode ser ajustado.</p>
     ${money ? extInventoryCard(admin) : ''}
     ${admin ? categoriesCard() + `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Adicionar ao inventário</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
@@ -386,20 +408,48 @@ function categoriesCard() {
     <div class="tools" style="margin-top:12px"><button class="btn" data-catadd="">Nova categoria de nível 1</button></div></div>`;
 }
 
-function viewAvailability() {
-  const it = item(S.calItem);
-  if (!it) return '<div class="head"><h1>Calendário</h1></div><div class="card">Sem equipamento.</div>';
-  const cells = S.cal.map(d => {
-    const cls = d.used === 0 ? 'free' : d.used > d.qty ? 'full' : d.used / d.qty >= .7 ? 'mid' : 'free';
-    const lbl = new Date(d.date + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
-    return `<div class="day ${cls}"><b>${lbl}</b><span class="q">${d.free}</span> <span class="note">livres</span></div>`;
-  }).join('');
-  return `<div class="head"><div><h1>Calendário</h1><p>Livres por dia, sem contar projetos cancelados.</p></div></div>
-  <div class="card"><div class="tools"><select id="cal-item" aria-label="Material">${S.items.filter(i => i.kind !== 'kit').map(i => `<option value="${i.id}" ${i.id === it.id ? 'selected' : ''}>${esc(i.name)} (${i.usable})</option>`).join('')}</select>
-    ${intWh().length > 1 ? `<select id="cal-wh" aria-label="Armazém"><option value="">Todos os armazéns</option>${intWh().map(w => `<option value="${w.id}" ${String(w.id) === String(S.calWh || '') ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}
-    <input type="date" id="cal-from" value="${S.calFrom}" aria-label="A partir de"></div>
-    <div class="cal">${cells}</div>
-    <p class="note">Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado.${it.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
+/* Calendário de projetos (estilo Google Calendar): vista mensal ou semanal, projetos como barras ao longo dos dias. */
+const CAL_COLORS = { 'Rascunho': '#7c8799', 'Orçamento enviado': '#d99a1f', 'Pendente': '#e8742a', 'Confirmado': '#2fa96b', 'Efetuado': '#3b82d6' };
+const isoAdd = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const mondayOf = iso => { const d = new Date(iso + 'T00:00:00Z'); return isoAdd(iso, -((d.getUTCDay() + 6) % 7)); };
+function viewCalendar() {
+  const mode = S.calMode || 'mes', anchor = S.calDate || todayIso(), today = todayIso();
+  const a = new Date(anchor + 'T00:00:00Z');
+  let start, weeks, title;
+  if (mode === 'mes') {
+    const first = isoAdd(anchor, 1 - a.getUTCDate()), last = new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+    start = mondayOf(first); weeks = Math.ceil((Math.round((Date.parse(last) - Date.parse(start)) / 864e5) + 1) / 7);
+    title = a.toLocaleDateString('pt-PT', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  } else {
+    start = mondayOf(anchor); weeks = 1;
+    title = `${fmt(start)} – ${fmt(isoAdd(start, 6))} ${new Date(isoAdd(start, 6) + 'T00:00:00Z').getUTCFullYear()}`;
+  }
+  const evs = S.projects.filter(p => p.status !== 'Cancelado');
+  const dow = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
+  let rows = '';
+  for (let w = 0; w < weeks; w++) {
+    const ws = isoAdd(start, w * 7), we = isoAdd(ws, 6);
+    const inWeek = evs.filter(p => p.start <= we && p.end >= ws).sort((x, y) => x.start.localeCompare(y.start) || y.end.localeCompare(x.end));
+    const lanes = [], placed = inWeek.map(p => {
+      const c0 = Math.max(0, Math.round((Date.parse(p.start) - Date.parse(ws)) / 864e5)), c1 = Math.min(6, Math.round((Date.parse(p.end) - Date.parse(ws)) / 864e5));
+      let l = lanes.findIndex(end => end < c0); if (l < 0) { l = lanes.length; lanes.push(-1); } lanes[l] = c1;
+      return { p, c0, c1, l, cl: p.start < ws, cr: p.end > we };
+    });
+    const nl = Math.max(lanes.length, 1);
+    const cells = Array.from({ length: 7 }, (_, i) => {
+      const d = isoAdd(ws, i), dd = new Date(d + 'T00:00:00Z'), out = mode === 'mes' && dd.getUTCMonth() !== a.getUTCMonth();
+      return `<div class="ccell ${out ? 'out' : ''} ${d === today ? 'today' : ''} ${i > 4 ? 'wknd' : ''}" style="grid-column:${i + 1};grid-row:1 / span ${nl + 2}"></div>
+        <div class="cnum ${d === today ? 'today' : ''} ${out ? 'out' : ''}" style="grid-column:${i + 1};grid-row:1">${w === 0 || mode === 'semana' ? `<small>${dow[i]}</small> ` : ''}<span>${dd.getUTCDate() === 1 && mode === 'mes' ? dd.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : dd.getUTCDate()}</span></div>`;
+    }).join('');
+    const bars = placed.map(({ p, c0, c1, l, cl, cr }) => `<button class="cev ${cl ? 'cl' : ''} ${cr ? 'cr' : ''}" data-cproj="${p.id}" style="grid-column:${c0 + 1} / ${c1 + 2};grid-row:${l + 2};--c:${CAL_COLORS[p.status] || '#7c8799'}" title="${esc(p.name)} · ${esc(p.client)} · ${esc(p.status)} · ${fmt(p.start)} – ${fmt(p.end)}"><b>${esc(p.name)}</b>${p.client ? ` <i>${esc(p.client)}</i>` : ''}</button>`).join('');
+    rows += `<div class="cwk ${mode === 'semana' ? 'tall' : ''}" style="grid-template-rows:auto repeat(${nl}, 24px) 1fr">${cells}${bars}</div>`;
+  }
+  const count = evs.filter(p => p.start <= isoAdd(start, weeks * 7 - 1) && p.end >= start).length;
+  return `<div class="head"><div><h1>Calendário</h1><p>Projetos por data. Clique num projeto para o abrir.</p></div></div>
+  <div class="card"><div class="ctool"><div class="row"><button class="btn ghost small" data-calact="today">Hoje</button><button class="btn ghost small" data-calact="prev" aria-label="Anterior">‹</button><button class="btn ghost small" data-calact="next" aria-label="Seguinte">›</button><h2 class="ctitle">${esc(title)}</h2></div>
+    <div class="row"><span class="note">${count} projeto${count === 1 ? '' : 's'}</span><div class="seg"><button class="${mode === 'mes' ? 'on' : ''}" data-calact="mes">Mês</button><button class="${mode === 'semana' ? 'on' : ''}" data-calact="semana">Semana</button></div></div></div>
+    <div class="chead">${dow.map(d => `<div>${d}</div>`).join('')}</div>${rows}
+    <div class="clegend">${Object.entries(CAL_COLORS).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}</div></div>`;
 }
 
 /* Comissão: percentagem (ex.: 12,5) ou valor fixo em euros; a API guarda pontos base ou cêntimos */
@@ -709,9 +759,17 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
+  if (t.dataset.invact) { S.invSel = null; return render(); }
+  if (t.dataset.calact) {
+    const A = t.dataset.calact, m = S.calMode || 'mes', cur = S.calDate || todayIso();
+    if (A === 'mes' || A === 'semana') S.calMode = A;
+    else if (A === 'today') S.calDate = todayIso();
+    else { const d = new Date(cur + 'T00:00:00Z'); if (m === 'mes') { d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + (A === 'next' ? 1 : -1)); S.calDate = d.toISOString().slice(0, 10); } else S.calDate = isoAdd(cur, A === 'next' ? 7 : -7); }
+    return render();
+  }
   if (t.dataset.sact) {
     const A = t.dataset.sact;
     if (A === 'new') { S.sNew = true; return render(); }
@@ -872,6 +930,13 @@ document.addEventListener('click', e => {
     addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value, employee_id: $('#u-emp').value ? +$('#u-emp').value : null })),
   })[t.dataset.act]?.();
 });
+document.addEventListener('click', e => {
+  const r = e.target.closest?.('tr[data-item]'); if (!r || S.view !== 'inventario' || S.me.role === 'funcionario') return;
+  if (e.target.closest('input,select,textarea,button,a,img,label')) return;
+  const id = +r.dataset.item, it = S.items.find(i => i.id === id); if (!it || it.kind === 'kit') return;
+  S.invSel = S.invSel === id ? null : id; render();
+  if (S.invSel) $('#inv-detail')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+});
 document.addEventListener('keydown', e => {
   const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj],[data-sshow],[data-sproj]');
   if (cr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cr.click(); return; }
@@ -935,6 +1000,8 @@ document.addEventListener('change', e => {
   if (el.id === 'ext-co') { S.extCo = +el.value; return render(); }
   const xr = el.closest('tr[data-xitem]');
   if (xr) { const co = S.extCo || extWh()[0].id; return act(() => api('PUT', `/api/warehouses/${co}/stock/${xr.dataset.xitem}`, { qty: Math.max(0, parseInt(xr.querySelector('[data-xq]').value) || 0) })); }
+  if (el.id === 'inv-from' || el.id === 'inv-from2') { S.invFrom = el.value || todayIso(); if (S.invTo && S.invTo < S.invFrom) S.invTo = S.invFrom; return render(); }
+  if (el.id === 'inv-to' || el.id === 'inv-to2') { S.invTo = el.value || ''; return render(); }
   if (el.id === 'cal-wh') { S.calWh = el.value; return act(async () => { }); }
   const whr = el.closest('tr[data-whrow]');
   if (whr) { const g = k => whr.querySelector(`[data-w=${k}]`).value; return act(() => api('PUT', `/api/warehouses/${whr.dataset.whrow}`, { name: g('name'), contact: g('contact'), email: g('email'), phone: g('phone') })); }
