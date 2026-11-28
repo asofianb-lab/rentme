@@ -1,4 +1,4 @@
-# Gestão de Aluguer
+# RentMe
 
 Aplicação web (funciona no computador e no telemóvel; pode ser instalada no ecrã inicial em Android e iOS).
 

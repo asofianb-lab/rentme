@@ -66,7 +66,7 @@ function render() {
   if (S.me.role === 'admin') tabs.push(['utilizadores', 'Administração']);
   const view = { projetos: viewProjects, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
-    <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>${esc(S.me.company || 'Gestão de Aluguer')}<small>${esc(S.me.name)}</small></span></div>
+    <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${tabs.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}>${l}${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')}
     <div class="who"><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
@@ -456,7 +456,7 @@ function viewUsers() {
 }
 
 function renderLogin() {
-  $('#root').innerHTML = `<div class="login"><img class="loginlogo" src="/logo.svg" alt="Gestão de Aluguer" width="260"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
+  $('#root').innerHTML = `<div class="login"><img class="loginlogo" src="/logo.svg" alt="RentMe" width="230"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
     <label>Palavra-passe<input id="l-pw" type="password" autocomplete="current-password" required></label>
     <label id="l-co-wrap" ${S.needCo ? '' : 'hidden'}>Código da empresa<input id="l-co" autocomplete="organization" autocapitalize="none" value="${esc(S.coCode || '')}"></label>
     <div class="err" id="l-err" role="alert">${esc(S.showErr)}</div><button class="btn" type="submit">Entrar</button></form></div>`;

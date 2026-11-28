@@ -1,6 +1,6 @@
 {
-  "name": "Gestão de Aluguer",
-  "short_name": "Aluguer",
+  "name": "RentMe",
+  "short_name": "RentMe",
   "lang": "pt-PT",
   "start_url": "/",
   "display": "standalone",

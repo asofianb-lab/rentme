@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Gestão de Aluguer – servidor web.
+ * RentMe – servidor web.
  * Node >= 22.13 (SQLite incluído). Única dependência: pdf-lib (orçamentos em PDF).
  */
 const http = require('node:http');
@@ -192,7 +192,7 @@ function inviteContent(cfg, kind, ent, p, seq, cancel) {
     `SUMMARY:${icsEsc(p.name)}`, ...(p.location && !cancel ? [`LOCATION:${icsEsc(p.location.split(/\r?\n/)[0])}`] : []), ...(desc.length ? [`DESCRIPTION:${icsEsc(desc.join('\n'))}`] : []),
     `ORGANIZER;CN=${icsEsc(cfg.fromName)}:mailto:${cfg.from}`, `ATTENDEE;CN=${icsEsc(ent.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=${cancel ? 'FALSE' : 'TRUE'}:mailto:${ent.email}`,
     `STATUS:${cancel ? 'CANCELLED' : 'CONFIRMED'}`, 'TRANSP:OPAQUE', 'END:VEVENT'];
-  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Gestao de Aluguer//PT', 'CALSCALE:GREGORIAN', `METHOD:${method}`, ...ev, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RentMe//PT', 'CALSCALE:GREGORIAN', `METHOD:${method}`, ...ev, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
   const when = `${fmtPt(p.start)} a ${fmtPt(p.end)}`;
   const text = cancel ? `Olá ${ent.name},\n\nO projeto "${p.name}" (${when}) foi cancelado ou deixou de estar confirmado. O evento foi removido da sua agenda.\n\n${cfg.fromName}`
     : `Olá ${ent.name},\n\nO projeto "${p.name}" está confirmado para ${when}.\n\n${desc.join('\n')}\n\nAceite o convite em anexo para o juntar à sua agenda.${seq ? ' (Atualização: substitui o convite anterior.)' : ''}\n\n${cfg.fromName}`;
@@ -790,7 +790,7 @@ const str = (v, max = 200) => typeof v === 'string' && v.trim().length > 0 && v.
 /* ---------- Imagens dos artigos: pesquisa na internet (Openverse e Wikimedia Commons) ---------- */
 const IMG_HOSTS = h => h === 'openverse.org' || h.endsWith('.openverse.org') || h === 'wikimedia.org' || h.endsWith('.wikimedia.org');
 async function getJson(u) {
-  const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'GestaoAluguer/1.0', Accept: 'application/json' } });
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'RentMe/1.0', Accept: 'application/json' } });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
@@ -817,7 +817,7 @@ async function fetchImage(u) {
   for (let hop = 0; hop < 4; hop++) {
     let p; try { p = new URL(u); } catch { throw new HttpError(400, 'Endereço de imagem inválido.'); }
     if (p.protocol !== 'https:' || !IMG_HOSTS(p.hostname)) throw new HttpError(400, 'Origem de imagem não permitida.');
-    const r = await fetch(p, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'GestaoAluguer/1.0' } });
+    const r = await fetch(p, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'RentMe/1.0' } });
     if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = new URL(r.headers.get('location'), p).href; continue; }
     if (!r.ok) throw new HttpError(502, 'Não foi possível descarregar a imagem.');
     const buf = Buffer.from(await r.arrayBuffer());
@@ -1499,4 +1499,4 @@ http.createServer(async (req, res) => {
     if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.extra || {}) });
     console.error(e); send(res, 500, { error: 'Erro interno.' });
   }
-}).listen(PORT, () => console.log(`Gestão de Aluguer em http://localhost:${PORT}`));
+}).listen(PORT, () => console.log(`RentMe em http://localhost:${PORT}`));
