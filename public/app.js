@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -406,28 +406,36 @@ const commText = a => a.commission_type === 'percent' ? `${(a.commission_value /
 const commInput = a => a.commission_type === 'percent' ? (a.commission_value / 100) : (a.commission_value / 100).toFixed(2);
 const commPayload = (type, v) => Math.round(parseFloat(String(v).replace(',', '.')) * 100) || 0;
 
+function viewClientDetail(c) {
+  const ps = S.projects.filter(p => p.client_id === c.id), live = ps.filter(p => p.status !== 'Cancelado');
+  const total = live.reduce((s, p) => s + p.totals.total, 0), done = live.filter(p => p.status === 'Efetuado').reduce((s, p) => s + p.totals.total, 0);
+  return `<div class="head"><div><p><button class="btn ghost small" data-cback="1">← Clientes</button></p><h1>${esc(c.name)}</h1></div><button class="btn ghost danger" data-delclient="${c.id}">Apagar cliente</button></div>
+  <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${eur(total)}</b><span>Valor total (c/ IVA, sem cancelados)</span></div><div class="tile"><b>${eur(done)}</b><span>Já efetuado (c/ IVA)</span></div></div>
+  <div class="card"><h2>Ficha do cliente</h2><article class="cli" data-cdetail="${c.id}" style="border:0;padding:0"><fieldset ${S.cEdit ? '' : 'disabled'} style="border:0;padding:0;margin:0;min-width:0">
+    <div class="cli-grid">
+      <section><h3>Dados fiscais</h3><label>Nome<input data-c="name" value="${esc(c.name)}" maxlength="200"></label>
+        <label>Tipo<select data-c="kind"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select></label>
+        <label>NIF<input data-c="vat" value="${esc(c.vat)}" maxlength="30"></label>
+        <label>Desconto direto (%)<input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}"></label></section>
+      <section><h3>Morada</h3><label>Rua e número<input data-c="address" value="${esc(c.address)}" maxlength="200"></label>
+        <div class="two"><label>Código postal<input data-c="zip" value="${esc(c.zip || '')}" maxlength="20" placeholder="0000-000"></label><label>Localidade<input data-c="city" value="${esc(c.city || '')}" maxlength="100"></label></div></section>
+      <section><h3>Contacto</h3><label>Pessoa<input data-c="contact" value="${esc(c.contact)}" maxlength="200"></label><label>Email<input data-c="email" type="email" value="${esc(c.email)}" maxlength="200"></label><label>Telefone<input data-c="phone" value="${esc(c.phone)}" maxlength="40"></label></section>
+      <section><h3>Notas</h3><label><textarea data-c="notes" rows="6" maxlength="1000">${esc(c.notes || '')}</textarea></label></section></div></fieldset>
+    <div class="row" style="margin-top:14px">${S.cEdit ? '<button class="btn" data-cact="save">Guardar</button><button class="btn ghost" data-cact="cancel">Cancelar</button>' : '<button class="btn" data-cact="edit">Editar</button>'}</div></article></div>
+  <div class="card"><h2>Projetos com este cliente</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total (c/ IVA)</th></tr></thead><tbody>
+    ${ps.map(p => `<tr class="click" data-cproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td><td class="n">${eur(p.totals.total)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há projetos com este cliente. Escolha-o num projeto, no campo "Cliente".</p>'}</div>`;
+}
 function viewClients() {
+  const sel = S.cSel && S.clients.find(c => c.id === S.cSel); if (sel) return viewClientDetail(sel);
   const F = S.cForm, q = S.cSearch.toLowerCase();
   const list = S.clients.filter(c => (!S.cKind || c.kind === S.cKind)).filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
   return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div></div>
   <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente">
     <select id="c-kindf" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option><option value="final" ${S.cKind === 'final' ? 'selected' : ''}>Clientes finais</option><option value="parceira" ${S.cKind === 'parceira' ? 'selected' : ''}>Empresas parceiras</option></select></div>
-  <div class="clients">${list.map(c => `<article class="cli" data-client="${c.id}">
-    <header><input data-c="name" class="cli-name" value="${esc(c.name)}" aria-label="Nome" maxlength="200" placeholder="Nome do cliente">
-      <span class="note">${c.projects} projeto${c.projects === 1 ? '' : 's'}</span><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></header>
-    <div class="cli-grid">
-      <section><h3>Dados fiscais</h3>
-        <label>Tipo<select data-c="kind"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select></label>
-        <label>NIF<input data-c="vat" value="${esc(c.vat)}" maxlength="30"></label>
-        <label>Desconto direto (%)<input data-c="discount" class="num" type="number" min="0" max="100" step="1" value="${c.discount || 0}"></label></section>
-      <section><h3>Morada</h3>
-        <label>Rua e número<input data-c="address" value="${esc(c.address)}" maxlength="200"></label>
-        <div class="two"><label>Código postal<input data-c="zip" value="${esc(c.zip || '')}" maxlength="20" placeholder="0000-000"></label><label>Localidade<input data-c="city" value="${esc(c.city || '')}" maxlength="100"></label></div></section>
-      <section><h3>Contacto</h3>
-        <label>Pessoa<input data-c="contact" value="${esc(c.contact)}" maxlength="200"></label>
-        <label>Email<input data-c="email" type="email" value="${esc(c.email)}" maxlength="200"></label><label>Telefone<input data-c="phone" value="${esc(c.phone)}" maxlength="40"></label></section>
-      <section><h3>Notas</h3><label><textarea data-c="notes" rows="4" maxlength="1000">${esc(c.notes || '')}</textarea></label></section>
-    </div></article>`).join('') || '<p class="note">Nenhum cliente.</p>'}</div>
+  <div class="scroll"><table><thead><tr><th>Cliente</th><th>Tipo</th><th>NIF</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Desconto</th><th class="n">Projetos</th></tr></thead><tbody>
+  ${list.map(c => `<tr class="click" data-cshow="${c.id}" tabindex="0"><td><b>${esc(c.name)}</b><br><span class="note">${esc([c.zip, c.city].filter(Boolean).join(' '))}</span></td>
+    <td><span class="pill ${c.kind === 'parceira' ? 'warn' : 'muted'}">${c.kind === 'parceira' ? 'Parceira' : 'Final'}</span></td><td>${esc(c.vat) || '—'}</td><td>${esc(c.contact) || '—'}</td><td>${esc(c.email) || '—'}</td><td>${esc(c.phone) || '—'}</td>
+    <td class="n">${c.discount ? c.discount + ' %' : '—'}</td><td class="n">${c.projects}</td></tr>`).join('') || '<tr><td colspan="8">Nenhum cliente.</td></tr>'}</tbody></table></div>
   <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente</h2><div class="grid2">
     <label class="span2">Tipo<select id="c-kind"><option value="final" ${F.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${F.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select></label>
     <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
@@ -657,10 +665,22 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
-  if (t.dataset.nav) { S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.cact) {
+    if (t.dataset.cact === 'edit') { S.cEdit = true; return render(); }
+    if (t.dataset.cact === 'cancel') { S.cEdit = false; return render(); }
+    const box = t.closest('[data-cdetail]'), g = k => box.querySelector(`[data-c=${k}]`).value;
+    return act(async () => {
+      await api('PUT', `/api/clients/${box.dataset.cdetail}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes'), kind: g('kind'), zip: g('zip'), city: g('city'), discount: Math.min(100, Math.max(0, parseInt(g('discount')) || 0)) });
+      S.cEdit = false; toast('Cliente guardado.');
+    });
+  }
+  if (t.dataset.cshow) { S.cSel = +t.dataset.cshow; S.cEdit = false; return render(); }
+  if (t.dataset.cback) { S.cSel = null; S.cEdit = false; return render(); }
+  if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; return render(); }
+  if (t.dataset.nav) { S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
   if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
   if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
   if (t.dataset.catadd !== undefined) {
@@ -684,7 +704,7 @@ document.addEventListener('click', e => {
   if (t.dataset.rmcrew) return act(() => api('DELETE', `/api/projects/${pid}/employees/${t.dataset.rmcrew}`));
   if (t.dataset.delecat) { if (confirm('Apagar esta categoria? Os colaboradores ficam sem categoria.')) act(() => api('DELETE', `/api/employee-categories/${t.dataset.delecat}`)); return; }
   if (t.dataset.delemp) { if (confirm('Apagar este colaborador?')) act(() => api('DELETE', `/api/employees/${t.dataset.delemp}`)); return; }
-  if (t.dataset.delclient) { if (confirm('Apagar este cliente? Os projetos mantêm o nome como texto.')) act(() => api('DELETE', `/api/clients/${t.dataset.delclient}`)); return; }
+  if (t.dataset.delclient) { if (confirm('Apagar este cliente? Os projetos mantêm o nome como texto.')) act(() => { S.cSel = null; return api('DELETE', `/api/clients/${t.dataset.delclient}`); }); return; }
   if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => api('DELETE', `/api/artists/${t.dataset.delartist}`)); return; }
   if (t.dataset.rmcontent) { S.form.content.splice(+t.dataset.rmcontent, 1); return render(); }
   if (t.dataset.rm) return act(() => api('PUT', `/api/projects/${pid}/lines/${t.dataset.rm}`, { qty: 0, warehouse_id: +t.dataset.wh }));
@@ -771,6 +791,8 @@ document.addEventListener('click', e => {
   })[t.dataset.act]?.();
 });
 document.addEventListener('keydown', e => {
+  const cr = e.target.closest?.('[data-cshow],[data-cproj]');
+  if (cr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cr.click(); return; }
   const r = e.target.closest?.('[data-proj]');
   if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
 });
