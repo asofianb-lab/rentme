@@ -57,19 +57,33 @@ async function load() {
 }
 
 /* ---------- Vistas ---------- */
+const ICONS = {
+  projetos: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
+  clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .8 3.5 2.7 3.5 5.5"/>',
+  inventario: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  disponibilidade: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  avarias: '<path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.5"/>',
+  artistas: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  funcionarios: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.5-1.7 1.8-2.5 3-2.5s2.5.8 3 2.5M14 10h4M14 14h3"/>',
+  utilizadores: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+};
+let THEME = 'dark';
+try { THEME = localStorage.getItem('rm-theme') === 'light' ? 'light' : 'dark'; } catch {}
+function applyTheme() { document.documentElement.dataset.theme = THEME; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = THEME === 'light' ? '#14213d' : '#090c10'; }
+applyTheme();
 function render() {
   if (!S.me) return renderLogin();
   document.body.classList.remove('loginmode');
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
-  const tabs = S.me.role === 'funcionario' ? [['inventario', 'Material'], ['avarias', 'Avarias']]
-    : [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['inventario', 'Inventário'], ['disponibilidade', 'Disponibilidade'], ['avarias', 'Avarias'], ['artistas', 'Artistas'], ['funcionarios', 'Funcionários']];
-  if (S.me.role === 'admin') tabs.push(['utilizadores', 'Administração']);
+  const groups = S.me.role === 'funcionario' ? [['Material', [['inventario', 'Material'], ['avarias', 'Avarias']]]]
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Disponibilidade']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Funcionários']]]];
+  if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
   const view = { projetos: viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
-    ${tabs.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}>${l}${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')}
-    <div class="who"><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
+    ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')).join('')}
+    <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
 }
 
@@ -629,6 +643,7 @@ document.addEventListener('click', e => {
       const wid = +$('#add-wh').value, have = S.projects.find(x => x.id === pid).lines.find(l => l.item_id === id && l.warehouse_id === wid)?.qty || 0;
       return api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: have + n, warehouse_id: wid });
     }),
+    theme: () => { THEME = THEME === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('rm-theme', THEME); } catch {} applyTheme(); render(); },
     addClient: () => act(async () => {
       await api('POST', '/api/clients', { ...S.cForm, discount: Math.min(100, Math.max(0, parseInt(S.cForm.discount) || 0)) });
       S.cForm = { discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };

@@ -130,3 +130,6 @@ Em **Administração → A minha empresa** o administrador altera o nome da empr
 ## Clientes
 O menu **Clientes** guarda o tipo (cliente final ou empresa parceira que nos aluga material), nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Funcionários (perfil limitado) não veem clientes.
 O cliente pode ter um **desconto direto (%)**: ao associar o cliente a um projeto, o desconto do projeto passa a ser esse valor (continua editável em cada projeto). Alterar o desconto do cliente não muda projetos já associados.
+
+## Aspeto
+Tema escuro profissional por defeito, com menu lateral agrupado (Operações, Material, Equipa, Sistema) e ícones; barra inferior no telemóvel. O botão "Tema claro/escuro" no fundo do menu muda e guarda a escolha neste dispositivo.
