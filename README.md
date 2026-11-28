@@ -62,7 +62,7 @@ Rascunho, Orçamento enviado, Pendente, Confirmado, Efetuado e Cancelado. Muda-s
 
 ## Email: convites de agenda
 
-Quando um projeto passa a **Confirmado**, cada funcionário e empresa externa com email recebe um **convite de calendário** (no Gmail aparece com Sim/Não e entra no Google Agenda). Se o projeto deixar de estar confirmado (Cancelado, Pendente, etc.), recebem o **cancelamento**. Depois de alterar datas, local ou equipa, o botão "Enviar ou atualizar convites" (no projeto) envia a atualização. O convite não leva valores. Junte o email na ficha de cada funcionário e empresa; os que não têm são indicados no projeto.
+Quando um projeto passa a **Confirmado**, cada colaborador e empresa externa com email recebe um **convite de calendário** (no Gmail aparece com Sim/Não e entra no Google Agenda). Se o projeto deixar de estar confirmado (Cancelado, Pendente, etc.), recebem o **cancelamento**. Depois de alterar datas, local ou equipa, o botão "Enviar ou atualizar convites" (no projeto) envia a atualização. O convite não leva valores. Junte o email na ficha de cada colaborador e empresa; os que não têm são indicados no projeto.
 
 O servidor precisa de enviar email (SMTP). Com uma conta Gmail: ative a verificação em 2 passos e crie uma **palavra-passe de aplicação** (Conta Google, Segurança). Depois arranque com:
 
@@ -92,7 +92,7 @@ Ao escolher "Armazém de origem" = empresa externa, o material dela aparece prim
 
 ## Refeições
 
-Cada projeto tem o campo **Refeições** (a seguir a Dormidas). Aparece no **Processo da equipa** e no convite de agenda dos funcionários; nunca no orçamento do cliente.
+Cada projeto tem o campo **Refeições** (a seguir a Dormidas). Aparece no **Processo da equipa** e no convite de agenda dos colaboradores; nunca no orçamento do cliente.
 
 ## Aspeto
 
@@ -100,7 +100,7 @@ Visual limpo e moderno, inspirado no Rentman: barra lateral azul-escura, conteú
 
 ## Várias empresas (multi-empresa)
 
-A mesma app serve várias empresas. Cada empresa tem a **sua própria base de dados** (`data/empresas/<código>.db`), por isso inventário, projetos, artistas, funcionários e utilizadores ficam totalmente separados.
+A mesma app serve várias empresas. Cada empresa tem a **sua própria base de dados** (`data/empresas/<código>.db`), por isso inventário, projetos, artistas, colaboradores e utilizadores ficam totalmente separados.
 
 - **Super-administrador:** entra em `/super` (ou `/super.html`). Cria empresas (nome + email do administrador; a palavra-passe inicial é gerada e mostrada uma só vez), muda o nome, gera nova palavra-passe a um administrador e suspende/reativa empresas (os dados ficam guardados). Na primeira arranque é criado com `SUPER_EMAIL` / `SUPER_PASSWORD` (se não definir, usa `ADMIN_EMAIL` e uma palavra-passe aleatória escrita no registo do servidor).
 - **Utilizadores de cada empresa:** entram na página normal com email e palavra-passe; a app descobre a empresa sozinha. Se o mesmo email e palavra-passe existirem em duas empresas, pede o **código da empresa**.
@@ -119,16 +119,16 @@ Ao escrever o nome de um artigo novo (e sair do campo), a app pesquisa imagens n
 - "Uma etiqueta por unidade" cria etiquetas numeradas (1/10, 2/10…), úteis para marcar cada peça.
 - O QR contém o endereço da app, por isso o servidor tem de saber o seu endereço público: defina `PUBLIC_URL` (por exemplo `https://app.empresa.pt`); sem ela usa o endereço com que foi aberto. Ao ler o QR com o telemóvel (com sessão iniciada) abre o inventário nesse artigo; com o QR de uma unidade, o botão "Reportar avaria" já vem com o número da peça.
 
-## Avarias e perfil "funcionário"
+## Avarias e perfil "colaborador"
 
 - Separador **Avarias**: qualquer utilizador reporta uma avaria num artigo (peça opcional, gravidade baixa/média/alta, descrição). Administradores e comerciais mudam o estado (aberta, em reparação, resolvida) e registam a resolução; só administradores apagam. Os artigos com avarias por resolver mostram uma etiqueta no inventário e há um contador no menu.
-- Perfil **funcionário** (Administração → Novo utilizador): só vê o material, **sem preços nem custos**, e a área de avarias. Não acede a projetos, orçamentos, artistas, equipas nem administração.
+- Perfil **colaborador** (Administração → Novo utilizador): só vê o material, **sem preços nem custos**, e a área de avarias. Não acede a projetos, orçamentos, artistas, equipas nem administração.
 
 ## A minha empresa (nome e logótipo)
 Em **Administração → A minha empresa** o administrador altera o nome da empresa, a morada, NIF, telefone e email, e carrega o logótipo (PNG/JPG, reduzido automaticamente). Aparecem no topo dos orçamentos, folhas de processo, pedidos de material e ordens de serviço.
 
 ## Clientes
-O menu **Clientes** guarda o tipo (cliente final ou empresa parceira que nos aluga material), nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Funcionários (perfil limitado) não veem clientes.
+O menu **Clientes** guarda o tipo (cliente final ou empresa parceira que nos aluga material), nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Colaboradores (perfil limitado) não veem clientes.
 O cliente pode ter um **desconto direto (%)**: ao associar o cliente a um projeto, o desconto do projeto passa a ser esse valor (continua editável em cada projeto). Alterar o desconto do cliente não muda projetos já associados.
 
 ## Aspeto
@@ -139,11 +139,11 @@ Em **Administração → Faturação: Moloni** o administrador liga a RentMe ao 
 Em cada projeto, **Exportar para o Moloni** cria um **orçamento em rascunho** com o cliente (procurado pelo NIF e criado se não existir; sem NIF usa 999999990) e as linhas do orçamento; o desconto do projeto vai nas linhas de equipamento. Se o total no Moloni diferir do da RentMe, a app avisa. O projeto mostra quando foi exportado e pede confirmação antes de exportar outra vez. Também há **Orçamento em CSV** para importar noutros programas.
 Variável opcional `MOLONI_API_BASE` (por defeito `https://api.moloni.pt/v1`).
 
-## Despesas e recibos dos funcionários
-- **Ligar utilizador a funcionário:** em Administração → Utilizadores, o utilizador de perfil *funcionário* liga-se à sua ficha de funcionário (assim vê só os seus projetos e dias).
-- **Despesas:** o funcionário lança tipo, valor, data e foto do talão num projeto; o administrador aprova (e pode indicar um valor a faturar ao cliente, que passa a linha "Despesas" no orçamento e no Moloni) ou recusa, e marca como reembolsada. As despesas aprovadas entram no custo do projeto.
-- **Recibos:** depois de o projeto terminar, o funcionário envia o recibo (PDF ou foto) com o valor; o administrador vê o valor acordado (dias × pago/dia), marca como pago ou recusa com motivo.
+## Despesas e recibos dos colaboradores
+- **Ligar utilizador a colaborador:** em Administração → Utilizadores, o utilizador de perfil *colaborador* liga-se à sua ficha de colaborador (assim vê só os seus projetos e dias).
+- **Despesas:** o colaborador lança tipo, valor, data e foto do talão num projeto; o administrador aprova (e pode indicar um valor a faturar ao cliente, que passa a linha "Despesas" no orçamento e no Moloni) ou recusa, e marca como reembolsada. As despesas aprovadas entram no custo do projeto.
+- **Recibos:** depois de o projeto terminar, o colaborador envia o recibo (PDF ou foto) com o valor; o administrador vê o valor acordado (dias × pago/dia), marca como pago ou recusa com motivo.
 
 ## Ficheiros dos projetos
 
-Em cada projeto, a secção **Ficheiros do projeto** permite anexar PDF, imagens, Word, Excel, PowerPoint, TXT/CSV, ZIP e DWG/DXF (máx. 8 MB cada, 60 por projeto; HTML, SVG e executáveis são recusados). Cada ficheiro pode ficar **visível à equipa**: os funcionários ligados (Administração → Utilizadores) a uma ficha que esteja na equipa do projeto veem-no na página **Projetos** deles e só nesses projetos. Para clientes ou externos, **Criar link** gera uma ligação pública (`/s/<empresa>/<token>`) que abre só esse ficheiro; **Revogar** desativa-a. Os ficheiros ficam na base de dados da empresa (fazem parte das cópias de segurança).
+Em cada projeto, a secção **Ficheiros do projeto** permite anexar PDF, imagens, Word, Excel, PowerPoint, TXT/CSV, ZIP e DWG/DXF (máx. 8 MB cada, 60 por projeto; HTML, SVG e executáveis são recusados). Cada ficheiro pode ficar **visível à equipa**: os colaboradores ligados (Administração → Utilizadores) a uma ficha que esteja na equipa do projeto veem-no na página **Projetos** deles e só nesses projetos. Para clientes ou externos, **Criar link** gera uma ligação pública (`/s/<empresa>/<token>`) que abre só esse ficheiro; **Revogar** desativa-a. Os ficheiros ficam na base de dados da empresa (fazem parte das cópias de segurança).

@@ -1,5 +1,5 @@
 'use strict';
-/* Despesas e recibos dos funcionários (ver README: "Despesas e recibos"). Usa os globais de app.js (S, api, act, render, esc, eur, fmt, toast...). */
+/* Despesas e recibos dos colaboradores (ver README: "Despesas e recibos"). Usa os globais de app.js (S, api, act, render, esc, eur, fmt, toast...). */
 const X_KINDS = ['Combustível', 'Portagens', 'Refeição', 'Alojamento', 'Material', 'Outro'];
 const xBlank = () => ({ project_id: '', kind: 'Combustível', amount: '', spent_on: todayIso(), description: '', file: null, fileName: '' });
 S.expenses = []; S.receipts = []; S.myWork = { linked: false, rows: [] }; S.myProjects = []; S.xForm = xBlank(); S.xFilter = ''; S.rFilter = '';
@@ -91,7 +91,7 @@ function viewPayments() {
     return `<div class="head"><div><h1>Recibos</h1><p>Envie o recibo dos dias que trabalhou em cada projeto para receber o pagamento.</p></div></div>
     ${W.linked ? `<div class="card"><div class="scroll"><table><thead><tr><th>Projeto</th><th class="n">Dias</th><th class="n">A receber</th><th>Recibo</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5">Ainda não está em nenhum projeto.</td></tr>'}</tbody></table></div>
       <p class="note">O valor a receber é o acordado com a empresa por dia de trabalho. Envie o recibo (PDF ou foto) com o valor que emitiu.</p></div>`
-      : '<div class="card"><p>A sua conta ainda não está ligada à sua ficha de funcionário. Peça ao administrador para fazer a ligação.</p></div>'}`;
+      : '<div class="card"><p>A sua conta ainda não está ligada à sua ficha de colaborador. Peça ao administrador para fazer a ligação.</p></div>'}`;
   }
   const list = S.receipts.filter(r => !S.rFilter || r.status === S.rFilter);
   const pend = S.receipts.filter(r => r.status === 'enviado'), paid = S.receipts.filter(r => r.status === 'pago');
@@ -103,7 +103,7 @@ function viewPayments() {
   return `<div class="head"><div><h1>Recibos</h1><p>Recibos enviados pela equipa para receber os dias de trabalho.</p></div></div>
   <div class="tiles"><div class="tile"><b>${pend.length}</b><span>Por pagar (${eur(pend.reduce((s, r) => s + r.declared_cents, 0))})</span></div><div class="tile"><b>${paid.length}</b><span>Pagos (${eur(paid.reduce((s, r) => s + r.declared_cents, 0))})</span></div></div>
   <div class="card"><div class="tools"><select id="r-filter" aria-label="Filtrar por estado"><option value="">Todos os estados</option><option value="enviado" ${S.rFilter === 'enviado' ? 'selected' : ''}>Por pagar</option><option value="pago" ${S.rFilter === 'pago' ? 'selected' : ''}>Pagos</option><option value="recusado" ${S.rFilter === 'recusado' ? 'selected' : ''}>Recusados</option></select></div>
-  <div class="scroll"><table><thead><tr><th>Funcionário / projeto</th><th class="n">Dias</th><th class="n">Acordado</th><th class="n">Recibo</th><th>Ficheiro</th><th>Estado</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Sem recibos.</td></tr>'}</tbody></table></div>
+  <div class="scroll"><table><thead><tr><th>Colaborador / projeto</th><th class="n">Dias</th><th class="n">Acordado</th><th class="n">Recibo</th><th>Ficheiro</th><th>Estado</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Sem recibos.</td></tr>'}</tbody></table></div>
   <p class="note">"Acordado" = dias no projeto × valor pago por dia. Se o valor do recibo for diferente, aparece "difere": confirme antes de pagar.</p></div>`;
 }
 
@@ -159,7 +159,7 @@ function fileRows(files, staff, pid) {
 }
 function filesBlock(p) {
   return `<div class="card"><h2>Ficheiros do projeto</h2>
-    <p class="note">PDF, imagens, Word, Excel, PowerPoint, ZIP, DWG… (máx. 8 MB cada). Os ficheiros visíveis ficam disponíveis a todos os funcionários da equipa do projeto, na página "Projetos" deles. O link público abre o ficheiro sem iniciar sessão — use para clientes ou externos.</p>
+    <p class="note">PDF, imagens, Word, Excel, PowerPoint, ZIP, DWG… (máx. 8 MB cada). Os ficheiros visíveis ficam disponíveis a todos os colaboradores da equipa do projeto, na página "Projetos" deles. O link público abre o ficheiro sem iniciar sessão — use para clientes ou externos.</p>
     ${fileRows(p.files || [], true, p.id)}
     <div class="row" style="margin-top:10px"><input id="pf-file" type="file" multiple aria-label="Escolher ficheiros"><label><input type="checkbox" id="pf-vis" checked> Visível à equipa</label><button class="btn" data-fact="fadd" data-pid="${p.id}">Anexar</button></div></div>`;
 }
@@ -169,7 +169,7 @@ function readDataUrl(file) {
     const fr = new FileReader(); fr.onerror = () => rej(new Error('Não foi possível ler o ficheiro.')); fr.onload = () => res(fr.result); fr.readAsDataURL(file);
   });
 }
-/* Funcionário: lista dos meus projetos e detalhe com ficheiros */
+/* Colaborador: lista dos meus projetos e detalhe com ficheiros */
 S.myProjId = null; S.myProj = null;
 function viewMyProjects() {
   if (S.myProjId && S.myProj) {

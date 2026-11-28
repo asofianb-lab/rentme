@@ -44,12 +44,12 @@ if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'cost_cen
 /* Artista num projeto: valor para o cliente (pode diferir do habitual) e comissão da empresa, calculada com as regras do artista. */
 db.exec(`CREATE TABLE IF NOT EXISTS project_artists(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE RESTRICT,
   fee_cents INTEGER NOT NULL CHECK(fee_cents>=0), commission_cents INTEGER NOT NULL CHECK(commission_cents>=0), PRIMARY KEY(project_id,artist_id))`);
-/* Funcionários: custo/dia = o que a empresa lhes paga; rate/dia = o que cobra ao cliente. Em cada projeto os valores podem ser ajustados. */
+/* Colaboradores: custo/dia = o que a empresa lhes paga; rate/dia = o que cobra ao cliente. Em cada projeto os valores podem ser ajustados. */
 db.exec(`CREATE TABLE IF NOT EXISTS employees(id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
   cost_day_cents INTEGER NOT NULL CHECK(cost_day_cents>=0), rate_day_cents INTEGER NOT NULL CHECK(rate_day_cents>=0), notes TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS project_employees(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
   days INTEGER NOT NULL CHECK(days>0), rate_cents INTEGER NOT NULL CHECK(rate_cents>=0), cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,employee_id));`);
-/* Processo: local e dormidas no projeto; função e viatura de cada funcionário nesse projeto. */
+/* Processo: local e dormidas no projeto; função e viatura de cada colaborador nesse projeto. */
 for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle']])
   if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
 /* Regra de dias por artigo: multiplicadores do preço diário para 1, 2, 3... dias (ex.: "1;1.7;2.2"). Vazio = linear (dias x preço).
@@ -85,14 +85,14 @@ db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NO
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
-/* Despesas lançadas pelos funcionários num projeto (com foto do talão). O administrador aprova; aprovadas entram no custo do projeto
+/* Despesas lançadas pelos colaboradores num projeto (com foto do talão). O administrador aprova; aprovadas entram no custo do projeto
    e, se tiverem valor a faturar (bill_cents), seguem para o orçamento do cliente. */
 db.exec(`CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   reporter TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', amount_cents INTEGER NOT NULL CHECK(amount_cents>0), spent_on TEXT NOT NULL,
   receipt BLOB, receipt_type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pendente', decided_by TEXT NOT NULL DEFAULT '', decided_at TEXT, note TEXT NOT NULL DEFAULT '',
   bill_cents INTEGER NOT NULL DEFAULT 0, reimbursed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS expenses_project ON expenses(project_id);`);
-/* Categorias de funcionários (ex.: Técnico de som, Motorista). */
+/* Categorias de colaboradores (ex.: Técnico de som, Motorista). */
 db.exec("CREATE TABLE IF NOT EXISTS employee_categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
 if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'category_id')) db.exec('ALTER TABLE employees ADD COLUMN category_id INTEGER');
 /* Código postal e localidade (necessários para faturação) e id do cliente no Moloni. */
@@ -107,7 +107,7 @@ if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'discou
    internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
 for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0'], ['client_id', 'INTEGER']])
   if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
-/* Convites de agenda por email. Quando um projeto fica Confirmado, cada funcionário e empresa externa com email recebe um convite de calendário
+/* Convites de agenda por email. Quando um projeto fica Confirmado, cada colaborador e empresa externa com email recebe um convite de calendário
    (o Gmail mostra os botões Sim/Não e o evento entra no Google Agenda). Se o projeto deixa de estar confirmado, recebem o cancelamento.
    Envio por SMTP (sem dependências), configurado por variáveis de ambiente: SMTP_HOST, SMTP_PORT, SMTP_TLS (starttls|ssl|none), SMTP_USER, SMTP_PASS, MAIL_FROM, MAIL_FROM_NAME. Nunca inclui valores. */
 db.exec(`CREATE TABLE IF NOT EXISTS project_invites(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
@@ -188,7 +188,7 @@ function icsFold(line) {   // linhas até 75 octetos (UTF-8), continuação com 
   return out.join('\r\n ');
 }
 const fmtPt = d => d.split('-').reverse().join('/');
-/* Convite (REQUEST) ou cancelamento (CANCEL) de um projeto para um funcionário ("employee") ou empresa externa ("company"). */
+/* Convite (REQUEST) ou cancelamento (CANCEL) de um projeto para um colaborador ("employee") ou empresa externa ("company"). */
 function inviteContent(cfg, kind, ent, p, seq, cancel) {
   const D = x => x.replace(/-/g, ''), next = x => new Date(Date.parse(x + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
@@ -222,7 +222,7 @@ function inviteContent(cfg, kind, ent, p, seq, cancel) {
     : `Olá ${ent.name},\n\nO projeto "${p.name}" está confirmado para ${when}.\n\n${desc.join('\n')}\n\nAceite o convite em anexo para o juntar à sua agenda.${seq ? ' (Atualização: substitui o convite anterior.)' : ''}\n\n${cfg.fromName}`;
   return { ics, text, method, subject: cancel ? `Cancelado: ${p.name} (${when})` : `${seq ? 'Atualizado' : 'Convite'}: ${p.name} (${when})` };
 }
-/* Quem deve ter o evento: funcionários da equipa e empresas externas com material, com email válido, se o projeto estiver confirmado/efetuado. */
+/* Quem deve ter o evento: colaboradores da equipa e empresas externas com material, com email válido, se o projeto estiver confirmado/efetuado. */
 function recipientsOf(p) {
   if (!FIRM.includes(p.status)) return [];
   const emp = db.prepare('SELECT e.id, e.name, e.email FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name').all(p.id).map(r => ({ kind: 'employee', ...r }));
@@ -276,9 +276,9 @@ function initSchema2() {
       CREATE TABLE users_new(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','comercial','funcionario')), pw TEXT NOT NULL);
       INSERT INTO users_new SELECT id,email,name,role,pw FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
   }
-  /* ligação do utilizador funcionário à sua ficha de funcionário (para ver os seus projetos e dias, e enviar recibos) */
+  /* ligação do utilizador colaborador à sua ficha de colaborador (para ver os seus projetos e dias, e enviar recibos) */
   if (!db.prepare('PRAGMA table_info(users)').all().some(x => x.name === 'employee_id')) db.exec('ALTER TABLE users ADD COLUMN employee_id INTEGER');
-  /* Recibos enviados pelos funcionários para receberem os dias de trabalho de um projeto. */
+  /* Recibos enviados pelos colaboradores para receberem os dias de trabalho de um projeto. */
   db.exec(`CREATE TABLE IF NOT EXISTS payment_receipts(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter TEXT NOT NULL DEFAULT '', days INTEGER NOT NULL, due_cents INTEGER NOT NULL, declared_cents INTEGER NOT NULL CHECK(declared_cents>0),
     file BLOB NOT NULL, file_type TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'enviado', note TEXT NOT NULL DEFAULT '',
@@ -363,9 +363,9 @@ function seedArtists() {
 
 function seedEmployees() {
   const e = db.prepare('INSERT INTO employees(name,role,phone,email,cost_day_cents,rate_day_cents) VALUES(?,?,?,?,?,?)');
-  e.run('Funcionário Exemplo 1', 'Técnico de som', '+351 920 000 001', 'f1@exemplo.pt', 9000, 16000);
-  e.run('Funcionário Exemplo 2', 'Técnico de luz', '+351 920 000 002', 'f2@exemplo.pt', 9000, 16000);
-  e.run('Funcionário Exemplo 3', 'Motorista', '+351 920 000 003', 'f3@exemplo.pt', 7000, 11000);
+  e.run('Colaborador Exemplo 1', 'Técnico de som', '+351 920 000 001', 'f1@exemplo.pt', 9000, 16000);
+  e.run('Colaborador Exemplo 2', 'Técnico de luz', '+351 920 000 002', 'f2@exemplo.pt', 9000, 16000);
+  e.run('Colaborador Exemplo 3', 'Motorista', '+351 920 000 003', 'f3@exemplo.pt', 7000, 11000);
   if (db.prepare('SELECT 1 FROM projects WHERE id=1').get())
     db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents) VALUES(1,1,3,16000,9000)').run();
 }
@@ -464,7 +464,7 @@ function fullProject(p) {
     .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt') || a.warehouse.localeCompare(b.warehouse, 'pt'));
   const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
   const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, e.phone, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(c => ({ ...c }));
-  /* aviso (não bloqueia): o mesmo funcionário noutro projeto ativo com datas sobrepostas */
+  /* aviso (não bloqueia): o mesmo colaborador noutro projeto ativo com datas sobrepostas */
   const crewConflicts = p.status === 'Cancelado' ? [] : crew.flatMap(c => db.prepare(`SELECT o.name AS project FROM project_employees x JOIN projects o ON o.id=x.project_id
       WHERE x.employee_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).all(c.employee_id, p.id, p.end, p.start).map(o => ({ employee: c.name, project: o.project })));
   const trips = db.prepare('SELECT * FROM project_trips WHERE project_id=? ORDER BY id').all(p.id).map(r => {
@@ -1458,7 +1458,7 @@ async function api(req, res, url) {
     if (method === 'DELETE') { db.prepare('DELETE FROM artists WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
 
-  /* equipa: um funcionário vê os ficheiros visíveis dos projetos em que está na equipa */
+  /* equipa: um colaborador vê os ficheiros visíveis dos projetos em que está na equipa */
   const onCrew = pid => { const emp = me.role === 'funcionario' && db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id; return !!emp && !!db.prepare('SELECT 1 FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp); };
   if (parts[0] === 'files' && parts[1] && method === 'GET') {
     const f = db.prepare('SELECT * FROM project_files WHERE id=?').get(+parts[1]);
@@ -1480,7 +1480,7 @@ async function api(req, res, url) {
     return send(res, 200, db.prepare(`SELECT id, name, start, end, status FROM projects WHERE status IN ('Pendente','Confirmado','Efetuado') ${mine ? 'AND id IN (SELECT project_id FROM project_employees WHERE employee_id=?)' : ''} ORDER BY start DESC LIMIT 100`).all(...(mine ? [emp] : [])).map(r => ({ ...r })));
   }
   const myEmployee = () => db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id || null;
-  if (parts[0] === 'my-work' && method === 'GET') {   // dias de trabalho do funcionário e valor a receber (sem valores cobrados ao cliente)
+  if (parts[0] === 'my-work' && method === 'GET') {   // dias de trabalho do colaborador e valor a receber (sem valores cobrados ao cliente)
     const emp = myEmployee();
     if (!emp) return send(res, 200, { linked: false, rows: [] });
     const rows = db.prepare(`SELECT p.id AS project_id, p.name, p.start, p.end, p.status, pe.days, pe.cost_cents, COALESCE(NULLIF(pe.role,''), e.role) AS role FROM project_employees pe
@@ -1494,7 +1494,7 @@ async function api(req, res, url) {
     const id = +parts[1], isAdmin = me.role === 'admin';
     const cols = 'r.id, r.project_id, p.name AS project, r.employee_id, e.name AS employee, r.user_id, r.days, r.due_cents, r.declared_cents, r.file_type, r.file_name, r.status, r.note, r.decided_by, r.paid_at, r.created_at';
     if (method === 'GET' && !parts[1]) {
-      const rows = me.role === 'funcionario'
+      const rows = !isAdmin
         ? db.prepare(`SELECT ${cols} FROM payment_receipts r JOIN projects p ON p.id=r.project_id JOIN employees e ON e.id=r.employee_id WHERE r.user_id=? ORDER BY r.id DESC`).all(me.id)
         : db.prepare(`SELECT ${cols} FROM payment_receipts r JOIN projects p ON p.id=r.project_id JOIN employees e ON e.id=r.employee_id ORDER BY (r.status='enviado') DESC, r.id DESC LIMIT 500`).all();
       return send(res, 200, rows.map(r => ({ ...r })));
@@ -1502,12 +1502,12 @@ async function api(req, res, url) {
     if (method === 'GET' && parts[2] === 'file') {
       const r = db.prepare('SELECT user_id, file, file_type, file_name FROM payment_receipts WHERE id=?').get(id);
       if (!r) throw new HttpError(404, 'Recibo não encontrado.');
-      if (me.role === 'funcionario' && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
+      if (!isAdmin && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
       return send(res, 200, Buffer.from(r.file), { 'Content-Type': r.file_type, 'Content-Disposition': `inline; filename="${String(r.file_name || 'recibo').replace(/[^\w.\-]+/g, '_')}"`, 'Cache-Control': 'private, no-store' });
     }
     if (method === 'POST' && !parts[1]) {
       const emp = myEmployee();
-      need(emp, 'A sua conta ainda não está ligada à sua ficha de funcionário. Peça ao administrador.');
+      need(emp, 'A sua conta ainda não está ligada à sua ficha de colaborador. Peça ao administrador.');
       need(int(body.project_id, 1), 'Escolha o projeto.');
       const pe = db.prepare('SELECT pe.days, pe.cost_cents, p.status, p."end" AS pend FROM project_employees pe JOIN projects p ON p.id=pe.project_id WHERE pe.project_id=? AND pe.employee_id=?').get(body.project_id, emp);
       need(pe, 'Não está na equipa deste projeto.');
@@ -1544,14 +1544,14 @@ async function api(req, res, url) {
     const id = +parts[1], isAdmin = me.role === 'admin';
     const cols = 'e.id, e.project_id, p.name AS project, e.user_id, e.reporter, e.kind, e.description, e.amount_cents, e.spent_on, (e.receipt IS NOT NULL) AS has_receipt, e.status, e.decided_by, e.note, e.bill_cents, e.reimbursed, e.created_at';
     if (method === 'GET' && !parts[1]) {
-      const rows = me.role === 'funcionario' ? db.prepare(`SELECT ${cols} FROM expenses e JOIN projects p ON p.id=e.project_id WHERE e.user_id=? ORDER BY e.id DESC LIMIT 300`).all(me.id)
+      const rows = !isAdmin ? db.prepare(`SELECT ${cols} FROM expenses e JOIN projects p ON p.id=e.project_id WHERE e.user_id=? ORDER BY e.id DESC LIMIT 300`).all(me.id)
         : db.prepare(`SELECT ${cols} FROM expenses e JOIN projects p ON p.id=e.project_id ORDER BY (e.status='pendente') DESC, e.id DESC LIMIT 500`).all();
       return send(res, 200, rows.map(r => ({ ...r, has_receipt: !!r.has_receipt })));
     }
     if (method === 'GET' && parts[2] === 'receipt') {
       const r = db.prepare('SELECT user_id, receipt, receipt_type FROM expenses WHERE id=?').get(id);
       if (!r || !r.receipt) throw new HttpError(404, 'Sem foto.');
-      if (me.role === 'funcionario' && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
+      if (!isAdmin && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
       return send(res, 200, Buffer.from(r.receipt), { 'Content-Type': r.receipt_type, 'Cache-Control': 'private, no-store' });
     }
     if (method === 'POST' && !parts[1]) {
@@ -1613,7 +1613,7 @@ async function api(req, res, url) {
         return send(res, 200, { ok: true });
       }
       if (method === 'DELETE') {
-        db.prepare('UPDATE employees SET category_id=NULL WHERE category_id=?').run(id);   // os funcionários ficam sem categoria
+        db.prepare('UPDATE employees SET category_id=NULL WHERE category_id=?').run(id);   // os colaboradores ficam sem categoria
         db.prepare('DELETE FROM employee_categories WHERE id=?').run(id); return send(res, 200, { ok: true });
       }
     } catch (e) { if (/UNIQUE/.test(String(e.message))) throw new HttpError(409, 'Já existe uma categoria com esse nome.'); throw e; }
@@ -1634,11 +1634,11 @@ async function api(req, res, url) {
     if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const r = db.prepare(`UPDATE employees SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...clean(), id);
-      if (!r.changes) throw new HttpError(404, 'Funcionário não encontrado.');
+      if (!r.changes) throw new HttpError(404, 'Colaborador não encontrado.');
       return send(res, 200, { ok: true });
     }
     if (method === 'DELETE') {
-      try { db.prepare('DELETE FROM employees WHERE id=?').run(id); } catch { throw new HttpError(409, 'Este funcionário está em projetos.'); }
+      try { db.prepare('DELETE FROM employees WHERE id=?').run(id); } catch { throw new HttpError(409, 'Este colaborador está em projetos.'); }
       return send(res, 200, { ok: true });
     }
   }
@@ -1715,7 +1715,7 @@ async function api(req, res, url) {
       if (method === 'DELETE') { db.prepare('DELETE FROM project_employees WHERE project_id=? AND employee_id=?').run(id, eid); return send(res, 200, fullProject(getProject(id))); }
       if (method === 'PUT') {
         const e = db.prepare('SELECT * FROM employees WHERE id=?').get(eid);
-        if (!e) throw new HttpError(404, 'Funcionário não encontrado.');
+        if (!e) throw new HttpError(404, 'Colaborador não encontrado.');
         const cur = db.prepare('SELECT * FROM project_employees WHERE project_id=? AND employee_id=?').get(id, eid);
         const days = body.days ?? cur?.days ?? daysOf(p), rate = body.rate_cents ?? cur?.rate_cents ?? e.rate_day_cents, cost = body.cost_cents ?? cur?.cost_cents ?? e.cost_day_cents;
         const role = String(body.role ?? cur?.role ?? e.role).slice(0, 200), vehicle = String(body.vehicle ?? cur?.vehicle ?? '').slice(0, 200);
@@ -1903,14 +1903,14 @@ async function api(req, res, url) {
       need(str(body.email) && /^\S+@\S+\.\S+$/.test(body.email) && str(body.name) && ['admin', 'comercial', 'funcionario'].includes(body.role)
         && typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 200, 'Verifique o email, nome, perfil e uma palavra-passe com 8 ou mais caracteres.');
       const empId = body.employee_id ?? null;
-      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Funcionário inválido.');
+      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Colaborador inválido.');
       try { db.prepare('INSERT INTO users(email,name,role,pw,employee_id) VALUES(?,?,?,?,?)').run(body.email.trim().toLowerCase(), body.name.trim(), body.role, hashPw(body.password), empId); }
       catch { throw new HttpError(409, 'Já existe um utilizador com esse email.'); }
       return send(res, 201, { ok: true });
     }
-    if (method === 'PUT' && parts[1]) {   // ligar o utilizador a uma ficha de funcionário
+    if (method === 'PUT' && parts[1]) {   // ligar o utilizador a uma ficha de colaborador
       const empId = body.employee_id ?? null;
-      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Funcionário inválido.');
+      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Colaborador inválido.');
       const r = db.prepare('UPDATE users SET employee_id=? WHERE id=?').run(empId, +parts[1]);
       if (!r.changes) throw new HttpError(404, 'Utilizador não encontrado.');
       return send(res, 200, { ok: true });
