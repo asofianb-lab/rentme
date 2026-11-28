@@ -84,6 +84,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NO
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
+/* Desconto direto (%) do cliente: aplicado por defeito aos projetos a que o cliente é associado (continua editável em cada projeto). */
+if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'discount')) db.exec('ALTER TABLE clients ADD COLUMN discount INTEGER NOT NULL DEFAULT 0');
 /* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
    internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
 for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0'], ['client_id', 'INTEGER']])
@@ -442,7 +444,7 @@ function fullProject(p) {
   const companyCosts = db.prepare('SELECT c.warehouse_id, w.name, c.cost_cents FROM project_company_costs c JOIN warehouses w ON w.id=c.warehouse_id WHERE c.project_id=? ORDER BY w.name').all(p.id).map(r => ({ ...r }))
     .filter(c => c.warehouse_id !== p.sub_company_id);   // a empresa subcontratada é paga pelo valor da subcontratação
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
-  const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, contact, email, phone FROM clients WHERE id=?').get(p.client_id) : null;
+  const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
   return { ...p, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
@@ -1319,11 +1321,12 @@ async function api(req, res, url) {
       need(str(body.name) && String(body.name).length <= 200, 'Indique o nome do cliente.');
       const o = (f, n = 200) => String(body[f] ?? '').trim().slice(0, n);
       need(!o('email') || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o('email')), 'Email inválido.');
+      const discount = body.discount ?? 0; need(int(discount, 0, 100), 'O desconto deve estar entre 0 e 100%.');
       const kind = body.kind ?? 'final'; need(['final', 'parceira'].includes(kind), 'Tipo de cliente inválido.');
-      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000), kind];
+      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000), kind, discount];
     };
-    const cols = 'name,vat,address,contact,email,phone,notes,kind';
-    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    const cols = 'name,vat,address,contact,email,phone,notes,kind,discount';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const v = clean();
       const r = db.prepare(`UPDATE clients SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...v, id);
@@ -1553,8 +1556,9 @@ async function api(req, res, url) {
       let clientId = body.client_id === undefined ? p.client_id : body.client_id, clientName = body.client ?? p.client;
       if (clientId !== null && clientId !== undefined) {
         need(int(clientId, 1), 'Cliente inválido.');
-        const c = db.prepare('SELECT name FROM clients WHERE id=?').get(clientId); need(c, 'Cliente não encontrado.');
+        const c = db.prepare('SELECT name, discount FROM clients WHERE id=?').get(clientId); need(c, 'Cliente não encontrado.');
         clientName = c.name.slice(0, 200);
+        if (clientId !== p.client_id && body.discount === undefined) body.discount = c.discount;   // ao associar o cliente, aplica o desconto dele
       } else clientId = null;
       const n = { name: body.name ?? p.name, client: clientName, start: body.start ?? p.start, end: body.end ?? p.end,
         status: body.status ?? p.status, discount: body.discount ?? p.discount,
