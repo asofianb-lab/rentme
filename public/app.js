@@ -352,7 +352,7 @@ function applyScan() {
   const it = S.items.find(x => x.id === SCAN.i);
   if (!it) { toast('Artigo não encontrado.'); return; }
   if (chkState()?.pid) { chkScan(it.id).then(() => render()); return; }
-  if (it.kind !== 'kit') { S.view = 'emprestimos'; S.lForm = { ...S.lForm, item: it.name, item_id: it.id, unit: SCAN.u ? 'unidade ' + SCAN.u : '', qty: '1' }; toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}: diga com que cliente fica`); return; }
+  if (it.kind !== 'kit') { S.view = 'emprestimos'; S.lNew = true; S.lForm = { ...S.lForm, item: it.name, item_id: it.id, unit: SCAN.u ? 'unidade ' + SCAN.u : '', qty: '1' }; toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}: diga com que cliente fica`); return; }
   S.view = 'inventario'; S.search = it.name; S.cat = 'Todas'; S.scanned = { id: it.id, u: SCAN.u }; S.invSel = it.id;
   toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}`);
 }
