@@ -1,0 +1,1502 @@
+'use strict';
+/*
+ * Gestão de Aluguer – servidor web.
+ * Node >= 22.13 (SQLite incluído). Única dependência: pdf-lib (orçamentos em PDF).
+ */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+const qr = require('./qr');
+
+const PORT = +process.env.PORT || 3000;
+const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'app.db');
+const LEGACY_NAME = process.env.COMPANY_NAME || 'A sua empresa';
+const VAT_RATE = 0.23;
+const SESSION_DAYS = 30;
+const SEP = ' > ', MAX_DEPTH = 6;   // separador e níveis máximos das categorias
+
+fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+const { AsyncLocalStorage } = require("node:async_hooks");
+const als = new AsyncLocalStorage();
+/* Multi-empresa: cada empresa tem a sua base de dados; o pedido corre no contexto da empresa (db aponta para ela). */
+const db = new Proxy({}, { get(_, k) { const d = als.getStore()?.db; if (!d) throw new Error("Sem empresa no contexto."); const v = d[k]; return typeof v === "function" ? v.bind(d) : v; } });
+const companyName = () => als.getStore()?.name || "";
+function initSchema() {
+db.exec(`
+PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','comercial')), pw TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent_id INTEGER REFERENCES categories(id) ON DELETE RESTRICT);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, cat TEXT NOT NULL, qty INTEGER NOT NULL CHECK(qty>=0), price_cents INTEGER NOT NULL CHECK(price_cents>=0), kind TEXT NOT NULL DEFAULT 'simple' CHECK(kind IN('simple','case','kit')), cost_cents INTEGER NOT NULL DEFAULT 0 CHECK(cost_cents>=0));
+CREATE TABLE IF NOT EXISTS item_content(parent_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, child_id INTEGER NOT NULL REFERENCES items(id) ON DELETE RESTRICT, qty INTEGER NOT NULL CHECK(qty>0), PRIMARY KEY(parent_id,child_id));
+CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, client TEXT NOT NULL DEFAULT '', start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Rascunho', discount INTEGER NOT NULL DEFAULT 0, created_by INTEGER REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS lines(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE RESTRICT, qty INTEGER NOT NULL CHECK(qty>0), UNIQUE(project_id,item_id));
+`);
+/* Artistas nacionais. Comissão paga pelo artista à empresa: 'percent' guarda pontos base (1250 = 12,5 %), 'fixed' guarda cêntimos. */
+db.exec(`CREATE TABLE IF NOT EXISTS artists(id INTEGER PRIMARY KEY, name TEXT NOT NULL, genre TEXT NOT NULL DEFAULT '', contact TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  fee_cents INTEGER NOT NULL CHECK(fee_cents>=0), commission_type TEXT NOT NULL CHECK(commission_type IN('percent','fixed')), commission_value INTEGER NOT NULL CHECK(commission_value>=0), notes TEXT NOT NULL DEFAULT '')`);
+if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'cost_cents'))
+  db.exec('ALTER TABLE items ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0');
+/* Artista num projeto: valor para o cliente (pode diferir do habitual) e comissão da empresa, calculada com as regras do artista. */
+db.exec(`CREATE TABLE IF NOT EXISTS project_artists(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE RESTRICT,
+  fee_cents INTEGER NOT NULL CHECK(fee_cents>=0), commission_cents INTEGER NOT NULL CHECK(commission_cents>=0), PRIMARY KEY(project_id,artist_id))`);
+/* Funcionários: custo/dia = o que a empresa lhes paga; rate/dia = o que cobra ao cliente. Em cada projeto os valores podem ser ajustados. */
+db.exec(`CREATE TABLE IF NOT EXISTS employees(id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+  cost_day_cents INTEGER NOT NULL CHECK(cost_day_cents>=0), rate_day_cents INTEGER NOT NULL CHECK(rate_day_cents>=0), notes TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS project_employees(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+  days INTEGER NOT NULL CHECK(days>0), rate_cents INTEGER NOT NULL CHECK(rate_cents>=0), cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,employee_id));`);
+/* Processo: local e dormidas no projeto; função e viatura de cada funcionário nesse projeto. */
+for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle']])
+  if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+/* Regra de dias por artigo: multiplicadores do preço diário para 1, 2, 3... dias (ex.: "1;1.7;2.2"). Vazio = linear (dias x preço).
+   Para dias além da lista: último valor + day_extra por cada dia a mais. */
+for (const [c, d] of [['image', 'BLOB'], ['image_type', 'TEXT'], ['image_credit', "TEXT NOT NULL DEFAULT ''"]])
+  if (!db.prepare('PRAGMA table_info(items)').all().some(x => x.name === c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${d}`);
+if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'day_rule')) db.exec("ALTER TABLE items ADD COLUMN day_rule TEXT NOT NULL DEFAULT ''");
+if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'day_extra')) db.exec('ALTER TABLE items ADD COLUMN day_extra REAL NOT NULL DEFAULT 1');
+/* Categorias em árvore (qualquer nível, até MAX_DEPTH). Cada artigo pertence a uma categoria que já tem de existir.
+   Bases antigas (categoria em texto) são convertidas aqui: "Som > Colunas" cria os dois níveis. */
+if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'category_id')) db.exec('ALTER TABLE items ADD COLUMN category_id INTEGER REFERENCES categories(id)');
+for (const it of db.prepare('SELECT id,cat FROM items WHERE category_id IS NULL').all())
+  db.prepare('UPDATE items SET category_id=? WHERE id=?').run(ensureCategoryPath(String(it.cat || 'Geral').split('>').map(x => x.trim()).filter(Boolean)), it.id);
+/* Armazéns. Internos têm stock próprio (item_stock); "externos" representam outra empresa a quem se pede material (stock ilimitado, sem conflitos).
+   items.qty continua a ser o total em armazéns internos. Cada linha de projeto sai de um armazém. */
+db.exec(`CREATE TABLE IF NOT EXISTS warehouses(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, external INTEGER NOT NULL DEFAULT 0, contact TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS item_stock(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT, qty INTEGER NOT NULL CHECK(qty>0), PRIMARY KEY(item_id,warehouse_id));`);
+/* Em armazéns externos item_stock é o inventário da empresa: o que tem (informativo, nunca bloqueia) e quanto nos cobra por dia (cost_cents). */
+if (!db.prepare('PRAGMA table_info(item_stock)').all().some(c => c.name === 'cost_cents')) db.exec('ALTER TABLE item_stock ADD COLUMN cost_cents INTEGER CHECK(cost_cents>=0)');
+if (!db.prepare('SELECT 1 FROM warehouses WHERE external=0').get()) db.prepare("INSERT INTO warehouses(name) VALUES('Armazém principal')").run();
+db.prepare("INSERT INTO item_stock(item_id,warehouse_id,qty) SELECT id, ?, qty FROM items WHERE kind<>'kit' AND qty>0 AND id NOT IN (SELECT item_id FROM item_stock)").run(internalIds()[0]);
+if (!db.prepare('PRAGMA table_info(lines)').all().some(c => c.name === 'warehouse_id')) {
+  db.exec(`BEGIN; CREATE TABLE lines_new(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE RESTRICT,
+    warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT, qty INTEGER NOT NULL CHECK(qty>0), cost_override INTEGER CHECK(cost_override>=0), UNIQUE(project_id,item_id,warehouse_id));
+    INSERT INTO lines_new(id,project_id,item_id,warehouse_id,qty) SELECT id,project_id,item_id,${internalIds()[0]},qty FROM lines;
+    DROP TABLE lines; ALTER TABLE lines_new RENAME TO lines; COMMIT;`);
+}
+/* Material de empresas externas: sem custo por dia; em cada projeto indica-se só o valor final pago a cada empresa (sem IVA). */
+db.exec(`CREATE TABLE IF NOT EXISTS project_company_costs(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+  cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,warehouse_id));`);
+/* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
+   internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
+for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0']])
+  if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
+/* Convites de agenda por email. Quando um projeto fica Confirmado, cada funcionário e empresa externa com email recebe um convite de calendário
+   (o Gmail mostra os botões Sim/Não e o evento entra no Google Agenda). Se o projeto deixa de estar confirmado, recebem o cancelamento.
+   Envio por SMTP (sem dependências), configurado por variáveis de ambiente: SMTP_HOST, SMTP_PORT, SMTP_TLS (starttls|ssl|none), SMTP_USER, SMTP_PASS, MAIL_FROM, MAIL_FROM_NAME. Nunca inclui valores. */
+db.exec(`CREATE TABLE IF NOT EXISTS project_invites(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(project_id,kind,ref_id));`);
+}
+const internalIds = () => db.prepare('SELECT id FROM warehouses WHERE external=0 ORDER BY id').all().map(r => r.id);
+const net = require('node:net'), tlsMod = require('node:tls');
+const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
+function mailConfig() {
+  const e = process.env, mode = (e.SMTP_TLS || 'starttls').toLowerCase();
+  const from = e.MAIL_FROM || e.SMTP_USER || '';
+  return { host: e.SMTP_HOST || '', port: +e.SMTP_PORT || (mode === 'ssl' ? 465 : 587), mode, user: e.SMTP_USER || '', pass: e.SMTP_PASS || '', from, fromName: e.MAIL_FROM_NAME || companyName(),
+    configured: !!(e.SMTP_HOST && EMAIL_RE.test(from)) };
+}
+/* Cliente SMTP mínimo: STARTTLS ou TLS direto, AUTH PLAIN, uma mensagem por ligação. */
+async function smtpSend(cfg, to, raw) {
+  let sock = await new Promise((res, rej) => {
+    const s = cfg.mode === 'ssl' ? tlsMod.connect({ host: cfg.host, port: cfg.port, servername: cfg.host }, () => res(s)) : net.connect({ host: cfg.host, port: cfg.port }, () => res(s));
+    s.once('error', rej); s.setTimeout(20000, () => s.destroy(new Error('Tempo esgotado a ligar ao servidor de email.')));
+  });
+  let buf = '', cur = [], pending = null, err = null; const replies = [];
+  const fail = e => { err = e; if (pending) { const p = pending; pending = null; p.rej(e); } };
+  const onData = d => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\r\n')) >= 0;) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 2); cur.push(line);
+      if (/^\d{3}( |$)/.test(line)) { const r = { code: +line.slice(0, 3), text: cur.join('\n') }; cur = []; if (pending) { const p = pending; pending = null; p.res(r); } else replies.push(r); }
+    }
+  };
+  const attach = x => { x.setEncoding('utf8'); x.on('data', onData); x.on('error', fail); x.on('close', () => fail(err || new Error('Ligação ao servidor de email fechada.'))); x.setTimeout(20000, () => x.destroy(new Error('Tempo esgotado a falar com o servidor de email.'))); };
+  const read = () => err ? Promise.reject(err) : replies.length ? Promise.resolve(replies.shift()) : new Promise((res, rej) => { pending = { res, rej }; });
+  const cmd = async (line, ok) => { sock.write(line + '\r\n'); const r = await read(); if (!ok.includes(r.code)) throw new Error(`Servidor de email: ${r.text.replace(/\n/g, ' ')}`); return r; };
+  attach(sock);
+  try {
+    const g = await read(); if (g.code !== 220) throw new Error('Servidor de email: ' + g.text);
+    let caps = (await cmd('EHLO gestao-aluguer', [250])).text;
+    if (cfgNeedsStartTls(cfg)) {
+      if (!/STARTTLS/i.test(caps)) throw new Error('O servidor de email não oferece STARTTLS.');
+      await cmd('STARTTLS', [220]);
+      sock.removeAllListeners('data'); sock.removeAllListeners('close'); sock.removeAllListeners('error');
+      buf = ''; cur = [];
+      sock = tlsMod.connect({ socket: sock, servername: cfg.host });
+      attach(sock); await new Promise((res, rej) => { sock.once('secureConnect', res); sock.once('error', rej); });
+      caps = (await cmd('EHLO gestao-aluguer', [250])).text;
+    }
+    if (cfg.user) await cmd('AUTH PLAIN ' + Buffer.from(`\0${cfg.user}\0${cfg.pass}`).toString('base64'), [235]);
+    await cmd(`MAIL FROM:<${cfg.from}>`, [250]);
+    await cmd(`RCPT TO:<${to}>`, [250, 251]);
+    await cmd('DATA', [354]);
+    await cmd(raw.replace(/\r?\n/g, '\r\n').replace(/\r\n\./g, '\r\n..').replace(/\r\n$/, '') + '\r\n.', [250]);
+    sock.write('QUIT\r\n');
+  } finally { sock.destroy(); }
+}
+const cfgNeedsStartTls = cfg => cfg.mode === 'starttls';
+const hdr = v => String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
+const encWord = v => /^[\x20-\x7e]*$/.test(v) ? v.replace(/["\\]/g, '') : `=?UTF-8?B?${Buffer.from(v, 'utf8').toString('base64')}?=`;
+const b64lines = v => (Buffer.isBuffer(v) ? v : Buffer.from(v, 'utf8')).toString('base64').replace(/.{76}/g, '$&\r\n');
+function buildMail(cfg, { to, toName, subject, text, ics, method }) {
+  const id = crypto.randomBytes(12).toString('hex'), bm = '=_mix_' + id, ba = '=_alt_' + id;
+  return [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: "${encWord(hdr(toName))}" <${to}>`, `Subject: ${encWord(hdr(subject))}`, `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${id}@gestao-aluguer>`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bm}"`, '',
+    `--${bm}`, `Content-Type: multipart/alternative; boundary="${ba}"`, '',
+    `--${ba}`, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text),
+    `--${ba}`, `Content-Type: text/calendar; charset=utf-8; method=${method}`, 'Content-Transfer-Encoding: base64', '', b64lines(ics),
+    `--${ba}--`, '',
+    `--${bm}`, 'Content-Type: application/ics; name="convite.ics"', 'Content-Disposition: attachment; filename="convite.ics"', 'Content-Transfer-Encoding: base64', '', b64lines(ics),
+    `--${bm}--`, ''].join('\r\n');
+}
+const icsEsc = v => String(v ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+function icsFold(line) {   // linhas até 75 octetos (UTF-8), continuação com espaço
+  const out = []; let cur = '', n = 0;
+  for (const ch of line) {
+    const b = Buffer.byteLength(ch);
+    if (n + b > (out.length ? 74 : 75)) { out.push(cur); cur = ''; n = 0; }
+    cur += ch; n += b;
+  }
+  out.push(cur);
+  return out.join('\r\n ');
+}
+const fmtPt = d => d.split('-').reverse().join('/');
+/* Convite (REQUEST) ou cancelamento (CANCEL) de um projeto para um funcionário ("employee") ou empresa externa ("company"). */
+function inviteContent(cfg, kind, ent, p, seq, cancel) {
+  const D = x => x.replace(/-/g, ''), next = x => new Date(Date.parse(x + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const desc = [];
+  if (!cancel) {
+    if (kind === 'employee') {
+      const x = db.prepare("SELECT COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? AND pe.employee_id=?").get(p.id, ent.id);
+      if (x?.role) desc.push('Função: ' + x.role); if (x?.vehicle) desc.push('Viatura: ' + x.vehicle);
+    }
+    const isSub = kind === 'company' && p.sub_company_id === ent.id;
+    if (p.client && (kind === 'employee' || (isSub && p.sub_show_client))) desc.push('Cliente: ' + p.client);
+    if (p.location) desc.push('Local: ' + p.location);
+    if (kind === 'employee' && p.lodging) desc.push('Dormidas: ' + p.lodging);
+    if (kind === 'employee' && p.meals) desc.push('Refeições: ' + p.meals);
+    if (isSub && p.sub_scope) desc.push('Serviço: ' + p.sub_scope);
+    if (kind === 'company') {   // sem valores: o material que a empresa deve usar (do seu inventário) e, se executa o serviço, o que lhe fornecemos
+      const q = (own) => db.prepare(`SELECT l.qty, i.name FROM lines l JOIN items i ON i.id=l.item_id WHERE l.project_id=? AND l.warehouse_id ${own ? '=' : '<>'} ? ORDER BY i.name`).all(p.id, ent.id);
+      desc.push(isSub ? 'Material a utilizar (da vossa empresa):' : 'Material pedido:');
+      for (const l of q(true)) desc.push(`- ${l.qty}x ${l.name}`);
+      if (isSub && q(false).length) { desc.push('Material fornecido por nós:'); for (const l of q(false)) desc.push(`- ${l.qty}x ${l.name}`); }
+    }
+  }
+  const method = cancel ? 'CANCEL' : 'REQUEST';
+  const ev = ['BEGIN:VEVENT', `UID:p${p.id}-${kind}${ent.id}@gestao-aluguer`, `DTSTAMP:${stamp}`, `SEQUENCE:${seq}`, `DTSTART;VALUE=DATE:${D(p.start)}`, `DTEND;VALUE=DATE:${next(p.end)}`,
+    `SUMMARY:${icsEsc(p.name)}`, ...(p.location && !cancel ? [`LOCATION:${icsEsc(p.location.split(/\r?\n/)[0])}`] : []), ...(desc.length ? [`DESCRIPTION:${icsEsc(desc.join('\n'))}`] : []),
+    `ORGANIZER;CN=${icsEsc(cfg.fromName)}:mailto:${cfg.from}`, `ATTENDEE;CN=${icsEsc(ent.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=${cancel ? 'FALSE' : 'TRUE'}:mailto:${ent.email}`,
+    `STATUS:${cancel ? 'CANCELLED' : 'CONFIRMED'}`, 'TRANSP:OPAQUE', 'END:VEVENT'];
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Gestao de Aluguer//PT', 'CALSCALE:GREGORIAN', `METHOD:${method}`, ...ev, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
+  const when = `${fmtPt(p.start)} a ${fmtPt(p.end)}`;
+  const text = cancel ? `Olá ${ent.name},\n\nO projeto "${p.name}" (${when}) foi cancelado ou deixou de estar confirmado. O evento foi removido da sua agenda.\n\n${cfg.fromName}`
+    : `Olá ${ent.name},\n\nO projeto "${p.name}" está confirmado para ${when}.\n\n${desc.join('\n')}\n\nAceite o convite em anexo para o juntar à sua agenda.${seq ? ' (Atualização: substitui o convite anterior.)' : ''}\n\n${cfg.fromName}`;
+  return { ics, text, method, subject: cancel ? `Cancelado: ${p.name} (${when})` : `${seq ? 'Atualizado' : 'Convite'}: ${p.name} (${when})` };
+}
+/* Quem deve ter o evento: funcionários da equipa e empresas externas com material, com email válido, se o projeto estiver confirmado/efetuado. */
+function recipientsOf(p) {
+  if (!FIRM.includes(p.status)) return [];
+  const emp = db.prepare('SELECT e.id, e.name, e.email FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name').all(p.id).map(r => ({ kind: 'employee', ...r }));
+  const comp = db.prepare('SELECT DISTINCT w.id, w.name, w.email FROM lines l JOIN warehouses w ON w.id=l.warehouse_id WHERE l.project_id=? AND w.external=1 ORDER BY w.name').all(p.id).map(r => ({ kind: 'company', ...r }));
+  const sub = p.sub_company_id ? db.prepare('SELECT id, name, email FROM warehouses WHERE id=?').all(p.sub_company_id).map(r => ({ kind: 'company', ...r })) : [];
+  const seen = new Set(), all = [];
+  for (const r of [...emp, ...comp, ...sub]) { const k = r.kind + r.id; if (!seen.has(k)) { seen.add(k); all.push(r); } }
+  return all.map(r => ({ ...r, ref: r.id }));
+}
+async function syncInvites(projectId, { resend = false } = {}) {
+  const cfg = mailConfig();
+  if (!cfg.configured) throw new HttpError(409, 'O envio de email não está configurado no servidor (SMTP_HOST e MAIL_FROM).');
+  const p = getProject(projectId);
+  const out = { sent: 0, cancelled: 0, failed: [], no_email: [] };
+  const want = recipientsOf(p), key = r => `${r.kind}:${r.ref}`;
+  const have = new Map(db.prepare("SELECT * FROM project_invites WHERE project_id=?").all(projectId).map(r => [`${r.kind}:${r.ref_id}`, { ...r }]));
+  const save = (r, email, seq, status, error) => db.prepare(`INSERT INTO project_invites(project_id,kind,ref_id,name,email,seq,status,error,sent_at) VALUES(?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(project_id,kind,ref_id) DO UPDATE SET name=excluded.name,email=excluded.email,seq=excluded.seq,status=excluded.status,error=excluded.error,sent_at=excluded.sent_at`)
+    .run(projectId, r.kind, r.ref, r.name, email, seq, status, error, new Date().toISOString());
+  const send = async (r, email, seq, cancel) => {
+    const c = inviteContent(cfg, r.kind, { id: r.ref, name: r.name, email }, p, seq, cancel);
+    await smtpSend(cfg, email, buildMail(cfg, { to: email, toName: r.name, subject: c.subject, text: c.text, ics: c.ics, method: c.method }));
+  };
+  for (const r of want) {
+    const old = have.get(key(r));
+    if (!EMAIL_RE.test(r.email)) { out.no_email.push(r.name); continue; }
+    if (old && old.status === 'enviado' && old.email !== r.email) {   // o email mudou: cancela no antigo
+      try { await send(r, old.email, old.seq + 1, true); } catch { /* o endereço antigo pode já não existir */ }
+      old.status = 'cancelado'; old.seq += 1;
+    }
+    if (old && old.status === 'enviado' && !resend) continue;
+    const seq = old ? old.seq + 1 : 0;
+    try { await send(r, r.email, seq, false); save(r, r.email, seq, 'enviado', ''); out.sent++; }
+    catch (e) { save(r, r.email, seq, 'erro', String(e.message).slice(0, 300)); out.failed.push({ name: r.name, error: e.message }); }
+  }
+  const wanted = new Set(want.map(key));
+  for (const [k, old] of have) {
+    if (wanted.has(k) || old.status !== 'enviado') continue;
+    const r = { kind: old.kind, ref: old.ref_id, name: old.name };
+    try { await send(r, old.email, old.seq + 1, true); save(r, old.email, old.seq + 1, 'cancelado', ''); out.cancelled++; }
+    catch (e) { out.failed.push({ name: old.name, error: e.message }); }
+  }
+  return out;
+}
+/* Deslocações: preço por km cobrado ao cliente (rate) e custo por km para a empresa (cost), em cêntimos (admite decimais).
+   Valores por defeito em settings; cada deslocação pode ajustá-los. Com cobrado = 0 a deslocação é só custo interno. */
+function initSchema2() {
+  /* perfil "funcionario" (só vê material e reporta avarias): reconstrói a tabela de utilizadores se ainda não o permite */
+  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get().sql.includes('funcionario')) {
+    db.exec(`PRAGMA foreign_keys=OFF; BEGIN;
+      CREATE TABLE users_new(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','comercial','funcionario')), pw TEXT NOT NULL);
+      INSERT INTO users_new SELECT id,email,name,role,pw FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
+    reported_by INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter TEXT NOT NULL DEFAULT '', reported_at TEXT NOT NULL, resolved_at TEXT, resolution TEXT NOT NULL DEFAULT '');`);
+
+db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
+  km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
+}
+const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
+const settingsOf = () => ({ km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents') });
+const STATUSES = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
+const FIRM = ['Confirmado', 'Efetuado'];   // estados em que o material tem de estar garantido
+
+/* ---------- Palavras-passe e sessões ---------- */
+function hashPw(pw) {
+  const salt = crypto.randomBytes(16);
+  return salt.toString('hex') + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
+}
+function checkPw(pw, stored) {
+  const [s, h] = stored.split(':');
+  const a = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64), b = Buffer.from(h, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+
+function seedAdmin(email, name, pw) {
+  db.prepare('INSERT INTO users(email,name,role,pw) VALUES(?,?,?,?)').run(email, name, 'admin', hashPw(pw));
+}
+
+function seedDemo() {
+  const it = db.prepare("INSERT INTO items(name,cat,category_id,qty,price_cents,kind) VALUES(?,'',?,?,?,?)");
+  const add = (name, path, qty, price, kind = 'simple') => it.run(name, ensureCategoryPath(path.split(SEP)), qty, price, kind);
+  add('Coluna ativa 12"', 'Som > Colunas > Ativas', 24, 1800); add('Subwoofer 18"', 'Som > Colunas > Subwoofers', 8, 3500);
+  add('Mesa de mistura digital 32 canais', 'Som > Mesas', 2, 12000); add('Microfone sem fios', 'Som > Microfones', 16, 2200);
+  add('Moving head LED', 'Luz > Cabeças móveis', 20, 2800); add('Par LED RGBW', 'Luz > Projetores fixos', 40, 800);
+  add('Controlador DMX', 'Luz > Controlo', 4, 4500); add('Painel LED P3.9 (0,5 x 0,5 m)', 'Vídeo > Ecrãs LED', 100, 1200);
+  add('Projetor 10 000 lm', 'Vídeo > Projeção', 3, 16000); add('Truss 2 m', 'Estrutura > Truss', 30, 600);
+  add('Palco modular 2 x 1 m', 'Estrutura > Palcos', 24, 1500); add('Cabo powerCON 5 m', 'Luz > Cabos', 60, 100);
+  add('Flight case 4 moving heads', 'Luz > Cabeças móveis', 3, 10000, 'case');   // id 13: caixa física, sai inteira
+  add('Kit som conferência', 'Som > Kits', 0, 5000, 'kit');                       // id 14: kit virtual, expande para o conteúdo
+  const ct = db.prepare('INSERT INTO item_content(parent_id,child_id,qty) VALUES(?,?,?)');
+  ct.run(13, 5, 4); ct.run(13, 12, 4); ct.run(14, 1, 2); ct.run(14, 4, 2);
+  const main = internalIds()[0];
+  db.prepare("INSERT INTO item_stock(item_id,warehouse_id,qty) SELECT id, ?, qty FROM items WHERE kind<>'kit' AND qty>0").run(main);
+  const porto = Number(db.prepare("INSERT INTO warehouses(name) VALUES('Armazém Porto')").run().lastInsertRowid);
+  db.prepare("INSERT INTO warehouses(name,external,contact,email,phone) VALUES('Empresa Exemplo, Lda (subaluguer)',1,'Comercial','geral@empresa-exemplo.pt','+351 220 000 000')").run();
+  db.prepare('UPDATE item_stock SET qty=20 WHERE item_id=10 AND warehouse_id=?').run(main);   // Truss 2 m: 20 em Lisboa + 10 no Porto
+  db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(10,?,10)').run(porto);
+  const pr = db.prepare('INSERT INTO projects(name,client,start,end,status,discount) VALUES(?,?,?,?,?,?)');
+  const lnRaw = db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty) VALUES(?,?,?,?)');
+  const ln = { run: (p, i, q) => lnRaw.run(p, i, main, q) };
+  const p1 = pr.run('Conferência Tech Lisboa', 'Atlântico Eventos', '2026-12-03', '2026-12-05', 'Confirmado', 5).lastInsertRowid;
+  [[1, 12], [4, 8], [13, 2], [8, 60], [10, 10]].forEach(([i, q]) => ln.run(p1, i, q));
+  const p2 = pr.run('Concerto de Natal Sintra', 'Câmara Municipal', '2026-12-12', '2026-12-14', 'Orçamento enviado', 0).lastInsertRowid;
+  [[1, 16], [2, 6], [3, 1], [6, 30], [11, 20]].forEach(([i, q]) => ln.run(p2, i, q));
+  const p3 = pr.run('Gala Anual Seguros Tejo', 'Tejo Seguros', '2026-12-04', '2026-12-06', 'Rascunho', 0).lastInsertRowid;
+  [[13, 1], [5, 4], [1, 10], [9, 2], [6, 20]].forEach(([i, q]) => ln.run(p3, i, q));
+}
+
+function seedArtists() {
+  const a = db.prepare('INSERT INTO artists(name,genre,contact,email,phone,fee_cents,commission_type,commission_value) VALUES(?,?,?,?,?,?,?,?)');
+  a.run('Artista Exemplo A', 'Fado', 'Agência Exemplo', 'a@exemplo.pt', '+351 910 000 001', 250000, 'percent', 1500);
+  a.run('Banda Exemplo B', 'Pop/Rock', 'Manager B', 'b@exemplo.pt', '+351 910 000 002', 480000, 'percent', 1000);
+  a.run('DJ Exemplo C', 'Eletrónica', 'DJ C', 'c@exemplo.pt', '+351 910 000 003', 150000, 'fixed', 20000);
+  db.exec("UPDATE items SET cost_cents=CAST(price_cents*0.35 AS INTEGER) WHERE kind<>'kit'");
+  db.exec("UPDATE items SET day_rule='1;1.7;2.2', day_extra=0.5 WHERE id IN (1,5,6)");   // regra de dias de exemplo   // custo interno de exemplo
+  if (db.prepare('SELECT 1 FROM projects WHERE id=2').get())
+    db.prepare('INSERT INTO project_artists(project_id,artist_id,fee_cents,commission_cents) VALUES(2,1,250000,37500)').run();
+}
+
+function seedEmployees() {
+  const e = db.prepare('INSERT INTO employees(name,role,phone,email,cost_day_cents,rate_day_cents) VALUES(?,?,?,?,?,?)');
+  e.run('Funcionário Exemplo 1', 'Técnico de som', '+351 920 000 001', 'f1@exemplo.pt', 9000, 16000);
+  e.run('Funcionário Exemplo 2', 'Técnico de luz', '+351 920 000 002', 'f2@exemplo.pt', 9000, 16000);
+  e.run('Funcionário Exemplo 3', 'Motorista', '+351 920 000 003', 'f3@exemplo.pt', 7000, 11000);
+  if (db.prepare('SELECT 1 FROM projects WHERE id=1').get())
+    db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents) VALUES(1,1,3,16000,9000)').run();
+}
+function seedDemoAll() {
+if (process.env.SEED_DEMO === '1' && !db.prepare('SELECT 1 FROM items LIMIT 1').get()) seedDemo();
+if (process.env.SEED_DEMO === '1' && !db.prepare('SELECT 1 FROM artists LIMIT 1').get()) seedArtists();
+if (process.env.SEED_DEMO === '1' && !db.prepare('SELECT 1 FROM employees LIMIT 1').get()) seedEmployees();
+if (process.env.SEED_DEMO === '1' && !db.prepare('SELECT 1 FROM settings LIMIT 1').get()) {
+  db.prepare("INSERT INTO settings(key,value) VALUES('km_rate_cents','60'),('km_cost_cents','40')").run();
+  if (db.prepare('SELECT 1 FROM projects WHERE id=1').get())
+    db.prepare("INSERT INTO project_trips(project_id,description,km,round_trip,rate_cents,cost_cents) VALUES(1,'Carrinha Sprinter',120,1,60,40)").run();
+}
+
+}
+/* ---------- Lógica de negócio ---------- */
+const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z'));
+const daysOf = p => Math.round((Date.parse(p.end + 'T00:00:00Z') - Date.parse(p.start + 'T00:00:00Z')) / 864e5) + 1;
+
+/* Unidades do artigo (neste armazém) reservadas por OUTROS projetos não cancelados com datas sobrepostas */
+function usedByOthers(itemId, wid, p) {
+  return db.prepare(`SELECT COALESCE(SUM(l.qty),0) n FROM lines l JOIN projects o ON o.id=l.project_id
+    WHERE l.item_id=? AND l.warehouse_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).get(itemId, wid, p.id, p.end, p.start).n;
+}
+/* Conteúdo de caixas e kits */
+const contentOf = id => db.prepare('SELECT c.child_id, c.qty, i.name FROM item_content c JOIN items i ON i.id=c.child_id WHERE c.parent_id=? ORDER BY i.name').all(id).map(r => ({ ...r }));
+const stockIn = (itemId, wid) => db.prepare('SELECT qty FROM item_stock WHERE item_id=? AND warehouse_id=?').get(itemId, wid)?.qty ?? 0;
+/* Stock alugável num armazém: artigos soltos perdem as unidades que vivem dentro de caixas desse armazém (como as "combinações físicas" do Rentman). */
+function usableIn(it, wid) {
+  if (it.kind === 'kit') return 0;
+  const own = stockIn(it.id, wid);
+  if (it.kind === 'case') return own;
+  const locked = db.prepare(`SELECT COALESCE(SUM(c.qty*s.qty),0) n FROM item_content c JOIN items p ON p.id=c.parent_id AND p.kind='case' JOIN item_stock s ON s.item_id=p.id AND s.warehouse_id=? WHERE c.child_id=?`).get(wid, it.id).n;
+  return own - locked;
+}
+const extStockRows = () => db.prepare('SELECT s.item_id, s.warehouse_id, s.qty, s.cost_cents FROM item_stock s JOIN warehouses w ON w.id=s.warehouse_id WHERE w.external=1');
+const extOf = itemId => Object.fromEntries(extStockRows().all().filter(r => r.item_id === itemId).map(r => [r.warehouse_id, { qty: r.qty, cost_cents: r.cost_cents }]));
+const supplierCost = (itemId, wid) => db.prepare('SELECT s.cost_cents FROM item_stock s JOIN warehouses w ON w.id=s.warehouse_id WHERE s.item_id=? AND s.warehouse_id=? AND w.external=1').get(itemId, wid)?.cost_cents ?? null;
+const usableOf = it => internalIds().reduce((s, w) => s + usableIn(it, w), 0);
+function conflictsOf(p) {
+  if (p.status === 'Cancelado') return [];
+  const rows = db.prepare('SELECT l.qty AS line_qty, l.warehouse_id, w.name AS wh, i.* FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id WHERE l.project_id=? AND w.external=0').all(p.id);
+  return rows.map(r => ({ item_id: r.id, item: r.name, warehouse_id: r.warehouse_id, warehouse: r.wh, need: r.line_qty, free: Math.max(usableIn(r, r.warehouse_id) - usedByOthers(r.id, r.warehouse_id, p), 0) }))
+    .filter(c => c.need > c.free);
+}
+function ensureCategoryPath(parts) {
+  let parent = null;
+  for (const name of parts.length ? parts : ['Geral']) {
+    const row = db.prepare('SELECT id FROM categories WHERE name=? COLLATE NOCASE AND parent_id IS ?').get(name, parent);
+    parent = row ? row.id : Number(db.prepare('INSERT INTO categories(name,parent_id) VALUES(?,?)').run(name, parent).lastInsertRowid);
+  }
+  return parent;
+}
+/* Caminhos "Som > Colunas > Ativas" de todas as categorias, calculados de uma vez. */
+function categoryPaths() {
+  const by = new Map(db.prepare('SELECT id,name,parent_id FROM categories').all().map(r => [r.id, { ...r }])), memo = new Map();
+  const path = id => {
+    if (!memo.has(id)) { const r = by.get(id); memo.set(id, r.parent_id ? path(r.parent_id) + SEP + r.name : r.name); }
+    return memo.get(id);
+  };
+  const depthBelow = id => 1 + Math.max(0, ...[...by.values()].filter(c => c.parent_id === id).map(c => depthBelow(c.id)));
+  return { by, path, depthBelow };
+}
+/* "1; 1,7; 2,2" -> [1,1.7,2.2]; null se inválido. Aceita vírgula ou ponto decimal; separador ";". */
+function parseRule(str) {
+  if (typeof str !== 'string') return null;
+  if (!str.trim()) return [];
+  const parts = str.split(';').map(x => x.trim().replace(',', '.'));
+  if (parts.length > 60 || parts.some(x => !/^\d+(\.\d+)?$/.test(x))) return null;
+  const nums = parts.map(Number);
+  return nums.every(n => n >= 0 && n <= 1000) ? nums : null;
+}
+function factorOf(it, days) {
+  const r = parseRule(it.day_rule) || [];
+  if (!r.length) return days;
+  return days <= r.length ? r[days - 1] : r[r.length - 1] + (days - r.length) * it.day_extra;
+}
+function totalsOf(p, lines, arts, crew, trips = [], companyCosts = []) {
+  const d = daysOf(p);
+  const sub = lines.reduce((s, l) => s + l.line_total, 0);
+  const disc = Math.round(sub * p.discount / 100), eqBase = sub - disc;
+  const eqCost = lines.reduce((s, l) => s + l.qty * l.cost_cents * d, 0), extCost = companyCosts.reduce((s, c) => s + c.cost_cents, 0);
+  const artFee = arts.reduce((s, a) => s + a.fee_cents, 0), commission = arts.reduce((s, a) => s + a.commission_cents, 0);
+  const crewRev = crew.reduce((s, c) => s + c.days * c.rate_cents, 0), crewCost = crew.reduce((s, c) => s + c.days * c.cost_cents, 0);
+  const tripRev = trips.reduce((s, x) => s + x.rev, 0), tripCost = trips.reduce((s, x) => s + x.cost, 0);
+  const base = eqBase + artFee + crewRev + tripRev, vat = Math.round(base * VAT_RATE);
+  /* O que a empresa ganha: margem do equipamento + comissões dos artistas + (cobrado - pago) à equipa. O desconto só incide sobre o equipamento. */
+  const eqProfit = eqBase - eqCost - extCost, crewProfit = crewRev - crewCost, tripProfit = tripRev - tripCost, profit = p.sub_company_id ? base - p.sub_cost_cents : eqProfit + commission + crewProfit + tripProfit;
+  return { days: d, sub, disc, eq_base: eqBase, art_fee: artFee, crew_rev: crewRev, base, vat, total: base + vat,
+    eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
+    margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
+}
+function fullProject(p) {
+  const cp = categoryPaths();
+  const lines = db.prepare(`SELECT l.item_id, l.warehouse_id, w.name AS warehouse, w.external, l.qty, l.cost_override, (SELECT s.qty FROM item_stock s WHERE s.item_id=l.item_id AND s.warehouse_id=l.warehouse_id AND w.external=1) AS ext_listed, i.name, i.category_id, i.price_cents, CASE WHEN w.external=1 THEN 0 ELSE i.cost_cents END AS cost_cents, i.cost_cents AS item_cost_cents, i.kind, i.day_rule, i.day_extra FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id WHERE l.project_id=?`).all(p.id)
+    .map(l => { const factor = factorOf(l, daysOf(p)); return { ...l, external: !!l.external, cat: cp.path(l.category_id), factor, rule_applied: l.day_rule !== '', line_total: Math.round(l.qty * l.price_cents * factor), content: l.kind === 'case' ? contentOf(l.item_id) : [] }; })
+    .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt') || a.warehouse.localeCompare(b.warehouse, 'pt'));
+  const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
+  const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, e.phone, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(c => ({ ...c }));
+  /* aviso (não bloqueia): o mesmo funcionário noutro projeto ativo com datas sobrepostas */
+  const crewConflicts = p.status === 'Cancelado' ? [] : crew.flatMap(c => db.prepare(`SELECT o.name AS project FROM project_employees x JOIN projects o ON o.id=x.project_id
+      WHERE x.employee_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).all(c.employee_id, p.id, p.end, p.start).map(o => ({ employee: c.name, project: o.project })));
+  const trips = db.prepare('SELECT * FROM project_trips WHERE project_id=? ORDER BY id').all(p.id).map(r => {
+    const kmTotal = r.km * (r.round_trip ? 2 : 1);
+    return { ...r, round_trip: !!r.round_trip, km_total: kmTotal, rev: Math.round(kmTotal * r.rate_cents), cost: Math.round(kmTotal * r.cost_cents) };
+  });
+  const invites = db.prepare('SELECT kind, ref_id, name, email, seq, status, error, sent_at FROM project_invites WHERE project_id=? ORDER BY kind, name').all(p.id).map(r => ({ ...r }));
+  const companyCosts = db.prepare('SELECT c.warehouse_id, w.name, c.cost_cents FROM project_company_costs c JOIN warehouses w ON w.id=c.warehouse_id WHERE c.project_id=? ORDER BY w.name').all(p.id).map(r => ({ ...r }))
+    .filter(c => c.warehouse_id !== p.sub_company_id);   // a empresa subcontratada é paga pelo valor da subcontratação
+  const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
+  return { ...p, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
+}
+const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
+const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
+const getProject = id => { const p = db.prepare('SELECT * FROM projects WHERE id=?').get(id); return p && { ...p }; };
+
+class HttpError extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
+/* Executa uma alteração de forma atómica; projetos confirmados nunca podem ficar com conflitos. */
+function mutate(projectId, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const out = fn();
+    const p = getProject(projectId);
+    if (p && FIRM.includes(p.status)) {
+      const c = conflictsOf(p);
+      if (c.length) throw new HttpError(409, 'Não há stock suficiente para confirmar este projeto.', { conflicts: c });
+    }
+    db.exec('COMMIT');
+    return out;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+/* ---------- PDF do orçamento ---------- */
+const eur = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' }).replace(/ /g, ' ').replace(/ /g, ' ');
+/* pdf-lib só escreve caracteres WinAnsi: o resto (emojis, etc.) passa a "?" em vez de rebentar */
+const clean = s => String(s ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF€–—‘’“”]/g, '?');
+const fmtDate = s => s.split('-').reverse().join('/');
+async function quotePdf(p) {
+  const full = fullProject(p), t = full.totals;
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const text = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const right = (s, x, size = 10, f = font) => text(s, x - f.widthOfTextAtSize(clean(s), size), size, f);
+  const fit = (s, w, size) => { let o = s; while (font.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o === s ? s : o.slice(0, -1) + '...'; };
+  const cols = { qty: 330, price: 400, days: 450, sub: W - M };
+  const header = () => {
+    text('Material', M, 9, bold, grey); right('Qtd.', cols.qty, 9, bold); right('EUR/dia', cols.price, 9, bold);
+    right('Dias', cols.days, 9, bold); right('Subtotal', cols.sub, 9, bold);
+    y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16;
+  };
+  text(companyName(), M, 11, bold, grey); y -= 30;
+  text('Orçamento', M, 24, bold); y -= 28;
+  text(p.name, M, 13, bold); y -= 18;
+  text(`Cliente: ${p.client || '-'}`, M); y -= 14;
+  text(`Período: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${t.days} dia${t.days > 1 ? 's' : ''})`, M); y -= 14;
+  text(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}  ·  Válido por 30 dias`, M, 9, font, grey); y -= 30;
+  header();
+  let lastCat = null;
+  const merged = new Map();   // o cliente não vê armazéns: junta as linhas do mesmo artigo
+  for (const l of full.lines) { const m = merged.get(l.item_id); if (m) { m.qty += l.qty; m.line_total += l.line_total; } else merged.set(l.item_id, { ...l }); }
+  for (const l of merged.values()) {
+    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    if (l.cat !== lastCat) {   // material agrupado por categoria
+      if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); }
+      lastCat = l.cat; y -= 4; text(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15;
+    }
+    text(fit(l.name, 270, 10), M); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price);
+    right(t.days, cols.days); right(eur(l.line_total), cols.sub); y -= 14;
+    if (l.rule_applied) { text(`Tarifa de ${t.days} dia${t.days > 1 ? 's' : ''}: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}x o preço diário`, M + 8, 8, font, grey); y -= 12; }
+    if (l.content.length) { text('Contém: ' + fit(l.content.map(c => `${c.qty}x ${c.name}`).join(', '), 440, 8), M + 8, 8, font, grey); y -= 12; }
+    y -= 4;
+  }
+  if (full.artists.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('ARTISTAS', M, 9, bold, grey); y -= 15; }
+  for (const a of full.artists) {
+    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    text(fit(a.name, 270, 10), M); right(1, cols.qty); right(eur(a.fee_cents), cols.price); right('-', cols.days); right(eur(a.fee_cents), cols.sub); y -= 18;
+  }
+  if (full.crew.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('EQUIPA', M, 9, bold, grey); y -= 15; }
+  for (const c of full.crew) {
+    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    text(fit(c.role || c.name, 270, 10), M); right(1, cols.qty); right(eur(c.rate_cents), cols.price); right(c.days, cols.days); right(eur(c.days * c.rate_cents), cols.sub); y -= 18;
+  }
+  const billTrips = full.trips.filter(x => x.rev > 0);
+  if (billTrips.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('DESLOCAÇÕES', M, 9, bold, grey); y -= 15; }
+  for (const x of billTrips) {
+    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    const km = `${x.km_total.toLocaleString('pt-PT')} km${x.round_trip ? ' (ida e volta)' : ''} x ${eur(x.rate_cents)}/km`;
+    text(fit((x.description || 'Deslocação') + ' - ' + km, 330, 10), M); right(1, cols.qty); right(eur(x.rev), cols.price); right('-', cols.days); right(eur(x.rev), cols.sub); y -= 18;
+  }
+  if (y < 170) { page = pdf.addPage([W, H]); y = H - M; }
+  y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 20;
+  const row = (label, val, f = font, size = 10) => { text(label, 330, size, f); right(val, cols.sub, size, f); y -= 16; };
+  row(t.art_fee || t.crew_rev || t.trip_rev ? 'Subtotal equipamento' : 'Subtotal', eur(t.sub));
+  if (p.discount) row(`Desconto ${p.discount}%`, '- ' + eur(t.disc));
+  if (t.art_fee) row('Artistas', eur(t.art_fee));
+  if (t.crew_rev) row('Equipa', eur(t.crew_rev));
+  if (t.trip_rev) row('Deslocações', eur(t.trip_rev));
+  row('Base tributável', eur(t.base)); row('IVA 23%', eur(t.vat));
+  y -= 4; row('Total', eur(t.total), bold, 13);
+  return Buffer.from(await pdf.save());
+}
+
+/* Processo do projeto para a equipa (local, dormidas, equipa, viaturas e material): sem valores monetários. */
+async function crewSheetPdf(p) {
+  const full = fullProject(p);
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  const wrap = (s, w, size) => {
+    const out = [];
+    for (const para of String(s ?? '').split(/\r?\n/).map(clean)) {
+      let line = '';
+      for (const word of para.split(' ')) { const t = line ? line + ' ' + word : word; if (font.widthOfTextAtSize(t, size) > w && line) { out.push(line); line = word; } else line = t; }
+      out.push(line);
+    }
+    return out;
+  };
+  const block = (label, s) => {
+    ensure(44); put(label, M, 9, bold, grey); y -= 14;
+    for (const l of wrap(s || '-', W - 2 * M, 10)) { ensure(14); put(l, M); y -= 13; }
+    y -= 10;
+  };
+  const head = (label) => { ensure(60); y -= 6; put(label, M, 12, bold); y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16; };
+  const days = daysOf(p);
+  put(companyName(), M, 11, bold, grey); y -= 30;
+  put('Processo', M, 24, bold); y -= 28;
+  put(p.name, M, 13, bold); y -= 18;
+  put(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})`, M); y -= 26;
+  block('LOCAL DO SERVIÇO', p.location);
+  block('DORMIDAS', p.lodging);
+  block('REFEIÇÕES', p.meals);
+
+  head('Equipa');
+  const cx = { role: 185, vehicle: 320, phone: 465 };
+  ensure(30); put('Nome', M, 9, bold, grey); put('Função', cx.role, 9, bold, grey); put('Viatura', cx.vehicle, 9, bold, grey); put('Contacto', cx.phone, 9, bold, grey); y -= 16;
+  for (const c of full.crew) {
+    /* cada célula quebra em várias linhas em vez de cortar texto (ex.: matrículas) */
+    const cells = [[c.name, M, 125], [c.role || '-', cx.role, 125], [c.vehicle || '-', cx.vehicle, 135], [c.phone || '-', cx.phone, W - M - cx.phone]].map(([t, x, w]) => [wrap(t, w, 10), x]);
+    const n = Math.max(...cells.map(([l]) => l.length));
+    ensure(13 * n + 10);
+    for (const [lines, x] of cells) lines.forEach((l, i) => page.drawText(clean(l), { x, y: y - i * 13, size: 10, font, color: ink }));
+    y -= 13 * n + 6;
+  }
+  if (!full.crew.length) { put('Sem equipa atribuída.', M, 10, font, grey); y -= 18; }
+  if (full.artists.length) {
+    head('Artistas');
+    for (const a of full.artists) { ensure(16); put(a.name + (a.genre ? ` (${a.genre})` : ''), M); y -= 16; }
+  }
+
+  head('Material');
+  ensure(30); put('Material', M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 16;
+  let lastCat = null, lastWh = null;
+  const plines = [...full.lines].sort((a, b) => (a.external - b.external) || a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
+  for (const l of plines) {
+    ensure(34);
+    if (l.warehouse_id !== lastWh) {   // material agrupado por armazém e, dentro dele, por categoria
+      ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 6;
+      put(l.warehouse + (l.external ? ' (fornecedor externo: material a recolher)' : ''), M, 11, bold); y -= 18;
+    }
+    if (l.cat !== lastCat) {
+      ensure(54); lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15;
+    }
+    put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
+    if (l.content.length) { put(fit('Caixa fechada, contém: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), W - 2 * M - 12, 8), M + 8, 8, font, grey); y -= 12; }
+    y -= 4;
+  }
+  if (!full.lines.length) { put('Sem material.', M, 10, font, grey); y -= 18; }
+  y -= 10; ensure(20); put('Documento interno da equipa. Não contém valores.', M, 8, font, grey);
+  return Buffer.from(await pdf.save());
+}
+
+/* Pedido de material a outra empresa: o que falta, para que datas e onde. Sem preços nem margens. */
+async function requestPdf(p, ext) {
+  const full = fullProject(p), lines = full.lines.filter(l => l.warehouse_id === ext.id);
+  if (!lines.length) throw new HttpError(400, 'Não há material pedido a esta empresa neste projeto.');
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  const fmtDate = d => d.split('-').reverse().join('/');
+  put(companyName(), M, 11, bold, grey); y -= 30;
+  put('Pedido de material', M, 24, bold); y -= 30;
+  put(`Para: ${ext.name}`, M, 12, bold); y -= 16;
+  for (const [k, v] of [['Contacto', ext.contact], ['Email', ext.email], ['Telefone', ext.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
+  y -= 8;
+  put(`Evento: ${p.name}`, M, 11, bold); y -= 16;
+  put(`Período de utilização: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${full.totals.days} dia${full.totals.days > 1 ? 's' : ''})`, M); y -= 14;
+  if (p.location) { for (const ln of clean(p.location).split(/\r?\n/).slice(0, 3)) { put(`Local: ${fit(ln, W - 2 * M - 40, 10)}`, M); y -= 14; } }
+  put(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}`, M, 9, font, grey); y -= 24;
+  put('Pedimos confirmação de disponibilidade, condições e preço para o material abaixo:', M); y -= 24;
+  put('Material', M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 16;
+  let lastCat = null;
+  for (const l of lines) {
+    ensure(40);
+    if (l.cat !== lastCat) { lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15; }
+    put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 16;
+  }
+  y -= 14; ensure(20); put('Obrigado. Aguardamos a vossa resposta.', M, 10, font, grey);
+  return Buffer.from(await pdf.save());
+}
+
+/* Ordem de serviço para a empresa subcontratada: o que tem de fazer e o valor acordado com ela. Nunca contém preços nem totais do orçamento ao cliente. */
+async function serviceOrderPdf(p) {
+  const full = fullProject(p), co = db.prepare('SELECT * FROM warehouses WHERE id=?').get(p.sub_company_id);
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  let page = pdf.addPage([W, H]), y = H - M;
+  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  const wrap = (s, w, size) => {
+    const out = [];
+    for (const para of String(s ?? '').split(/\r?\n/).map(clean)) {
+      let line = '';
+      for (const word of para.split(' ')) { const t = line ? line + ' ' + word : word; if (font.widthOfTextAtSize(t, size) > w && line) { out.push(line); line = word; } else line = t; }
+      out.push(line);
+    }
+    return out;
+  };
+  const block = (title, text) => { if (!text) return; ensure(40); put(title.toUpperCase(), M, 9, bold, grey); y -= 15; for (const l of wrap(text, W - 2 * M, 10)) { ensure(16); put(l, M); y -= 13; } y -= 10; };
+  put(companyName(), M, 11, bold, grey); y -= 30;
+  put('Ordem de serviço', M, 24, bold); y -= 30;
+  put(`Para: ${co.name}`, M, 12, bold); y -= 16;
+  for (const [k, v] of [['Contacto', co.contact], ['Email', co.email], ['Telefone', co.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
+  y -= 8;
+  put(`Serviço: ${p.name}`, M, 12, bold); y -= 18;
+  put(`Período: ${fmtPt(p.start)} a ${fmtPt(p.end)} (${full.totals.days} dia${full.totals.days > 1 ? 's' : ''})`, M); y -= 14;
+  if (p.sub_show_client && p.client) { put(`Cliente: ${p.client}`, M); y -= 14; }
+  put(`Emitida em ${fmtPt(new Date().toISOString().slice(0, 10))}`, M, 9, font, grey); y -= 24;
+  block('Local do serviço', p.location);
+  block('Descrição do serviço', p.sub_scope);
+  const section = (title, lines, empty) => {
+    ensure(60); put(title.toUpperCase(), M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 15;
+    const byItem = new Map();
+    for (const l of lines) { const m = byItem.get(l.item_id); if (m) m.qty += l.qty; else byItem.set(l.item_id, { ...l }); }
+    let lastCat = null;
+    for (const l of byItem.values()) {
+      ensure(34);
+      if (l.cat !== lastCat) { lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15; }
+      put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
+      if (l.content.length) { put(fit('Contém: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), W - 2 * M - 12, 8), M + 8, 8, font, grey); y -= 12; }
+      y -= 3;
+    }
+    if (!byItem.size) { put(empty, M, 10, font, grey); y -= 16; }
+    y -= 8;
+  };
+  const theirs = full.lines.filter(l => l.warehouse_id === p.sub_company_id), ours = full.lines.filter(l => l.warehouse_id !== p.sub_company_id);
+  section('Material a utilizar (da vossa empresa)', theirs, 'Sem material indicado. Utilizam o vosso material, conforme combinado.');
+  if (ours.length) section('Material fornecido por nós', ours, '');
+  y -= 14; ensure(70);
+  page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 22;
+  put('Valor acordado (sem IVA)', M, 11, bold); const v = eur(p.sub_cost_cents); put(v, W - M - bold.widthOfTextAtSize(clean(v), 11), 11, bold); y -= 24;
+  put(`Serviço realizado em nome de ${companyName()}.`, M, 9, font, grey);
+  return Buffer.from(await pdf.save());
+}
+
+/* ---------- HTTP ---------- */
+const PUBLIC = path.join(__dirname, 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const files = new Map(fs.readdirSync(PUBLIC).map(f => [f, fs.readFileSync(path.join(PUBLIC, f))]));
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" };
+
+const attempts = new Map(); // limite de tentativas de login por IP
+function tooMany(ip) {
+  const now = Date.now(), a = (attempts.get(ip) || []).filter(t => now - t < 15 * 60e3);
+  attempts.set(ip, a); return a.length >= 10;
+}
+
+function send(res, code, body, headers = {}) {
+  const isJson = typeof body === 'object' && !Buffer.isBuffer(body);
+  res.writeHead(code, { ...SEC, ...(isJson ? { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } : {}), ...headers });
+  res.end(isJson ? JSON.stringify(body) : body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let n = 0; const chunks = [];
+    req.on('data', c => { n += c.length; if (n > 100e3) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}); } catch { reject(new HttpError(400, 'JSON inválido.')); } });
+  });
+}
+
+/* ---------- Empresas (multi-tenant): base "master" + uma base de dados por empresa ---------- */
+const DATA_DIR = path.dirname(DB_FILE), CO_DIR = path.join(DATA_DIR, 'empresas');
+fs.mkdirSync(CO_DIR, { recursive: true });
+const master = new DatabaseSync(path.join(DATA_DIR, 'master.db'));
+master.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS companies(id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, file TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS supers(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pw TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS super_sessions(token TEXT PRIMARY KEY, super_id INTEGER NOT NULL REFERENCES supers(id) ON DELETE CASCADE, expires INTEGER NOT NULL);`);
+const opened = new Map();   // id -> { id, slug, name, db }
+function openCompany(row) {
+  let c = opened.get(row.id);
+  if (c && c.name === row.name) return c;
+  if (!c) c = { id: row.id, slug: row.slug, name: row.name, db: new DatabaseSync(row.file) };
+  c.name = row.name;
+  if (!c.ready) { als.run(c, () => { initSchema(); initSchema2(); }); c.ready = true; }
+  opened.set(row.id, c); return c;
+}
+const companyById = id => { const r = master.prepare('SELECT * FROM companies WHERE id=? AND active=1').get(id); return r ? openCompany(r) : null; };
+const slugOk = v => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{1,29}$/.test(v);
+function createCompany({ name, slug, file }) {
+  const r = master.prepare("INSERT INTO companies(slug,name,file,created) VALUES(?,?,?,?)").run(slug, name, file, new Date().toISOString().slice(0, 10));
+  return master.prepare('SELECT * FROM companies WHERE id=?').get(Number(r.lastInsertRowid));
+}
+/* Arranque: a base de dados antiga (DB_FILE) passa a ser a primeira empresa, sem perder dados. */
+if (!master.prepare('SELECT 1 FROM companies LIMIT 1').get()) {
+  const row = createCompany({ name: LEGACY_NAME, slug: 'principal', file: DB_FILE });
+  const c = openCompany(row);
+  als.run(c, () => {
+    if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+      const email = (process.env.ADMIN_EMAIL || 'admin@exemplo.pt').toLowerCase();
+      const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
+      seedAdmin(email, 'Administrador', pw);
+      console.log(`\n>>> Utilizador inicial criado: ${email}  palavra-passe: ${pw}\n    Altere-a depois de entrar.\n`);
+    }
+    if (process.env.SEED_DEMO === '1') seedDemoAll();
+  });
+}
+if (!master.prepare('SELECT 1 FROM supers LIMIT 1').get()) {
+  const email = (process.env.SUPER_EMAIL || process.env.ADMIN_EMAIL || 'admin@exemplo.pt').toLowerCase();
+  const pw = process.env.SUPER_PASSWORD || crypto.randomBytes(9).toString('base64url');
+  master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(pw));
+  console.log(`\n>>> Super-administrador (gestão de empresas em /super.html): ${email}  palavra-passe: ${pw}\n`);
+}
+const cookieOf = (req, name) => new RegExp('(?:^|;\\s*)' + name + '=([^;]+)').exec(req.headers.cookie || '')?.[1] || '';
+const sessionCookie = (req, name, value, maxAge) => {
+  const secure = process.env.COOKIE_SECURE === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+};
+/* Empresa do pedido, a partir do cookie "sid=<idEmpresa>.<token>" */
+function tenantOf(req) {
+  const m = /^(\d+)\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'));
+  return m ? companyById(+m[1]) : null;
+}
+function superFrom(req) {
+  const t = cookieOf(req, 'ssid');
+  if (!/^[a-f0-9]{64}$/.test(t)) return null;
+  return master.prepare('SELECT s.id,s.email FROM super_sessions x JOIN supers s ON s.id=x.super_id WHERE x.token=? AND x.expires>?').get(sha(t), Date.now()) || null;
+}
+function userFrom(req) {
+  const m = /^\d+\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'));
+  if (!m || !als.getStore()) return null;
+  return db.prepare('SELECT u.id,u.email,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?').get(sha(m[1]), Date.now()) || null;
+}
+const need = (cond, msg = 'Dados inválidos.') => { if (!cond) throw new HttpError(400, msg); };
+const int = (v, min = 0, max = 1e9) => Number.isInteger(v) && v >= min && v <= max;
+const str = (v, max = 200) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+
+
+/* ---------- Imagens dos artigos: pesquisa na internet (Openverse e Wikimedia Commons) ---------- */
+const IMG_HOSTS = h => h === 'openverse.org' || h.endsWith('.openverse.org') || h === 'wikimedia.org' || h.endsWith('.wikimedia.org');
+async function getJson(u) {
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'GestaoAluguer/1.0', Accept: 'application/json' } });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function searchImages(q) {
+  const out = [];
+  try {
+    const d = await getJson(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=10&mature=false&category=photograph`);
+    for (const r of d.results || []) if (r.thumbnail) out.push({ url: r.thumbnail, title: r.title || q,
+      credit: `${r.title || q}${r.creator ? ' — ' + r.creator : ''} (${String(r.license || '').toUpperCase()} ${r.license_version || ''})`.trim() + (r.foreign_landing_url ? ' ' + r.foreign_landing_url : '') });
+  } catch { /* tenta o Commons */ }
+  if (out.length < 4) {
+    try {
+      const d = await getJson(`https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(q + ' filetype:bitmap')}&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=600`);
+      for (const p of Object.values(d.query?.pages || {})) {
+        const ii = p.imageinfo?.[0]; if (!ii?.thumburl) continue;
+        out.push({ url: ii.thumburl, title: String(p.title || '').replace(/^File:/, ''), credit: `${String(p.title || '').replace(/^File:/, '')} (Wikimedia Commons${ii.extmetadata?.LicenseShortName?.value ? ', ' + ii.extmetadata.LicenseShortName.value : ''}) ${ii.descriptionurl || ''}`.trim() });
+      }
+    } catch { /* sem mais fontes */ }
+  }
+  return out.slice(0, 12);
+}
+async function fetchImage(u) {
+  let url;
+  for (let hop = 0; hop < 4; hop++) {
+    let p; try { p = new URL(u); } catch { throw new HttpError(400, 'Endereço de imagem inválido.'); }
+    if (p.protocol !== 'https:' || !IMG_HOSTS(p.hostname)) throw new HttpError(400, 'Origem de imagem não permitida.');
+    const r = await fetch(p, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'GestaoAluguer/1.0' } });
+    if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = new URL(r.headers.get('location'), p).href; continue; }
+    if (!r.ok) throw new HttpError(502, 'Não foi possível descarregar a imagem.');
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 2e6) throw new HttpError(413, 'A imagem é demasiado grande.');
+    const type = buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png' : buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null;
+    if (!type) throw new HttpError(415, 'Formato de imagem não suportado.');
+    return { buf, type };
+  }
+  throw new HttpError(502, 'Demasiados redirecionamentos.');
+}
+
+/* ---------- Etiquetas com QR code ---------- */
+const MM = 72 / 25.4;
+const itemCode = id => 'ART-' + String(id).padStart(4, '0');
+const win = t => String(t ?? '').replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
+async function labelsPdf(base, slug, items, { layout, units }) {
+  const list = [];
+  for (const it of items) {
+    const n = units && it.kind !== 'kit' ? Math.max(1, it.qty) : 1;
+    for (let u = 1; u <= n; u++) { list.push({ it, u: n > 1 ? u : 0, n }); if (list.length > 600) throw new HttpError(400, 'Demasiadas etiquetas de uma vez (máximo 600). Escolha menos artigos.'); }
+  }
+  const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const A4 = layout !== 'small';
+  const W = A4 ? 63.5 : 62, H = A4 ? 38.1 : 29, cols = A4 ? 3 : 1, rows = A4 ? 7 : 1, ox = A4 ? 7.2 : 0, oy = A4 ? 15.15 : 0, gx = A4 ? 2.5 : 0;
+  const per = cols * rows, company = companyName();
+  const wrap = (txt, f, size, max, lines) => {
+    const words = win(txt).split(/\s+/), out = []; let cur = '';
+    for (const w of words) { const t = cur ? cur + ' ' + w : w; if (f.widthOfTextAtSize(t, size) <= max) cur = t; else { if (cur) out.push(cur); cur = w; } }
+    if (cur) out.push(cur);
+    if (out.length > lines) { out.length = lines; out[lines - 1] = out[lines - 1].replace(/.{0,2}$/, '') + '...'; }
+    return out;
+  };
+  let page;
+  list.forEach((lb, idx) => {
+    if (idx % per === 0) page = doc.addPage(A4 ? [595.28, 841.89] : [W * MM, H * MM]);
+    const k = idx % per, cx = k % cols, cy = Math.floor(k / cols);
+    const x0 = (ox + cx * (W + gx)) * MM, yTop = A4 ? 841.89 - (oy + cy * H) * MM : H * MM, y0 = yTop - H * MM;
+    const pad = 2.2 * MM, qs = (H - 4.4) * MM;
+    const url = `${base}/?c=${slug}&i=${lb.it.id}${lb.u ? '&u=' + lb.u : ''}`;
+    const M = qr.encode(url), n = M.length, q = 2, mod = qs / (n + 2 * q);
+    page.drawRectangle({ x: x0 + pad, y: y0 + pad, width: qs, height: qs, color: rgb(1, 1, 1) });
+    M.forEach((row, y) => row.forEach((v, x) => { if (v) page.drawRectangle({ x: x0 + pad + (x + q) * mod, y: y0 + pad + qs - (y + q + 1) * mod, width: mod + 0.05, height: mod + 0.05, color: rgb(0, 0, 0) }); }));
+    const tx = x0 + pad + qs + 2.4 * MM, tw = (W - 4.4) * MM - qs - 2.4 * MM;
+    let ty = yTop - pad - 8;
+    const nameSize = A4 ? 9 : 9;
+    for (const l of wrap(lb.it.name, bold, nameSize, tw, 3)) { page.drawText(l, { x: tx, y: ty, size: nameSize, font: bold, color: rgb(0, 0, 0) }); ty -= nameSize + 1.5; }
+    const cat = wrap(lb.it.cat || '', font, 6.5, tw, 1)[0];
+    if (cat) { page.drawText(cat, { x: tx, y: ty - 1, size: 6.5, font, color: rgb(.35, .35, .35) }); ty -= 9; }
+    const code = itemCode(lb.it.id) + (lb.u ? `  ${lb.u}/${lb.n}` : '');
+    page.drawText(code, { x: tx, y: y0 + pad + 9, size: 9.5, font: bold, color: rgb(0, 0, 0) });
+    page.drawText(wrap(company, font, 6, tw, 1)[0] || '', { x: tx, y: y0 + pad + 1, size: 6, font, color: rgb(.4, .4, .4) });
+    if (A4) page.drawRectangle({ x: x0, y: y0, width: W * MM, height: H * MM, borderColor: rgb(.85, .85, .85), borderWidth: .3 });
+  });
+  return Buffer.from(await doc.save());
+}
+
+async function api(req, res, url) {
+  const method = req.method, parts = url.pathname.split('/').filter(Boolean).slice(1); // sem "api"
+  if (method !== 'GET') {
+    const o = req.headers.origin;
+    if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
+  }
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
+
+  /* ----- Super-administrador: gere as empresas ----- */
+  if (parts[0] === 'super') {
+    if (parts[1] === 'login' && method === 'POST') {
+      const ip = req.socket.remoteAddress;
+      if (tooMany(ip)) throw new HttpError(429, 'Demasiadas tentativas. Tente novamente dentro de 15 minutos.');
+      const u = str(body.email) && str(body.password, 500) && master.prepare('SELECT * FROM supers WHERE email=?').get(body.email.trim().toLowerCase());
+      if (!u || !checkPw(body.password, u.pw)) { attempts.get(ip).push(Date.now()); throw new HttpError(401, 'Email ou palavra-passe incorretos.'); }
+      const token = crypto.randomBytes(32).toString('hex');
+      master.prepare('DELETE FROM super_sessions WHERE expires<?').run(Date.now());
+      master.prepare('INSERT INTO super_sessions(token,super_id,expires) VALUES(?,?,?)').run(sha(token), u.id, Date.now() + 7 * 864e5);
+      return send(res, 200, { email: u.email }, { 'Set-Cookie': sessionCookie(req, 'ssid', token, 7 * 86400) });
+    }
+    const sup = superFrom(req);
+    if (!sup) throw new HttpError(401, 'Sessão expirada.');
+    if (parts[1] === 'logout' && method === 'POST') {
+      master.prepare('DELETE FROM super_sessions WHERE token=?').run(sha(cookieOf(req, 'ssid')));
+      return send(res, 200, { ok: true }, { 'Set-Cookie': 'ssid=; HttpOnly; Path=/; Max-Age=0' });
+    }
+    if (parts[1] === 'me') return send(res, 200, sup);
+    if (parts[1] === 'companies' && method === 'GET' && !parts[2]) {
+      return send(res, 200, master.prepare('SELECT * FROM companies ORDER BY id').all().map(r => {
+        const c = openCompany(r);
+        const n = als.run(c, () => ({ users: db.prepare('SELECT COUNT(*) n FROM users').get().n, projects: db.prepare('SELECT COUNT(*) n FROM projects').get().n }));
+        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, ...n };
+      }));
+    }
+    if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
+      need(str(body.name, 100), 'Indique o nome da empresa.');
+      need(str(body.admin_email, 200) && EMAIL_RE.test(body.admin_email.trim()), 'Indique um email válido para o administrador.');
+      const slug = (body.slug ? String(body.slug) : body.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30));
+      need(slugOk(slug), 'Código da empresa inválido (2 a 30 letras minúsculas, números ou hífens).');
+      if (master.prepare('SELECT 1 FROM companies WHERE slug=?').get(slug)) throw new HttpError(409, 'Já existe uma empresa com esse código.');
+      const pw = crypto.randomBytes(9).toString('base64url');
+      const row = createCompany({ name: body.name.trim(), slug, file: path.join(CO_DIR, slug + '.db') });
+      const c = openCompany(row);
+      als.run(c, () => seedAdmin(body.admin_email.trim().toLowerCase(), str(body.admin_name, 100) ? body.admin_name.trim() : 'Administrador', pw));
+      return send(res, 201, { id: row.id, slug, name: row.name, admin_email: body.admin_email.trim().toLowerCase(), password: pw });
+    }
+    if (parts[1] === 'companies' && parts[2]) {
+      const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]);
+      if (!row) throw new HttpError(404, 'Empresa não encontrada.');
+      if (parts[3] === 'active' && method === 'PUT') {
+        master.prepare('UPDATE companies SET active=? WHERE id=?').run(body.active ? 1 : 0, row.id);
+        if (!body.active) opened.delete(row.id);
+        return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'rename' && method === 'PUT') {
+        need(str(body.name, 100), 'Indique o nome.');
+        master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), row.id);
+        return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'reset-admin' && method === 'POST') {   // gera nova palavra-passe para um administrador da empresa
+        need(str(body.email, 200), 'Indique o email do administrador.');
+        const pw = crypto.randomBytes(9).toString('base64url');
+        const done = als.run(openCompany(row), () => db.prepare("UPDATE users SET pw=? WHERE email=? AND role='admin'").run(hashPw(pw), body.email.trim().toLowerCase()).changes);
+        if (!done) throw new HttpError(404, 'Administrador não encontrado nessa empresa.');
+        return send(res, 200, { password: pw });
+      }
+    }
+    throw new HttpError(404, 'Não encontrado.');
+  }
+
+  /* ----- Entrada numa empresa ----- */
+  if (parts[0] === 'login' && method === 'POST') {
+    const ip = req.socket.remoteAddress;
+    if (tooMany(ip)) throw new HttpError(429, 'Demasiadas tentativas. Tente novamente dentro de 15 minutos.');
+    const bad = () => { attempts.get(ip).push(Date.now()); return new HttpError(401, 'Email ou palavra-passe incorretos.'); };
+    if (!(str(body.email) && str(body.password, 500))) throw bad();
+    const email = body.email.trim().toLowerCase();
+    const code = typeof body.company === 'string' ? body.company.trim().toLowerCase() : '';
+    const rows = code ? master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').all(code) : master.prepare('SELECT * FROM companies WHERE active=1 ORDER BY id').all();
+    const hits = [];
+    for (const r of rows) {
+      const c = openCompany(r);
+      const u = als.run(c, () => db.prepare('SELECT * FROM users WHERE email=?').get(email));
+      if (u && checkPw(body.password, u.pw)) hits.push({ c, u });
+    }
+    if (!hits.length) throw bad();
+    if (hits.length > 1) throw new HttpError(409, 'Este email existe em mais do que uma empresa. Indique o código da empresa.', { need_company: true });
+    const { c, u } = hits[0];
+    const token = crypto.randomBytes(32).toString('hex');
+    als.run(c, () => {
+      db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());
+      db.prepare('INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)').run(sha(token), u.id, Date.now() + SESSION_DAYS * 864e5);
+    });
+    return send(res, 200, { id: u.id, email: u.email, name: u.name, role: u.role, company: c.name, slug: c.slug },
+      { 'Set-Cookie': sessionCookie(req, 'sid', `${c.id}.${token}`, SESSION_DAYS * 86400) });
+  }
+  const me = userFrom(req);
+  if (!me) throw new HttpError(401, 'Sessão expirada.');
+  const admin = () => { if (me.role !== 'admin') throw new HttpError(403, 'Apenas administradores.'); };
+
+  if (parts[0] === 'logout' && method === 'POST') {
+    const m = /^\d+\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'));
+    if (m) db.prepare('DELETE FROM sessions WHERE token=?').run(sha(m[1]));
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' });
+  }
+  if (parts[0] === 'me') return send(res, 200, { ...me, company: companyName(), slug: als.getStore().slug });
+
+  /* O perfil "funcionario" só vê material (sem preços) e trabalha com avarias. */
+  if (me.role === 'funcionario') {
+    const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
+      || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1]);
+    if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
+  }
+  const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
+
+  if (parts[0] === 'faults') {
+    if (method === 'GET') {
+      const all = url.searchParams.get('all') === '1';
+      return send(res, 200, db.prepare(`SELECT f.*, i.name item_name FROM faults f JOIN items i ON i.id=f.item_id ${all ? '' : "WHERE f.status<>'resolvida'"} ORDER BY (f.status='resolvida'), f.reported_at DESC LIMIT 500`).all());
+    }
+    if (method === 'POST' && !parts[1]) {
+      need(int(body.item_id, 1) && db.prepare('SELECT 1 FROM items WHERE id=?').get(body.item_id), 'Escolha o material.');
+      need(str(body.description, 1000), 'Descreva a avaria.');
+      need(['baixa', 'media', 'alta'].includes(body.severity ?? 'media'));
+      const unit = typeof body.unit === 'string' ? body.unit.trim().slice(0, 40) : '';
+      const r = db.prepare('INSERT INTO faults(item_id,unit,description,severity,reported_by,reporter,reported_at) VALUES(?,?,?,?,?,?,?)')
+        .run(body.item_id, unit, body.description.trim(), body.severity ?? 'media', me.id, me.name, new Date().toISOString());
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+    staff();
+    const fid = +parts[1], cur = db.prepare('SELECT * FROM faults WHERE id=?').get(fid);
+    if (!cur) throw new HttpError(404, 'Avaria não encontrada.');
+    if (method === 'PUT') {
+      need(['aberta', 'em reparação', 'resolvida'].includes(body.status ?? cur.status));
+      const status = body.status ?? cur.status, resolution = typeof body.resolution === 'string' ? body.resolution.trim().slice(0, 1000) : cur.resolution;
+      db.prepare('UPDATE faults SET status=?, resolution=?, resolved_at=? WHERE id=?').run(status, resolution, status === 'resolvida' ? (cur.resolved_at || new Date().toISOString()) : null, fid);
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') { admin(); db.prepare('DELETE FROM faults WHERE id=?').run(fid); return send(res, 200, { ok: true }); }
+  }
+
+  const whOf = wid => {
+    const w = db.prepare('SELECT * FROM warehouses WHERE id=?').get(wid ?? internalIds()[0]);
+    if (!w) throw new HttpError(400, 'Armazém inválido.');
+    return w;
+  };
+  if (parts[0] === 'mail-status' && method === 'GET') { const c = mailConfig(); return send(res, 200, { configured: c.configured, from: c.configured ? c.from : '' }); }
+  if (parts[0] === 'mail-test' && method === 'POST') {
+    admin();
+    const c = mailConfig();
+    if (!c.configured) throw new HttpError(409, 'O envio de email não está configurado no servidor (SMTP_HOST e MAIL_FROM).');
+    need(typeof body.to === 'string' && EMAIL_RE.test(body.to), 'Indique um email válido.');
+    const raw = [`From: "${encWord(hdr(c.fromName))}" <${c.from}>`, `To: <${body.to}>`, `Subject: ${encWord('Teste de email - ' + companyName())}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines('O envio de email está a funcionar. Os convites de agenda dos projetos confirmados vão sair por aqui.')].join('\r\n');
+    try { await smtpSend(c, body.to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+    return send(res, 200, { ok: true });
+  }
+  if (parts[0] === 'warehouses') {
+    const id = +parts[1];
+    if (parts[2] === 'stock' && parts[3] && method === 'PUT') {   // inventário de uma empresa externa
+      admin();
+      const itemId = +parts[3];
+      if (!db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(id)) throw new HttpError(404, 'Empresa externa não encontrada.');
+      const it = db.prepare('SELECT kind FROM items WHERE id=?').get(itemId);
+      if (!it || it.kind === 'kit') throw new HttpError(400, 'Artigo inválido.');
+      need(int(body.qty, 0, 10000000), 'Quantidade inválida.');
+      const cost = null;
+      if (body.qty === 0) db.prepare('DELETE FROM item_stock WHERE item_id=? AND warehouse_id=?').run(itemId, id);
+      else db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty,cost_cents) VALUES(?,?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=excluded.qty, cost_cents=excluded.cost_cents').run(itemId, id, body.qty, cost);
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM warehouses ORDER BY external, name').all().map(w => ({ ...w, external: !!w.external })));
+    admin();
+    const f = () => {
+      need(str(body.name, 80), 'Indique o nome.');
+      const o = (k, n = 200) => { need(typeof (body[k] ?? '') === 'string' && (body[k] ?? '').length <= n, 'Texto demasiado longo.'); return body[k] ?? ''; };
+      return [body.name.trim(), o('contact'), o('email'), o('phone'), o('address', 500)];
+    };
+    const dupe = (e) => { throw /UNIQUE/.test(String(e.message)) ? new HttpError(409, 'Já existe um armazém com esse nome.') : e; };
+    if (method === 'POST') {
+      try { return send(res, 201, { id: Number(db.prepare('INSERT INTO warehouses(name,contact,email,phone,address,external) VALUES(?,?,?,?,?,?)').run(...f(), body.external ? 1 : 0).lastInsertRowid) }); } catch (e) { dupe(e); }
+    }
+    if (method === 'PUT') {
+      try { const r = db.prepare('UPDATE warehouses SET name=?,contact=?,email=?,phone=?,address=? WHERE id=?').run(...f(), id); if (!r.changes) throw new HttpError(404, 'Armazém não encontrado.'); return send(res, 200, { ok: true }); } catch (e) { dupe(e); }
+    }
+    if (method === 'DELETE') {
+      const w = db.prepare('SELECT * FROM warehouses WHERE id=?').get(id);
+      if (!w) throw new HttpError(404, 'Armazém não encontrado.');
+      if (!w.external && internalIds().length < 2) throw new HttpError(409, 'Tem de existir pelo menos um armazém interno.');
+      if (db.prepare('SELECT 1 FROM projects WHERE sub_company_id=?').get(id)) throw new HttpError(409, 'Esta empresa está associada a projetos subcontratados.');
+      if (db.prepare('SELECT 1 FROM lines WHERE warehouse_id=?').get(id)) throw new HttpError(409, 'Este armazém está em uso em projetos.');
+      try { if (w.external) db.prepare('DELETE FROM item_stock WHERE warehouse_id=?').run(id); db.prepare('DELETE FROM warehouses WHERE id=?').run(id); } catch { throw new HttpError(409, 'Este armazém tem stock ou está em uso em projetos.'); }
+      return send(res, 200, { ok: true });
+    }
+  }
+  if (parts[0] === 'settings') {
+    if (method === 'GET') return send(res, 200, settingsOf());
+    if (method === 'PUT') {
+      admin();
+      for (const k of ['km_rate_cents', 'km_cost_cents']) if (body[k] !== undefined) {
+        need(typeof body[k] === 'number' && body[k] >= 0 && body[k] <= 100000, 'Valor por km inválido.');
+        db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(body[k]));
+      }
+      return send(res, 200, settingsOf());
+    }
+  }
+
+  if (parts[0] === 'categories') {
+    const id = +parts[1], cp = categoryPaths();
+    if (method === 'GET') {
+      const cnt = new Map(db.prepare('SELECT category_id, COUNT(*) n FROM items GROUP BY category_id').all().map(c => [c.category_id, c.n]));
+      return send(res, 200, [...cp.by.values()].map(r => ({ id: r.id, name: r.name, parent_id: r.parent_id, path: cp.path(r.id), depth: cp.path(r.id).split(SEP).length, items: cnt.get(r.id) || 0 }))
+        .sort((a, b) => a.path.localeCompare(b.path, 'pt')));
+    }
+    admin();
+    const okName = n => str(n, 60) && !n.includes('>');
+    const dup = (name, parent, except = 0) => db.prepare('SELECT id FROM categories WHERE name=? COLLATE NOCASE AND parent_id IS ? AND id<>?').get(name.trim(), parent, except);
+    if (method === 'POST') {
+      need(okName(body.name), 'Indique um nome (até 60 letras, sem o símbolo >).');
+      const parent = body.parent_id ?? null;
+      if (parent !== null) {
+        need(int(parent, 1) && cp.by.has(parent), 'A categoria de cima não existe.');
+        need(cp.path(parent).split(SEP).length < MAX_DEPTH, `No máximo ${MAX_DEPTH} níveis de categorias.`);
+      }
+      if (dup(body.name, parent)) throw new HttpError(409, 'Já existe uma categoria com esse nome neste nível.');
+      return send(res, 201, { id: Number(db.prepare('INSERT INTO categories(name,parent_id) VALUES(?,?)').run(body.name.trim(), parent).lastInsertRowid) });
+    }
+    const cur = cp.by.get(id);
+    if (!cur) throw new HttpError(404, 'Categoria não encontrada.');
+    if (method === 'PUT') {
+      const name = body.name ?? cur.name, parent = body.parent_id === undefined ? cur.parent_id : body.parent_id;
+      need(okName(name), 'Indique um nome (até 60 letras, sem o símbolo >).');
+      if (parent !== null) {
+        need(int(parent, 1) && cp.by.has(parent), 'A categoria de cima não existe.');
+        for (let q = parent; q; q = cp.by.get(q).parent_id) if (q === id) throw new HttpError(400, 'Não pode mover uma categoria para dentro dela própria.');
+      }
+      const above = parent === null ? 0 : cp.path(parent).split(SEP).length;
+      need(above + cp.depthBelow(id) <= MAX_DEPTH, `No máximo ${MAX_DEPTH} níveis de categorias.`);
+      if (dup(name, parent, id)) throw new HttpError(409, 'Já existe uma categoria com esse nome neste nível.');
+      db.prepare('UPDATE categories SET name=?,parent_id=? WHERE id=?').run(name.trim(), parent, id);
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') {
+      if (db.prepare('SELECT 1 FROM categories WHERE parent_id=?').get(id)) throw new HttpError(409, 'Esta categoria tem subcategorias. Apague ou mova-as primeiro.');
+      if (db.prepare('SELECT 1 FROM items WHERE category_id=?').get(id)) throw new HttpError(409, 'Esta categoria tem artigos. Mude-os de categoria primeiro.');
+      db.prepare('DELETE FROM categories WHERE id=?').run(id);
+      return send(res, 200, { ok: true });
+    }
+  }
+
+
+  if (parts[0] === 'image-search' && method === 'GET') {
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+    need(q.length >= 2, 'Escreva o nome do artigo.');
+    return send(res, 200, await searchImages(q));
+  }
+  if (parts[0] === 'image-proxy' && method === 'GET') {   // miniaturas das sugestões (a CSP não deixa carregar de fora)
+    const { buf, type } = await fetchImage(url.searchParams.get('u') || '');
+    return send(res, 200, buf, { 'Content-Type': type, 'Cache-Control': 'private, max-age=3600' });
+  }
+  if (parts[0] === 'items' && parts[1] === 'labels.pdf' && method === 'GET') {
+    const ids = [...new Set((url.searchParams.get('ids') || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 400);
+    need(ids.length, 'Escolha pelo menos um artigo.');
+    const items = ids.map(i => db.prepare('SELECT id,name,kind,qty,category_id FROM items WHERE id=?').get(i)).filter(Boolean);
+    need(items.length, 'Artigos não encontrados.');
+    const cp = categoryPaths();
+    const base = (process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`).replace(/\/+$/, '');
+    const pdf = await labelsPdf(base, als.getStore().slug, items.map(i => ({ ...i, cat: cp.path(i.category_id) })), { layout: url.searchParams.get('layout'), units: url.searchParams.get('units') === '1' });
+    return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="etiquetas-qr.pdf"', 'Cache-Control': 'no-store' });
+  }
+  if (parts[0] === 'items' && parts[2] === 'image') {
+    const iid = +parts[1];
+    if (method === 'GET') {
+      const r = db.prepare('SELECT image, image_type FROM items WHERE id=?').get(iid);
+      if (!r?.image) throw new HttpError(404, 'Sem imagem.');
+      return send(res, 200, Buffer.from(r.image), { 'Content-Type': r.image_type || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+    }
+    admin();
+    need(db.prepare('SELECT 1 FROM items WHERE id=?').get(iid), 'Artigo não encontrado.');
+    if (method === 'PUT') {
+      need(typeof body.url === 'string' && body.url.length < 2000);
+      const { buf, type } = await fetchImage(body.url);
+      db.prepare('UPDATE items SET image=?, image_type=?, image_credit=? WHERE id=?').run(buf, type, String(body.credit || '').slice(0, 400), iid);
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') { db.prepare("UPDATE items SET image=NULL, image_type=NULL, image_credit='' WHERE id=?").run(iid); return send(res, 200, { ok: true }); }
+  }
+  if (parts[0] === 'items') {
+    const id = +parts[1];
+    if (method === 'GET') {
+      const cp = categoryPaths();
+      return send(res, 200, db.prepare('SELECT id,name,cat,qty,price_cents,kind,cost_cents,day_rule,day_extra,category_id,image_credit,(image IS NOT NULL) has_image,(SELECT COUNT(*) FROM faults f WHERE f.item_id=items.id AND f.status<>\'resolvida\') open_faults FROM items').all()
+        .map(i => ({ ...i, cat: cp.path(i.category_id), usable: usableOf(i), content: i.kind === 'simple' ? [] : contentOf(i.id),
+          stock: Object.fromEntries(internalIds().map(w => [w, stockIn(i.id, w)])), usable_by: Object.fromEntries(internalIds().map(w => [w, usableIn(i, w)])), ext_stock: extOf(i.id) }))
+        .map(i => me.role === 'funcionario' ? { ...i, price_cents: 0, cost_cents: 0, day_rule: '', day_extra: 1, ext_stock: {} } : i)
+        .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt')));
+    }
+    admin();
+    /* Criar/editar artigo. Tipos (como no Rentman): simple = artigo com stock em quantidade; case = caixa física com conteúdo
+       fixo que sai inteira (tem o seu próprio stock de caixas); kit = combinação virtual, sem stock, expande para o conteúdo. */
+    const save = isNew => {
+      need(str(body.name) && int(body.price_cents) && int(body.cost_cents ?? 0));
+      need(int(body.category_id, 1) && db.prepare('SELECT 1 FROM categories WHERE id=?').get(body.category_id), 'Escolha uma categoria. As categorias têm de ser criadas primeiro.');
+      if (body.day_rule !== undefined) need(parseRule(body.day_rule) !== null, 'Regra de dias inválida. Use valores separados por ponto e vírgula, por exemplo 1; 1,7; 2,2.');
+      if (body.day_extra !== undefined) need(typeof body.day_extra === 'number' && body.day_extra >= 0 && body.day_extra <= 1000, 'O valor do dia extra é inválido.');
+      const cost = body.cost_cents ?? 0;
+      const kind = body.kind ?? 'simple';
+      need(['simple', 'case', 'kit'].includes(kind));
+      const ints = internalIds(), stock = {};
+      if (kind !== 'kit') {
+        if (body.stock && typeof body.stock === 'object') for (const [k, v] of Object.entries(body.stock)) { need(ints.includes(+k) && int(v, 0, 10000000), 'Stock inválido.'); stock[+k] = v; }
+        else { need(ints.length === 1 && int(body.qty), 'Indique o stock de cada armazém.'); stock[ints[0]] = body.qty; }
+      }
+      const qty = Object.values(stock).reduce((a, b) => a + b, 0);
+      const content = Array.isArray(body.content) ? body.content : [];
+      if (kind !== 'simple') {
+        need(content.length > 0 && content.length <= 100, 'Indique o conteúdo (pelo menos um artigo).');
+        const seen = new Set();
+        for (const c of content) {
+          need(int(c.child_id, 1) && int(c.qty, 1, 10000) && !seen.has(c.child_id), 'Conteúdo inválido.');
+          seen.add(c.child_id);
+          const ch = db.prepare('SELECT kind FROM items WHERE id=?').get(c.child_id);
+          need(ch && ch.kind === 'simple' && c.child_id !== id, 'O conteúdo só pode ter artigos simples.');
+        }
+      }
+      return mutate(0, () => {
+        let itemId = id;
+        if (isNew) {
+          itemId = Number(db.prepare('INSERT INTO items(name,cat,category_id,qty,price_cents,kind,cost_cents,day_rule,day_extra) VALUES(?,?,?,?,?,?,?,?,?)').run(body.name.trim(), '', body.category_id, qty, body.price_cents, kind, cost, parseRule(body.day_rule ?? '').join(';'), body.day_extra ?? 1).lastInsertRowid);
+        } else {
+          const cur = db.prepare('SELECT * FROM items WHERE id=?').get(id);
+          if (!cur) throw new HttpError(404, 'Artigo não encontrado.');
+          if (cur.kind !== kind && db.prepare('SELECT 1 FROM lines WHERE item_id=?').get(id)) throw new HttpError(409, 'Este artigo está em projetos; não pode mudar de tipo.');
+          if (cur.kind === 'simple' && kind !== 'simple' && db.prepare('SELECT 1 FROM item_content WHERE child_id=?').get(id)) throw new HttpError(409, 'Este artigo faz parte do conteúdo de caixas ou kits.');
+          db.prepare('UPDATE items SET name=?,category_id=?,qty=?,price_cents=?,kind=?,cost_cents=?,day_rule=?,day_extra=? WHERE id=?').run(body.name.trim(), body.category_id, qty, body.price_cents, kind, body.cost_cents ?? cur.cost_cents,
+            body.day_rule !== undefined ? parseRule(body.day_rule).join(';') : cur.day_rule, body.day_extra ?? cur.day_extra, id);
+        }
+        db.prepare(`DELETE FROM item_stock WHERE item_id=? AND (warehouse_id IN (${ints.join(',')}) OR ?)`).run(itemId, kind === 'kit' ? 1 : 0);
+        for (const [w, q] of Object.entries(stock)) if (q > 0) db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?)').run(itemId, +w, q);
+        if (Array.isArray(body.content) || kind === 'simple') {
+          db.prepare('DELETE FROM item_content WHERE parent_id=?').run(itemId);
+          if (kind !== 'simple') for (const c of content) db.prepare('INSERT INTO item_content(parent_id,child_id,qty) VALUES(?,?,?)').run(itemId, c.child_id, c.qty);
+        }
+        /* o stock solto não pode ficar negativo (mais unidades em caixas do que as que existem) */
+        for (const s of db.prepare("SELECT * FROM items WHERE kind='simple'").all())
+          for (const w of ints) if (usableIn(s, w) < 0) throw new HttpError(409, `Há mais unidades de "${s.name}" dentro de caixas do que as que existem em stock (${db.prepare('SELECT name FROM warehouses WHERE id=?').get(w).name}).`);
+        /* nenhum projeto confirmado pode ficar sem material */
+        for (const p of db.prepare("SELECT * FROM projects WHERE status IN ('Confirmado','Efetuado')").all()) {
+          const c = conflictsOf({ ...p });
+          if (c.length) throw new HttpError(409, `Com esta alteração, o projeto confirmado "${p.name}" ficaria sem material suficiente.`, { conflicts: c });
+        }
+        return itemId;
+      });
+    };
+    if (method === 'POST') return send(res, 201, { id: save(true) });
+    if (method === 'PUT') { save(false); return send(res, 200, { ok: true }); }
+    if (method === 'DELETE') {
+      try { db.prepare('DELETE FROM items WHERE id=?').run(id); } catch { throw new HttpError(409, 'Este artigo está em uso em projetos ou dentro de caixas e kits.'); }
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (parts[0] === 'artists') {
+    const id = +parts[1];
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM artists ORDER BY name').all().map(a => fullArtist({ ...a })));
+    admin();
+    const clean = () => {
+      const t = body.commission_type;
+      need(str(body.name) && int(body.fee_cents) && ['percent', 'fixed'].includes(t) && int(body.commission_value), 'Indique nome, valor para o cliente e comissão.');
+      need(t === 'percent' ? body.commission_value <= 10000 : body.commission_value <= body.fee_cents, 'A comissão não pode ser superior ao valor para o cliente.');
+      const o = f => String(body[f] ?? '').slice(0, 200);
+      return [body.name.trim(), o('genre'), o('contact'), o('email'), o('phone'), body.fee_cents, t, body.commission_value, String(body.notes ?? '').slice(0, 1000)];
+    };
+    const cols = 'name,genre,contact,email,phone,fee_cents,commission_type,commission_value,notes';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO artists(${cols}) VALUES(?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    if (method === 'PUT') {
+      const r = db.prepare(`UPDATE artists SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...clean(), id);
+      if (!r.changes) throw new HttpError(404, 'Artista não encontrado.');
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') { db.prepare('DELETE FROM artists WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+  }
+
+  if (parts[0] === 'employees') {
+    const id = +parts[1];
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM employees ORDER BY name').all());
+    admin();
+    const clean = () => {
+      need(str(body.name) && int(body.cost_day_cents) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
+      const o = (f, n = 200) => String(body[f] ?? '').slice(0, n);
+      return [body.name.trim(), o('role'), o('phone'), o('email'), body.cost_day_cents, body.rate_day_cents, o('notes', 1000)];
+    };
+    const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    if (method === 'PUT') {
+      const r = db.prepare(`UPDATE employees SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...clean(), id);
+      if (!r.changes) throw new HttpError(404, 'Funcionário não encontrado.');
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') {
+      try { db.prepare('DELETE FROM employees WHERE id=?').run(id); } catch { throw new HttpError(409, 'Este funcionário está em projetos.'); }
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (parts[0] === 'availability' && method === 'GET') {
+    const itemId = +url.searchParams.get('item'), from = url.searchParams.get('from'), n = Math.min(+url.searchParams.get('days') || 28, 120);
+    need(isDate(from));
+    const it = db.prepare('SELECT * FROM items WHERE id=?').get(itemId);
+    if (!it) throw new HttpError(404, 'Artigo não encontrado.');
+    const out = [], wid = +url.searchParams.get('warehouse') || 0, ints = internalIds();
+    need(!wid || ints.includes(wid), 'Armazém inválido.');
+    const ids = wid ? [wid] : ints, cap = ids.reduce((s, w) => s + usableIn(it, w), 0);
+    for (let k = 0; k < n; k++) {
+      const d = new Date(Date.parse(from + 'T00:00:00Z') + k * 864e5).toISOString().slice(0, 10);
+      const used = db.prepare(`SELECT COALESCE(SUM(l.qty),0) n FROM lines l JOIN projects p ON p.id=l.project_id WHERE l.item_id=? AND l.warehouse_id IN (${ids.join(',')}) AND p.status<>'Cancelado' AND p.start<=? AND p.end>=?`).get(itemId, d, d).n;
+      out.push({ date: d, used, qty: cap, free: cap - used });
+    }
+    return send(res, 200, out);
+  }
+
+  if (parts[0] === 'projects') {
+    const id = parts[1] && +parts[1];
+    if (!id) {
+      if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY start').all().map(p => fullProject({ ...p })));
+      if (method === 'POST') {
+        need(str(body.name) && isDate(body.start) && isDate(body.end) && body.start <= body.end);
+        const r = db.prepare('INSERT INTO projects(name,client,start,end,created_by) VALUES(?,?,?,?,?)')
+          .run(body.name.trim(), String(body.client || '').slice(0, 200), body.start, body.end, me.id);
+        return send(res, 201, fullProject(getProject(Number(r.lastInsertRowid))));
+      }
+    }
+    const p = getProject(id);
+    if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+    if (parts[2] === 'quote.pdf' && method === 'GET') {
+      const pdf = await quotePdf(p);
+      const fname = 'orcamento-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
+      return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'company-costs' && parts[3] && method === 'PUT') {
+      const wid = +parts[3];
+      need(int(body.cost_cents ?? 0), 'Valor inválido.');
+      if (!db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(wid)) throw new HttpError(404, 'Empresa externa não encontrada.');
+      if (!(body.cost_cents > 0)) db.prepare('DELETE FROM project_company_costs WHERE project_id=? AND warehouse_id=?').run(id, wid);
+      else db.prepare('INSERT INTO project_company_costs(project_id,warehouse_id,cost_cents) VALUES(?,?,?) ON CONFLICT(project_id,warehouse_id) DO UPDATE SET cost_cents=excluded.cost_cents').run(id, wid, body.cost_cents);
+      return send(res, 200, fullProject(getProject(id)));
+    }
+    if (parts[2] === 'trips') {
+      const clean = b => {
+        const km = b.km ?? 0, rate = b.rate_cents, cost = b.cost_cents;
+        need(int(km, 0, 100000), 'Indique os km (número inteiro).');
+        need([rate, cost].every(v => typeof v === 'number' && v >= 0 && v <= 100000), 'Valor por km inválido.');
+        need(typeof (b.description ?? '') === 'string' && (b.description ?? '').length <= 200, 'Descrição demasiado longa.');
+        return [String(b.description ?? ''), km, b.round_trip === false ? 0 : 1, rate, cost];
+      };
+      if (method === 'POST' && !parts[3]) {
+        const d = settingsOf();
+        const a = clean({ km: 0, ...body, rate_cents: body.rate_cents ?? d.km_rate_cents, cost_cents: body.cost_cents ?? d.km_cost_cents });
+        db.prepare('INSERT INTO project_trips(project_id,description,km,round_trip,rate_cents,cost_cents) VALUES(?,?,?,?,?,?)').run(id, ...a);
+        return send(res, 200, fullProject(getProject(id)));
+      }
+      if (parts[3]) {
+        const tid = +parts[3], cur = db.prepare('SELECT * FROM project_trips WHERE id=? AND project_id=?').get(tid, id);
+        if (!cur) throw new HttpError(404, 'Deslocação não encontrada.');
+        if (method === 'DELETE') { db.prepare('DELETE FROM project_trips WHERE id=?').run(tid); return send(res, 200, fullProject(getProject(id))); }
+        if (method === 'PUT') {
+          const a = clean({ ...cur, round_trip: !!cur.round_trip, ...body });
+          db.prepare('UPDATE project_trips SET description=?, km=?, round_trip=?, rate_cents=?, cost_cents=? WHERE id=?').run(...a, tid);
+          return send(res, 200, fullProject(getProject(id)));
+        }
+      }
+    }
+    if (parts[2] === 'employees' && parts[3]) {
+      const eid = +parts[3];
+      if (method === 'DELETE') { db.prepare('DELETE FROM project_employees WHERE project_id=? AND employee_id=?').run(id, eid); return send(res, 200, fullProject(getProject(id))); }
+      if (method === 'PUT') {
+        const e = db.prepare('SELECT * FROM employees WHERE id=?').get(eid);
+        if (!e) throw new HttpError(404, 'Funcionário não encontrado.');
+        const cur = db.prepare('SELECT * FROM project_employees WHERE project_id=? AND employee_id=?').get(id, eid);
+        const days = body.days ?? cur?.days ?? daysOf(p), rate = body.rate_cents ?? cur?.rate_cents ?? e.rate_day_cents, cost = body.cost_cents ?? cur?.cost_cents ?? e.cost_day_cents;
+        const role = String(body.role ?? cur?.role ?? e.role).slice(0, 200), vehicle = String(body.vehicle ?? cur?.vehicle ?? '').slice(0, 200);
+        need(int(days, 1, 366) && int(rate) && int(cost));
+        db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id) DO UPDATE SET days=excluded.days, rate_cents=excluded.rate_cents, cost_cents=excluded.cost_cents, role=excluded.role, vehicle=excluded.vehicle').run(id, eid, days, rate, cost, role, vehicle);
+        return send(res, 200, fullProject(getProject(id)));
+      }
+    }
+    if (parts[2] === 'artists' && parts[3]) {
+      const aid = +parts[3];
+      if (method === 'DELETE') { db.prepare('DELETE FROM project_artists WHERE project_id=? AND artist_id=?').run(id, aid); return send(res, 200, fullProject(getProject(id))); }
+      if (method === 'PUT') {
+        const a = db.prepare('SELECT * FROM artists WHERE id=?').get(aid);
+        if (!a) throw new HttpError(404, 'Artista não encontrado.');
+        const fee = body.fee_cents ?? a.fee_cents;
+        need(int(fee));
+        const commission = commissionOf({ ...a, fee_cents: fee });
+        db.prepare('INSERT INTO project_artists(project_id,artist_id,fee_cents,commission_cents) VALUES(?,?,?,?) ON CONFLICT(project_id,artist_id) DO UPDATE SET fee_cents=excluded.fee_cents, commission_cents=excluded.commission_cents').run(id, aid, fee, commission);
+        return send(res, 200, fullProject(getProject(id)));
+      }
+    }
+    if (parts[2] === 'add-kit' && method === 'POST') {
+      need(int(body.item_id, 1) && int(body.n, 1, 1000));
+      mutate(id, () => {
+        const k = db.prepare("SELECT * FROM items WHERE id=? AND kind='kit'").get(body.item_id);
+        if (!k) throw new HttpError(404, 'Kit não encontrado.');
+        const wh = whOf(body.warehouse_id);
+        for (const c of contentOf(k.id))
+          db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty) VALUES(?,?,?,?) ON CONFLICT(project_id,item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(id, c.child_id, wh.id, c.qty * body.n);
+      });
+      return send(res, 200, fullProject(getProject(id)));
+    }
+    if (parts[2] === 'send-invites' && method === 'POST') {
+      need(FIRM.includes(p.status), 'Os convites só se enviam com o projeto Confirmado ou Efetuado.');
+      const summary = await syncInvites(id, { resend: true });
+      return send(res, 200, { summary, project: fullProject(getProject(id)) });
+    }
+    if (parts[2] === 'ordem-servico.pdf' && method === 'GET') {
+      need(p.sub_company_id, 'Este projeto não está subcontratado.');
+      const pdf = await serviceOrderPdf(p);
+      const fname = 'ordem-servico-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
+      return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'processo.pdf' && method === 'GET') {
+      const pdf = await crewSheetPdf(p);
+      const fname = 'processo-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
+      return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (parts[2] === 'lines' && parts[3]) {
+      const itemId = +parts[3];
+      if (method === 'PUT') {
+        need(int(body.qty ?? 0, 0, 100000) && (body.move_to === undefined || int(body.move_to, 1)));
+        mutate(id, () => {
+          const it = db.prepare('SELECT kind FROM items WHERE id=?').get(itemId);
+          if (!it) throw new HttpError(404, 'Artigo não encontrado.');
+          if (it.kind === 'kit') throw new HttpError(400, 'Os kits são adicionados com "Adicionar kit", que acrescenta o conteúdo ao projeto.');
+          const wh = whOf(body.warehouse_id);
+          const cur = db.prepare('SELECT * FROM lines WHERE project_id=? AND item_id=? AND warehouse_id=?').get(id, itemId, wh.id);
+          if (body.move_to !== undefined) {   // passa a linha toda para outro armazém (junta se já existir lá)
+            if (!cur) throw new HttpError(404, 'Linha não encontrada.');
+            const to = whOf(body.move_to);
+            if (to.id === wh.id) return;
+            db.prepare('DELETE FROM lines WHERE id=?').run(cur.id);
+            db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty,cost_override) VALUES(?,?,?,?,?) ON CONFLICT(project_id,item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(id, itemId, to.id, cur.qty, null);
+            return;
+          }
+          if (body.qty === 0) return db.prepare('DELETE FROM lines WHERE project_id=? AND item_id=? AND warehouse_id=?').run(id, itemId, wh.id);
+          /* custo por dia pago ao fornecedor (só em armazéns externos); sem valor usa o custo do artigo */
+          const ov = null;
+          db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty,cost_override) VALUES(?,?,?,?,?) ON CONFLICT(project_id,item_id,warehouse_id) DO UPDATE SET qty=excluded.qty, cost_override=excluded.cost_override').run(id, itemId, wh.id, body.qty, ov);
+        });
+        return send(res, 200, fullProject(getProject(id)));
+      }
+    }
+    /* Passa para um fornecedor externo o que falta em stock (a quantidade em falta de cada linha) */
+    if (parts[2] === 'request-missing' && method === 'POST') {
+      const ext = whOf(body.warehouse_id);
+      need(ext.external, 'Escolha uma empresa externa (armazém externo).');
+      mutate(id, () => {
+        for (const c of conflictsOf(p)) {
+          const miss = c.need - c.free;
+          if (c.free > 0) db.prepare('UPDATE lines SET qty=? WHERE project_id=? AND item_id=? AND warehouse_id=?').run(c.free, id, c.item_id, c.warehouse_id);
+          else db.prepare('DELETE FROM lines WHERE project_id=? AND item_id=? AND warehouse_id=?').run(id, c.item_id, c.warehouse_id);
+          db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty,cost_override) VALUES(?,?,?,?,?) ON CONFLICT(project_id,item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(id, c.item_id, ext.id, miss, null);
+        }
+      });
+      return send(res, 200, fullProject(getProject(id)));
+    }
+    if (parts[2] === 'pedido.pdf' && method === 'GET') {
+      const ext = whOf(+url.searchParams.get('warehouse'));
+      need(ext.external, 'Escolha uma empresa externa.');
+      const pdf = await requestPdf(p, ext);
+      const fname = 'pedido-material-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
+      return send(res, 200, pdf, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${fname}"`, 'Cache-Control': 'no-store' });
+    }
+    if (method === 'GET') return send(res, 200, fullProject(p));
+    if (method === 'PUT') {
+      const n = { name: body.name ?? p.name, client: body.client ?? p.client, start: body.start ?? p.start, end: body.end ?? p.end,
+        status: body.status ?? p.status, discount: body.discount ?? p.discount,
+        location: body.location ?? p.location, lodging: body.lodging ?? p.lodging, meals: body.meals ?? p.meals,
+        sub_company_id: body.sub_company_id === undefined ? p.sub_company_id : body.sub_company_id, sub_cost_cents: body.sub_cost_cents ?? p.sub_cost_cents,
+        sub_scope: body.sub_scope ?? p.sub_scope, sub_show_client: body.sub_show_client === undefined ? p.sub_show_client : (body.sub_show_client ? 1 : 0) };
+      need(n.sub_company_id === null || (int(n.sub_company_id, 1) && db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(n.sub_company_id)), 'Escolha uma empresa externa.');
+      need(int(n.sub_cost_cents) && typeof n.sub_scope === 'string' && n.sub_scope.length <= 2000, 'Valor ou descrição da subcontratação inválidos.');
+      need(str(n.name) && typeof n.client === 'string' && n.client.length <= 200 && isDate(n.start) && isDate(n.end) && n.start <= n.end
+        && STATUSES.includes(n.status) && int(n.discount, 0, 100)
+        && typeof n.location === 'string' && n.location.length <= 1000 && typeof n.lodging === 'string' && n.lodging.length <= 1000 && typeof n.meals === 'string' && n.meals.length <= 1000);
+      mutate(id, () => db.prepare('UPDATE projects SET name=?,client=?,start=?,end=?,status=?,discount=?,location=?,lodging=?,meals=?,sub_company_id=?,sub_cost_cents=?,sub_scope=?,sub_show_client=? WHERE id=?')
+        .run(n.name.trim(), n.client, n.start, n.end, n.status, n.discount, n.location, n.lodging, n.meals, n.sub_company_id, n.sub_cost_cents, n.sub_scope, n.sub_show_client, id));
+      /* ao confirmar (ou deixar de estar confirmado) segue o convite (ou o cancelamento), em segundo plano */
+      if (FIRM.includes(n.status) !== FIRM.includes(p.status) && mailConfig().configured) syncInvites(id).catch(e => console.error('Convites:', e.message));
+      return send(res, 200, fullProject(getProject(id)));
+    }
+    if (method === 'DELETE') { db.prepare('DELETE FROM projects WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+  }
+
+  if (parts[0] === 'users') {
+    admin();
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT id,email,name,role FROM users ORDER BY name').all());
+    if (method === 'POST') {
+      need(str(body.email) && /^\S+@\S+\.\S+$/.test(body.email) && str(body.name) && ['admin', 'comercial', 'funcionario'].includes(body.role)
+        && typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 200, 'Verifique o email, nome, perfil e uma palavra-passe com 8 ou mais caracteres.');
+      try { db.prepare('INSERT INTO users(email,name,role,pw) VALUES(?,?,?,?)').run(body.email.trim().toLowerCase(), body.name.trim(), body.role, hashPw(body.password)); }
+      catch { throw new HttpError(409, 'Já existe um utilizador com esse email.'); }
+      return send(res, 201, { ok: true });
+    }
+    if (method === 'DELETE' && parts[1]) {
+      if (+parts[1] === me.id) throw new HttpError(400, 'Não pode apagar a sua própria conta.');
+      db.prepare('DELETE FROM users WHERE id=?').run(+parts[1]);
+      return send(res, 200, { ok: true });
+    }
+  }
+  throw new HttpError(404, 'Não encontrado.');
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  try {
+    if (url.pathname.startsWith('/api/')) { const c = tenantOf(req); return await (c ? als.run(c, () => api(req, res, url)) : api(req, res, url)); }
+    const name = url.pathname === '/' ? 'index.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
+    const f = files.get(name);
+    if (!f) return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' });
+    return send(res, 200, f, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': name === 'sw.js' ? 'no-cache' : 'public, max-age=300' });
+  } catch (e) {
+    if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.extra || {}) });
+    console.error(e); send(res, 500, { error: 'Erro interno.' });
+  }
+}).listen(PORT, () => console.log(`Gestão de Aluguer em http://localhost:${PORT}`));

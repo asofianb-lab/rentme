@@ -1,0 +1,10 @@
+{
+  "name": "gestao-aluguer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gestão de aluguer de equipamento, projetos, orçamentos e artistas",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.13" },
+  "dependencies": { "pdf-lib": "^1.17.1" }
+}

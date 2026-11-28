@@ -1,0 +1,679 @@
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const eur = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+const fmt = s => new Date(s + 'T00:00:00Z').toLocaleDateString('pt-PT', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
+const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
+
+const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const item = id => S.items.find(i => i.id === id);
+
+const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
+const ruleText = r => (r || '').split(';').filter(Boolean).map((x, i) => `${i + 1}d=${x.replace('.', ',')}×`).join(', ');
+const num = v => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
+const contentText = c => c.map(x => `${x.qty}× ${x.name}`).join(', ');
+S.form = { name: '', category_id: '', kind: 'simple', stock: {}, price: '10', cost: '0', rule: '', extra: '1', content: [] };
+const catOptions = (sel, skip) => S.categories.filter(c => !skip || (c.id !== skip.id && !c.path.startsWith(skip.path + ' > '))).map(c => `<option value="${c.id}" ${c.id === +sel ? 'selected' : ''}>${esc(c.path)}</option>`).join('');
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 4500);
+}
+async function api(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && url !== '/api/login') { S.me = null; render(); throw new Error(data.error || 'Sessão expirada.'); }
+  if (!r.ok) { const e = new Error(data.error || 'Erro.'); e.data = data; throw e; }
+  return data;
+}
+/* Executa uma ação; mostra o erro do servidor em vez de falhar em silêncio */
+async function act(fn) {
+  try { await fn(); } catch (e) {
+    let m = e.message;
+    if (e.data?.conflicts?.length) m += ' Falta: ' + e.data.conflicts.map(c => `${c.item} (precisa ${c.need}, livres ${c.free})`).join('; ');
+    toast(m);
+  }
+  await load(); render();
+}
+async function load() {
+  if (!S.me) return;
+  if (S.me.role === 'funcionario') {
+    const [categories, items, warehouses, faults] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/warehouses'), api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''))]);
+    S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
+    if (!['inventario', 'avarias'].includes(S.view)) S.view = 'inventario';
+    applyScan(); return;
+  }
+  S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
+  const [categories, items, projects, artists, employees] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees')]);
+  S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees;
+  if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
+  if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
+  if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
+  if (S.view === 'utilizadores' && S.me.role === 'admin') S.users = await api('GET', '/api/users');
+  applyScan();
+}
+
+/* ---------- Vistas ---------- */
+function render() {
+  if (!S.me) return renderLogin();
+  const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
+  const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
+  const tabs = S.me.role === 'funcionario' ? [['inventario', 'Material'], ['avarias', 'Avarias']]
+    : [['projetos', 'Projetos'], ['inventario', 'Inventário'], ['disponibilidade', 'Disponibilidade'], ['avarias', 'Avarias'], ['artistas', 'Artistas'], ['funcionarios', 'Funcionários']];
+  if (S.me.role === 'admin') tabs.push(['utilizadores', 'Administração']);
+  const view = { projetos: viewProjects, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
+  $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
+    <div class="brand">${esc(S.me.company || 'Gestão de Aluguer')}<small>${esc(S.me.name)}</small></div>
+    ${tabs.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}>${l}${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')}
+    <div class="who"><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
+    <main>${view}</main></div>`;
+}
+
+function viewProjects() {
+  const p = S.projects.find(x => x.id === S.sel);
+  const live = S.projects.filter(x => x.status !== 'Cancelado');
+  const sum = list => list.reduce((s, x) => s + x.totals.total, 0);
+  const head = `<div class="head"><div><h1>Projetos</h1><p>Eventos, material reservado e orçamentos.</p></div><button class="btn" data-act="newProj">Novo projeto</button></div>
+  <div class="tiles">
+    <div class="tile"><b>${live.length}</b><span>Projetos ativos</span></div>
+    <div class="tile"><b>${eur(sum(S.projects.filter(x => x.status === 'Confirmado')))}</b><span>Confirmado (c/ IVA)</span></div>
+    <div class="tile"><b>${eur(sum(S.projects.filter(x => x.status === 'Efetuado')))}</b><span>Efetuado (c/ IVA)</span></div>
+    <div class="tile"><b>${eur(sum(live))}</b><span>Em pipeline (c/ IVA)</span></div>
+    <div class="tile"><b>${S.projects.reduce((s, x) => s + x.conflicts.length, 0)}</b><span>Conflitos de stock</span></div></div>`;
+  const shown = S.projects.filter(x => !S.stFilter || x.status === S.stFilter);
+  const list = `<div class="card"><h2>Lista</h2><div class="tools"><select id="st-filter" aria-label="Filtrar por estado"><option value="">Todos os estados</option>${statuses.map(s => `<option ${s === S.stFilter ? 'selected' : ''}>${s}</option>`).join('')}</select></div><div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total</th></tr></thead><tbody>
+    ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
+      <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
+      <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
+  return head + `<div class="split">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
+}
+
+/* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */
+function addOptions(items) {
+  const opt = (i, extra = '') => `<option value="${i.id}">${esc(i.name)}${extra}${i.kind === 'kit' ? ' (kit: adiciona o conteúdo)' : i.kind === 'case' ? ' (caixa)' : ''}</option>`;
+  const w = S.addWh ?? intWh()[0]?.id, here = items.filter(i => i.ext_stock?.[w]);
+  if (!here.length) return items.map(i => opt(i)).join('');
+  return `<optgroup label="No inventário da empresa">${here.map(i => opt(i, ` (tem ${i.ext_stock[w].qty})`)).join('')}</optgroup><optgroup label="Outro material">${items.filter(i => !i.ext_stock?.[w]).map(i => opt(i)).join('')}</optgroup>`;
+}
+
+function projectDetail(p) {
+  const t = p.totals;
+  const addable = S.items;
+  return `<div class="card" data-pid="${p.id}">
+    <div class="grid2">
+      <label>Nome<input id="f-name" value="${esc(p.name)}" maxlength="200"></label>
+      <label>Cliente<input id="f-client" value="${esc(p.client)}" maxlength="200"></label>
+      <label>Início<input type="date" id="f-start" value="${p.start}"></label>
+      <label>Fim<input type="date" id="f-end" value="${p.end}"></label>
+      <label class="span2">Local do serviço<textarea id="f-location" rows="3" maxlength="1000" placeholder="Morada e pontos de encontro">${esc(p.location)}</textarea></label>
+      <label class="span2">Dormidas<textarea id="f-lodging" rows="3" maxlength="1000" placeholder="Hotel, morada, noites e quartos">${esc(p.lodging)}</textarea></label>
+      <label class="span2">Refeições<textarea id="f-meals" rows="2" maxlength="1000" placeholder="Almoço e jantar: onde, a que horas, quem trata">${esc(p.meals)}</textarea></label>
+      <label>Estado<select id="f-status">${statuses.map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label>Desconto (%)<input type="number" id="f-discount" class="num" min="0" max="100" value="${p.discount}"></label></div>
+    ${p.conflicts.length ? p.conflicts.map(c => `<div class="conflict">Falta stock: ${esc(c.item)} em ${esc(c.warehouse)}. Precisa de ${c.need}, disponíveis ${c.free} nestas datas.</div>`).join('') + (extWh().length
+      ? `<div class="tools" style="margin:8px 0"><select id="req-wh" aria-label="Empresa a quem pedir">${extWh().map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select><button class="btn" data-act="requestMissing">Pedir o que falta a esta empresa</button></div>`
+      : '<p class="note">Para pedir o que falta a outra empresa, crie-a em Administração, em Armazéns, como armazém externo.</p>') : '<div class="ok">Todo o material está disponível nestas datas.</div>'}
+    ${p.crew_conflicts.map(c => `<div class="conflict">${esc(c.employee)} também está em "${esc(c.project)}" nestas datas.</div>`).join('')}
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Armazém</th><th class="n">Quantidade</th><th class="n">€/dia</th><th class="n">Subtotal</th><th></th></tr></thead><tbody>
+    ${p.lines.map(l => `<tr><td>${esc(l.name)}${l.kind === 'case' ? `<br><span class="note">Caixa fechada. Contém ${esc(contentText(l.content))}</span>` : ''}</td>
+      <td><select data-linewh="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Armazém de ${esc(l.name)}">${whOpts(l.warehouse_id)}</select>${l.external ? `${S.items.some(i => i.ext_stock?.[l.warehouse_id]) ? (l.ext_listed == null ? '<br><span class="err">Não consta do inventário da empresa</span>' : l.qty > l.ext_listed ? `<br><span class="err">A empresa tem ${l.ext_listed} listados</span>` : '') : ''}` : ''}</td>
+      <td class="n"><input type="number" class="num" min="1" value="${l.qty}" data-line="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Quantidade de ${esc(l.name)}"></td>
+      <td class="n">${eur(l.price_cents)}</td><td class="n">${eur(l.line_total)}${l.rule_applied ? `<br><span class="note">Tarifa ${t.days}d: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}×</span>` : ''}</td>
+      <td><button class="btn ghost small danger" data-rm="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Remover ${esc(l.name)}">Remover</button></td></tr>`).join('') || '<tr><td colspan="6">Sem material. Adicione abaixo.</td></tr>'}
+    </tbody></table></div>
+    <div class="tools" style="margin-top:12px"><select id="add-item" aria-label="Material a adicionar">${addOptions(addable)}</select>
+      <select id="add-wh" aria-label="Armazém de origem">${whOpts(S.addWh ?? intWh()[0]?.id)}</select>
+      <input type="number" id="add-qty" class="num" min="1" value="1" aria-label="Quantidade a adicionar">
+      <button class="btn ghost" data-act="addLine" ${addable.length ? '' : 'disabled'}>Adicionar</button></div>
+    ${extWh().filter(w => w.id !== p.sub_company_id && p.lines.some(l => l.warehouse_id === w.id)).map(w => `<div class="tools" style="margin-top:12px"><label>Valor final a pagar a ${esc(w.name)} pelo material (sem IVA, €)
+      <input type="number" class="num" min="0" step="0.01" value="${((p.company_costs.find(c => c.warehouse_id === w.id)?.cost_cents || 0) / 100).toFixed(2)}" data-cc="${w.id}" aria-label="Valor final a pagar a ${esc(w.name)}"></label></div>`).join('')}
+    <h2 style="margin:18px 0 8px;font-size:16px">Artistas</h2>
+    <div class="scroll"><table><thead><tr><th>Artista</th><th class="n">Valor ao cliente (€)</th><th class="n">Comissão da empresa</th><th></th></tr></thead><tbody>
+    ${p.artists.map(a => `<tr><td>${esc(a.name)}<br><span class="note">${esc(a.genre)}</span></td>
+      <td class="n"><input type="number" class="num" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}" data-artfee="${a.artist_id}" aria-label="Valor ao cliente de ${esc(a.name)}"></td>
+      <td class="n">${eur(a.commission_cents)}</td>
+      <td><button class="btn ghost small danger" data-rmart="${a.artist_id}" aria-label="Retirar ${esc(a.name)}">Retirar</button></td></tr>`).join('') || '<tr><td colspan="4">Sem artistas neste projeto.</td></tr>'}</tbody></table></div>
+    <div class="tools" style="margin-top:12px"><select id="add-artist" aria-label="Artista a adicionar">${S.artists.filter(a => !p.artists.some(x => x.artist_id === a.id)).map(a => `<option value="${a.id}">${esc(a.name)} (${eur(a.fee_cents)})</option>`).join('')}</select>
+      <button class="btn ghost" data-act="addProjArtist" ${S.artists.length > p.artists.length ? '' : 'disabled'}>Adicionar artista</button></div>
+    <h2 style="margin:18px 0 8px;font-size:16px">Equipa</h2>
+    <div class="scroll"><table><thead><tr><th>Funcionário</th><th class="n">Dias</th><th class="n">Cobrado/dia</th><th class="n">Pago/dia</th><th class="n">Ao cliente</th><th class="n">Ganho</th><th></th></tr></thead><tbody>
+    ${p.crew.map(c => `<tr><td>${esc(c.name)}
+        <input class="wide" value="${esc(c.role)}" data-crew="role" data-eid="${c.employee_id}" placeholder="Função no projeto" aria-label="Função de ${esc(c.name)} neste projeto">
+        <input class="wide" value="${esc(c.vehicle)}" data-crew="vehicle" data-eid="${c.employee_id}" placeholder="Viatura" aria-label="Viatura de ${esc(c.name)}"></td>
+      <td class="n"><input type="number" class="num" min="1" value="${c.days}" data-crew="days" data-eid="${c.employee_id}" aria-label="Dias de ${esc(c.name)}"></td>
+      <td class="n"><input type="number" class="num" min="0" step="0.01" value="${(c.rate_cents / 100).toFixed(2)}" data-crew="rate_cents" data-eid="${c.employee_id}" aria-label="Valor cobrado por dia a ${esc(c.name)}"></td>
+      <td class="n"><input type="number" class="num" min="0" step="0.01" value="${(c.cost_cents / 100).toFixed(2)}" data-crew="cost_cents" data-eid="${c.employee_id}" aria-label="Valor pago por dia a ${esc(c.name)}"></td>
+      <td class="n">${eur(c.days * c.rate_cents)}</td><td class="n">${eur(c.days * (c.rate_cents - c.cost_cents))}</td>
+      <td><button class="btn ghost small danger" data-rmcrew="${c.employee_id}" aria-label="Retirar ${esc(c.name)}">Retirar</button></td></tr>`).join('') || '<tr><td colspan="7">Sem equipa neste projeto.</td></tr>'}</tbody></table></div>
+    <div class="tools" style="margin-top:12px"><select id="add-crew" aria-label="Funcionário a adicionar">${S.employees.filter(e => !p.crew.some(c => c.employee_id === e.id)).map(e => `<option value="${e.id}">${esc(e.name)}${e.role ? ' (' + esc(e.role) + ')' : ''}</option>`).join('')}</select>
+      <button class="btn ghost" data-act="addCrew" ${S.employees.length > p.crew.length ? '' : 'disabled'}>Adicionar à equipa</button></div>
+    <h2 style="margin:18px 0 8px;font-size:16px">Deslocações</h2>
+    <div class="scroll"><table><thead><tr><th>Deslocação</th><th class="n">Km</th><th class="n">Cobrado €/km</th><th class="n">Custo €/km</th><th class="n">Ao cliente</th><th class="n">Custo</th><th></th></tr></thead><tbody>
+    ${p.trips.map(x => `<tr><td><input class="wide" value="${esc(x.description)}" data-trip="description" data-tid="${x.id}" placeholder="Ex.: Carrinha, Lisboa a Porto" aria-label="Descrição da deslocação">
+        <label class="note"><input type="checkbox" ${x.round_trip ? 'checked' : ''} data-trip="round_trip" data-tid="${x.id}"> Ida e volta${x.round_trip ? ` (${x.km_total.toLocaleString('pt-PT')} km no total)` : ''}</label></td>
+      <td class="n"><input type="number" class="num" min="0" step="1" value="${x.km}" data-trip="km" data-tid="${x.id}" aria-label="Quilómetros (só ida)"></td>
+      <td class="n"><input type="number" class="num" min="0" step="0.001" value="${kmFmt(x.rate_cents)}" data-trip="rate_cents" data-tid="${x.id}" aria-label="Valor cobrado por km"></td>
+      <td class="n"><input type="number" class="num" min="0" step="0.001" value="${kmFmt(x.cost_cents)}" data-trip="cost_cents" data-tid="${x.id}" aria-label="Custo por km"></td>
+      <td class="n">${x.rev ? eur(x.rev) : '<span class="note">interno</span>'}</td><td class="n">${eur(x.cost)}</td>
+      <td><button class="btn ghost small danger" data-rmtrip="${x.id}" aria-label="Remover deslocação">Remover</button></td></tr>`).join('') || '<tr><td colspan="7">Sem deslocações neste projeto.</td></tr>'}</tbody></table></div>
+    <p class="note">Os km são os de ida; com "ida e volta" contam a dobrar. Preço por km por defeito: cobrado ${kmFmt(S.settings.km_rate_cents)} €, custo ${kmFmt(S.settings.km_cost_cents)} € (definido na Administração). Com cobrado a 0 a deslocação fica só como custo interno.</p>
+    <div class="tools" style="margin-top:12px"><button class="btn ghost" data-act="addTrip">Adicionar deslocação</button></div>
+    <div class="card" style="margin:14px 0;background:var(--bg)"><h2 style="font-size:16px">Subcontratação</h2>
+      <p class="note">Se outra empresa executa este projeto em nome da nossa, associe-a aqui. O orçamento ao cliente fica igual e a empresa não o vê: recebe só uma ordem de serviço (com o material e o valor que lhe pagamos) e o convite de agenda. Sem os valores do cliente.</p>
+      <div class="grid2">
+        <label>Executado por<select id="sub-company"><option value="">Nós (sem subcontratação)</option>${extWh().map(w => `<option value="${w.id}" ${w.id === p.sub_company_id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+        ${p.sub_company_id ? `<label>Valor a pagar à empresa, sem IVA (€)<input id="sub-cost" type="number" class="num" min="0" step="0.01" value="${(p.sub_cost_cents / 100).toFixed(2)}"></label>
+        <label class="span2">Descrição do serviço (aparece na ordem de serviço)<textarea id="sub-scope" rows="3" maxlength="2000" placeholder="O que a empresa tem de fazer">${esc(p.sub_scope)}</textarea></label>
+        <label class="span2"><span><input type="checkbox" id="sub-showclient" ${p.sub_show_client ? 'checked' : ''}> Mostrar o nome do cliente à empresa</span></label>` : ''}</div>
+      ${extWh().length ? '' : '<p class="note">Crie primeiro a empresa em Administração, em Armazéns, como armazém externo.</p>'}</div>
+    <div class="sum"><span>Equipamento (${t.days} dia/s)</span><span>${eur(t.sub)}</span>
+      <span>Desconto ${p.discount}%</span><span>− ${eur(t.disc)}</span>
+      ${t.art_fee ? `<span>Artistas</span><span>${eur(t.art_fee)}</span>` : ''}
+      ${t.crew_rev ? `<span>Equipa</span><span>${eur(t.crew_rev)}</span>` : ''}
+      ${t.trip_rev ? `<span>Deslocações</span><span>${eur(t.trip_rev)}</span>` : ''}
+      <span>Base tributável</span><span>${eur(t.base)}</span><span>IVA 23%</span><span>${eur(t.vat)}</span>
+      <span class="tot">Total ao cliente</span><span class="tot">${eur(t.total)}</span></div>
+    <div class="internal"><h2>Resumo interno</h2><p class="note">Só para a empresa. Não aparece no PDF do cliente.</p>
+      <div class="sum" style="max-width:none;margin:0">
+        ${t.subcontracted ? `<span>Cobrado ao cliente (sem IVA)</span><span>${eur(t.base)}</span>
+        <span>Pago a ${esc(p.sub_company_name)}</span><span>− ${eur(t.sub_cost)}</span>` : `        <span>Equipamento, após desconto</span><span>${eur(t.eq_base)}</span>
+        <span>Custo interno do equipamento</span><span>− ${eur(t.eq_cost)}</span>
+        ${t.ext_cost ? `<span>Material de empresas externas (valor pago)</span><span>− ${eur(t.ext_cost)}</span>` : ''}
+        <span>Margem do equipamento</span><span>${eur(t.eq_profit)}</span>
+        <span>Comissões dos artistas</span><span>${eur(t.commission)}</span>
+        <span>Equipa: cobrado ao cliente</span><span>${eur(t.crew_rev)}</span>
+        <span>Equipa: pago aos funcionários</span><span>− ${eur(t.crew_cost)}</span>
+        <span>Margem da equipa</span><span>${eur(t.crew_profit)}</span>
+        ${p.trips.length ? `<span>Deslocações: cobrado ao cliente</span><span>${eur(t.trip_rev)}</span>
+        <span>Deslocações: custo</span><span>− ${eur(t.trip_cost)}</span>
+        <span>Margem das deslocações</span><span>${eur(t.trip_profit)}</span>` : ''}`}
+        <span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span></div>
+      <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
+    ${inviteBlock(p)}
+    <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
+      <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
+      ${p.sub_company_id ? `<a class="btn ghost" href="/api/projects/${p.id}/ordem-servico.pdf" target="_blank" rel="noopener">Ordem de serviço: ${esc(p.sub_company_name)} (PDF)</a>` : ''}
+      ${extWh().filter(w => p.lines.some(l => l.warehouse_id === w.id)).map(w => `<a class="btn ghost" href="/api/projects/${p.id}/pedido.pdf?warehouse=${w.id}" target="_blank" rel="noopener">Pedido de material: ${esc(w.name)} (PDF)</a>`).join('')}
+      <button class="btn ghost danger" data-act="delProj">Apagar projeto</button></div></div>`;
+}
+
+/* Convites de agenda por email (funcionários e empresas externas do projeto) */
+function inviteBlock(p) {
+  const firm = ['Confirmado', 'Efetuado'].includes(p.status);
+  if (!firm && !p.invites.length) return '';
+  const missing = [...p.crew.map(c => [c.name, S.employees.find(x => x.id === c.employee_id)?.email]), ...extWh().filter(w => p.lines.some(l => l.warehouse_id === w.id) || w.id === p.sub_company_id).map(w => [w.name, w.email])].filter(([, e]) => !e).map(([n]) => n);
+  const st = i => i.status === 'enviado' ? `Enviado ${new Date(i.sent_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}${i.seq ? ' (atualização)' : ''}` : i.status === 'cancelado' ? 'Cancelado' : `<span class="err">Erro: ${esc(i.error)}</span>`;
+  return `<div class="card" style="margin-top:14px;background:var(--bg)"><h2 style="font-size:16px">Convites de agenda por email</h2>
+    <p class="note">Ao confirmar o projeto, cada funcionário e empresa externa com email recebe um convite de calendário (no Gmail aparece com Sim/Não e entra no Google Agenda). Se o projeto deixar de estar confirmado, recebem o cancelamento. Depois de alterar datas, local ou equipa, use o botão para enviar a atualização.</p>
+    ${S.mail.configured ? '' : '<p class="err">O envio de email ainda não está configurado no servidor (ver README, "Email").</p>'}
+    ${missing.length ? `<p class="note">Sem email (não recebem convite): ${esc(missing.join(', '))}. Junte o email na ficha.</p>` : ''}
+    ${p.invites.length ? `<div class="scroll"><table><thead><tr><th>Para</th><th>Email</th><th>Estado</th></tr></thead><tbody>${p.invites.map(i => `<tr><td>${esc(i.name)} <span class="note">${i.kind === 'company' ? 'empresa' : 'funcionário'}</span></td><td>${esc(i.email)}</td><td>${st(i)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${firm && S.mail.configured ? '<div class="tools" style="margin-top:10px"><button class="btn ghost" data-act="sendInvites">Enviar ou atualizar convites</button></div>' : ''}</div>`;
+}
+
+/* ----- Imagem do artigo: sugestões pesquisadas na internet pelo nome ----- */
+const proxied = u => '/api/image-proxy?u=' + encodeURIComponent(u);
+async function searchImg(q) { return api('GET', '/api/image-search?q=' + encodeURIComponent(q)); }
+function thumbStrip(list, chosen, attr) {
+  return list.map((r, k) => `<button type="button" class="sug ${chosen === r.url ? 'on' : ''}" ${attr}="${k}" title="${esc(r.title)}"><img src="${proxied(r.url)}" alt="${esc(r.title)}" loading="lazy"></button>`).join('');
+}
+function openImagePicker(name, onPick, onRemove) {
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = `<div class="card pick" role="dialog" aria-label="Escolher imagem"><h2>Imagem do artigo</h2>
+    <div class="tools"><input id="pk-q" value="${esc(name)}" aria-label="Pesquisar imagem"><button class="btn" id="pk-go">Procurar</button></div>
+    <div id="pk-res" class="sugs"><p class="note">A procurar…</p></div>
+    <p class="note">As imagens vêm de bancos de imagens livres (Openverse e Wikimedia Commons). A fonte fica guardada no artigo; confirme a licença se for publicar o orçamento com imagens.</p>
+    <div class="row">${onRemove ? '<button class="btn ghost danger" id="pk-rm">Remover imagem</button>' : ''}<button class="btn ghost" id="pk-x">Fechar</button></div></div>`;
+  document.body.appendChild(ov);
+  let results = [];
+  const close = () => ov.remove();
+  const run = async () => {
+    const box = ov.querySelector('#pk-res'); box.innerHTML = '<p class="note">A procurar…</p>';
+    try { results = await searchImg(ov.querySelector('#pk-q').value); box.innerHTML = results.length ? thumbStrip(results, '', 'data-pk') : '<p class="note">Sem resultados. Tente outro nome (por exemplo, em inglês).</p>'; }
+    catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  ov.addEventListener('click', ev => {
+    if (ev.target === ov || ev.target.id === 'pk-x') return close();
+    if (ev.target.id === 'pk-go') return run();
+    if (ev.target.id === 'pk-rm') { close(); return onRemove(); }
+    const b = ev.target.closest('[data-pk]'); if (b) { close(); onPick(results[+b.dataset.pk]); }
+  });
+  ov.querySelector('#pk-q').addEventListener('keydown', ev => { if (ev.key === 'Enter') run(); });
+  run();
+}
+
+/* ----- Etiquetas com QR code ----- */
+function openLabelDialog(ids, title) {
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = `<div class="card pick" role="dialog" aria-label="Etiquetas QR"><h2>Etiquetas QR</h2><p class="note">${esc(title)}</p>
+    <div class="grid2"><label>Formato<select id="lb-layout"><option value="a4">Folha A4 (21 etiquetas, 63,5 × 38,1 mm)</option><option value="small">Etiqueta individual (62 × 29 mm, impressora de etiquetas)</option></select></label>
+    <label class="span2 chk"><input type="checkbox" id="lb-units"> Uma etiqueta por unidade (numeradas 1/10, 2/10…) para marcar cada peça</label></div>
+    <p class="note">Ao ler o QR com o telemóvel, a app abre o artigo (é preciso ter sessão iniciada). Máximo de 600 etiquetas de cada vez.</p>
+    <div class="row"><button class="btn" id="lb-go">Abrir PDF</button><button class="btn ghost" id="lb-x">Fechar</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.addEventListener('click', ev => {
+    if (ev.target === ov || ev.target.id === 'lb-x') return ov.remove();
+    if (ev.target.id === 'lb-go') {
+      window.open(`/api/items/labels.pdf?ids=${ids.join(',')}&layout=${ov.querySelector('#lb-layout').value}&units=${ov.querySelector('#lb-units').checked ? 1 : 0}`, '_blank');
+      ov.remove();
+    }
+  });
+}
+/* Ao abrir o endereço de um QR (?c=empresa&i=artigo&u=unidade) mostra o artigo no inventário */
+const SCAN = (() => { const q = new URLSearchParams(location.search); return q.get('i') ? { c: q.get('c') || '', i: +q.get('i'), u: +q.get('u') || 0 } : null; })();
+let scanPending = !!SCAN;
+function applyScan() {
+  if (!scanPending || !S.me) return;
+  scanPending = false; history.replaceState(null, '', '/');
+  if (SCAN.c && S.me.slug && SCAN.c !== S.me.slug) { toast('Este QR pertence a outra empresa.'); return; }
+  const it = S.items.find(x => x.id === SCAN.i);
+  if (!it) { toast('Artigo não encontrado.'); return; }
+  S.view = 'inventario'; S.search = it.name; S.cat = 'Todas'; S.scanned = { id: it.id, u: SCAN.u };
+  toast(`${it.name}${SCAN.u ? ' · unidade ' + SCAN.u : ''}`);
+}
+
+function viewInventory() {
+  const admin = S.me.role === 'admin', F = S.form, money = S.me.role !== 'funcionario';
+  const cats = ['Todas', ...S.categories.map(c => c.path)];
+  const list = S.items.filter(i => (S.cat === 'Todas' || i.cat === S.cat || i.cat.startsWith(S.cat + ' > ')) && i.name.toLowerCase().includes(S.search.toLowerCase()));
+  const reserved = id => S.projects.filter(p => p.status !== 'Cancelado').reduce((s, p) => s + p.lines.filter(l => l.item_id === id && !l.external).reduce((a, l) => a + l.qty, 0), 0);
+  const simples = S.items.filter(i => i.kind === 'simple');
+  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div></div>
+  <div class="tiles"><div class="tile"><b>${S.items.length}</b><span>Referências</span></div><div class="tile"><b>${S.items.filter(i => i.kind === 'case').length}</b><span>Caixas</span></div>
+    <div class="tile"><b>${S.items.filter(i => i.kind === 'kit').length}</b><span>Kits</span></div></div>
+  <div class="card"><div class="tools"><input type="search" id="search" placeholder="Pesquisar material" value="${esc(S.search)}" aria-label="Pesquisar material">
+    <select id="cat" aria-label="Categoria">${cats.map(c => `<option ${c === S.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    ${S.me.role !== 'funcionario' ? '<button class="btn ghost" data-act="labelsList">Etiquetas QR da lista</button>' : ''}</div>
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${money ? '<th class="n">Reservado</th><th class="n">€/dia</th><th class="n">Custo/dia</th>' : ''}${admin ? '<th></th>' : ''}</tr></thead><tbody>
+    ${list.map(i => {
+      const rule = admin ? `<br><input data-f="day_rule" class="wide" value="${esc((i.day_rule || '').replace(/\./g, ',').replace(/;/g, '; '))}" placeholder="Regra de dias, ex.: 1; 1,7; 2,2" aria-label="Regra de dias de ${esc(i.name)}"> <span class="note">Dia extra</span> <input data-f="day_extra" class="num" type="number" min="0" step="0.01" value="${i.day_extra}" aria-label="Dia extra de ${esc(i.name)}" title="Multiplicador de cada dia além da regra">`
+        : (i.day_rule ? `<br><span class="note">Tarifa: ${esc(ruleText(i.day_rule))}</span>` : '');
+      const sub = i.kind === 'simple' ? '' : `<br><span class="note">${i.kind === 'case' ? 'Sai inteira, com' : 'Adiciona'}: ${esc(contentText(i.content))}</span>`;
+      const multi = intWh().length > 1;
+      const stock = i.kind === 'kit' ? '—' : intWh().map(w => (multi ? `<span class="note">${esc(w.name)}</span> ` : '') + (admin ? `<input data-f="stock" data-wid="${w.id}" class="num" type="number" min="0" value="${i.stock[w.id] || 0}" aria-label="Stock em ${esc(w.name)}">` : (i.stock[w.id] || 0))).join('<br>');
+      const usableTxt = i.kind !== 'simple' ? '—' : multi ? `${i.usable}<br>${intWh().map(w => `<span class="note">${esc(w.name)}: ${i.usable_by[w.id]}</span>`).join('<br>')}` : i.usable;
+      const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" ${i.image_credit ? `title="${esc(i.image_credit)}"` : ''}>` : '';
+      const imgBtn = admin ? `<button type="button" class="thumbbtn" data-img="${i.id}" aria-label="Imagem de ${esc(i.name)}">${img || '<span>+ foto</span>'}</button>` : img;
+      return `<tr data-item="${i.id}" ${S.scanned?.id === i.id ? 'class="sel"' : ''}><td><div class="namecell">${imgBtn}<div>${admin ? `<input data-f="name" value="${esc(i.name)}" aria-label="Nome"> <select data-f="category_id" aria-label="Categoria de ${esc(i.name)}">${catOptions(i.category_id)}</select>` : esc(i.name) + `<br><span class="note">${esc(i.cat)}</span>`}${rule}${sub}<div class="row" style="margin-top:4px">${i.open_faults ? `<span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}<button type="button" class="btn ghost small" data-fault="${i.id}">Reportar avaria</button></div></div></div></td>
+      <td><span class="pill ${i.kind === 'simple' ? 'muted' : i.kind === 'case' ? 'warn' : 'good'}">${kindLabel[i.kind]}</span></td>
+      <td class="n">${stock}</td><td class="n">${usableTxt}</td>${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td>` : ''}
+ ${money ? `<td class="n">${admin ? `<input data-f="price" class="num" type="number" min="0" step="0.01" value="${(i.price_cents / 100).toFixed(2)}" aria-label="Preço por dia">` : eur(i.price_cents)}</td>
+      <td class="n">${admin ? `<input data-f="cost" class="num" type="number" min="0" step="0.01" value="${(i.cost_cents / 100).toFixed(2)}" aria-label="Custo interno por dia">` : eur(i.cost_cents)}</td>` : ''}
+      ${admin ? `<td><div class="row"><button class="btn ghost small" data-qr="${i.id}" title="Etiqueta QR">QR</button><button class="btn ghost small danger" data-delitem="${i.id}">Apagar</button></div></td>` : ''}</tr>`;
+    }).join('') || '<tr><td colspan="8">Nenhum material encontrado.</td></tr>'}</tbody></table></div>
+    <p class="note">Caixa: as unidades que lá vivem deixam de estar disponíveis soltas, e a caixa reserva-se como um só artigo. Kit: não tem stock próprio; ao adicioná-lo a um projeto entra o conteúdo, que pode ser ajustado.</p>
+    ${money ? extInventoryCard(admin) : ''}
+    ${admin ? categoriesCard() + `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Adicionar ao inventário</h2>${S.categories.length ? '' : '<p class="err">Crie primeiro uma categoria. Os artigos têm de ficar dentro de uma categoria.</p>'}<div class="grid2">
+      <label>Nome<input id="n-name" value="${esc(F.name)}"></label>
+<label>Categoria<select id="n-cat" ${S.categories.length ? '' : 'disabled'}>${catOptions(F.category_id || S.categories[0]?.id)}</select></label>
+      <div class="span2 sugrow">${F.sugg?.length ? `<span class="note">Imagem (opcional): escolha uma sugestão</span><div class="sugs">${thumbStrip(F.sugg, F.image?.url, 'data-ns')}</div>` : (F.name && F.sugg ? '<span class="note">Sem imagens encontradas para este nome.</span>' : '')}</div>
+      <label>Tipo<select id="n-kind"><option value="simple" ${F.kind === 'simple' ? 'selected' : ''}>Artigo (stock em quantidade)</option><option value="case" ${F.kind === 'case' ? 'selected' : ''}>Caixa (sai inteira, conteúdo fixo)</option><option value="kit" ${F.kind === 'kit' ? 'selected' : ''}>Kit (conjunto flexível)</option></select></label>
+      ${F.kind === 'kit' ? '' : intWh().map((w, k) => `<label>${F.kind === 'case' ? 'Nº de caixas' : 'Stock'}${intWh().length > 1 ? ' em ' + esc(w.name) : ' (unidades)'}<input data-nstock="${w.id}" type="number" min="0" value="${(F.stock || {})[w.id] ?? (k === 0 ? 1 : 0)}"></label>`).join('')}
+      <label>Preço por dia ao cliente (€)<input id="n-price" type="number" min="0" step="0.01" value="${esc(F.price)}"></label>
+      <label>Custo interno por dia (€)<input id="n-cost" type="number" min="0" step="0.01" value="${esc(F.cost)}"></label>
+      <label class="span2">Regra de dias (opcional)<input id="n-rule" value="${esc(F.rule)}" placeholder="1; 1,7; 2,2"></label>
+      <label>Dia extra (além da regra)<input id="n-extra" type="number" min="0" step="0.01" value="${esc(F.extra)}"></label></div>
+      <p class="note">A regra é o multiplicador do preço diário para 1 dia, 2 dias, 3 dias, separados por ponto e vírgula. Exemplo: 1; 1,7; 2,2 cobra 1 dia a 1×, 2 dias a 1,7× e 3 dias a 2,2×. Cada dia para além da lista soma o valor do dia extra. Sem regra, o preço é dias × preço diário. O custo interno conta sempre os dias reais.</p>
+      ${F.kind === 'simple' ? '' : `<div class="card"><b>Conteúdo${F.kind === 'case' ? ' de cada caixa' : ' do kit'}</b>
+        <ul>${F.content.map((c, k) => `<li>${c.qty}× ${esc(item(c.child_id)?.name)} <button class="btn ghost small danger" data-rmcontent="${k}">Retirar</button></li>`).join('') || '<li class="note">Ainda vazio.</li>'}</ul>
+        <div class="tools"><select id="c-item" aria-label="Artigo do conteúdo">${simples.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select>
+          <input id="c-qty" type="number" class="num" min="1" value="1" aria-label="Quantidade no conteúdo"><button class="btn ghost" data-act="addContent">Juntar ao conteúdo</button></div></div>`}
+      <button class="btn" data-act="addItem" style="margin-top:12px" ${S.categories.length ? '' : 'disabled'}>Adicionar</button></div>` : ''}</div>`;
+}
+
+/* Inventário de cada empresa externa: o que tem e quanto nos cobra por dia (informativo, não bloqueia) */
+function extInventoryCard(admin) {
+  const cos = extWh();
+  if (!cos.length) return admin ? '<div class="card" style="margin-top:16px"><h2>Inventário das empresas externas</h2><p class="note">Crie primeiro a empresa em Administração, em Armazéns, como armazém externo.</p></div>' : '';
+  const co = cos.find(w => w.id === S.extCo) || cos[0];
+  const listed = S.items.filter(i => i.ext_stock?.[co.id]);
+  const free = S.items.filter(i => i.kind !== 'kit' && !i.ext_stock?.[co.id]);
+  const row = i => { const x = i.ext_stock[co.id]; return `<tr data-xitem="${i.id}"><td>${esc(i.name)}<br><span class="note">${esc(i.cat)}</span></td>
+    <td class="n">${admin ? `<input data-xq class="num" type="number" min="0" value="${x.qty}" aria-label="Quantidade de ${esc(i.name)} na empresa">` : x.qty}</td>
+    ${admin ? `<td><button class="btn ghost small danger" data-xrm="${i.id}">Retirar</button></td>` : ''}</tr>`; };
+  return `<div class="card" style="margin-top:16px"><h2>Inventário das empresas externas</h2>
+    <p class="note">O material que cada empresa tem. É informativo (a empresa pode ter outros clientes): a app avisa quando um projeto pede mais do que a empresa tem listado, mas não bloqueia. O valor a pagar à empresa indica-se no projeto, só o valor final. Para material que só ela tem, crie primeiro o artigo acima, com stock 0 nos nossos armazéns.</p>
+    <div class="tools"><select id="ext-co" aria-label="Empresa">${cos.map(w => `<option value="${w.id}" ${w.id === co.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></div>
+    <div class="scroll"><table><thead><tr><th>Material</th><th class="n">Tem</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
+      ${listed.map(row).join('') || `<tr><td colspan="3">${esc(co.name)} ainda não tem material listado.</td></tr>`}</tbody></table></div>
+    ${admin && free.length ? `<div class="tools" style="margin-top:12px"><select id="x-item" aria-label="Material a juntar">${free.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select>
+      <input id="x-qty" class="num" type="number" min="1" value="1" aria-label="Quantidade">
+      <button class="btn ghost" data-act="addExtItem">Juntar ao inventário da empresa</button></div>` : ''}</div>`;
+}
+
+/* Árvore de categorias (admin): criar, renomear, mover, apagar e criar artigos dentro de cada uma. */
+function categoriesCard() {
+  const rows = S.categories.map(c => `<tr data-cat="${c.id}"><td style="padding-left:${10 + (c.depth - 1) * 20}px"><input data-cname value="${esc(c.name)}" aria-label="Nome da categoria ${esc(c.path)}"></td>
+    <td><select data-cparent aria-label="Dentro de"><option value="" ${c.parent_id === null ? 'selected' : ''}>Raiz (nível 1)</option>${catOptions(c.parent_id, c)}</select></td>
+    <td class="n">${c.items}</td>
+    <td><div class="row"><button class="btn ghost small" data-catadd="${c.id}">Subcategoria</button><button class="btn ghost small" data-catitem="${c.id}">Novo artigo aqui</button><button class="btn ghost small danger" data-catdel="${c.id}">Apagar</button></div></td></tr>`).join('');
+  return `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Categorias</h2>
+    <p class="note">Crie as categorias e subcategorias primeiro, até 6 níveis (por exemplo Som, Colunas, Ativas). Depois crie os artigos dentro delas.</p>
+    <div class="scroll"><table><thead><tr><th>Categoria</th><th>Dentro de</th><th class="n">Artigos</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4">Ainda não há categorias.</td></tr>'}</tbody></table></div>
+    <div class="tools" style="margin-top:12px"><button class="btn" data-catadd="">Nova categoria de nível 1</button></div></div>`;
+}
+
+function viewAvailability() {
+  const it = item(S.calItem);
+  if (!it) return '<div class="head"><h1>Disponibilidade</h1></div><div class="card">Sem equipamento.</div>';
+  const cells = S.cal.map(d => {
+    const cls = d.used === 0 ? 'free' : d.used > d.qty ? 'full' : d.used / d.qty >= .7 ? 'mid' : 'free';
+    const lbl = new Date(d.date + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
+    return `<div class="day ${cls}"><b>${lbl}</b><span class="q">${d.free}</span> <span class="note">livres</span></div>`;
+  }).join('');
+  return `<div class="head"><div><h1>Disponibilidade</h1><p>Livres por dia, sem contar projetos cancelados.</p></div></div>
+  <div class="card"><div class="tools"><select id="cal-item" aria-label="Material">${S.items.filter(i => i.kind !== 'kit').map(i => `<option value="${i.id}" ${i.id === it.id ? 'selected' : ''}>${esc(i.name)} (${i.usable})</option>`).join('')}</select>
+    ${intWh().length > 1 ? `<select id="cal-wh" aria-label="Armazém"><option value="">Todos os armazéns</option>${intWh().map(w => `<option value="${w.id}" ${String(w.id) === String(S.calWh || '') ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}
+    <input type="date" id="cal-from" value="${S.calFrom}" aria-label="A partir de"></div>
+    <div class="cal">${cells}</div>
+    <p class="note">Vermelho: reservas acima do stock. Amarelo: mais de 70% ocupado.${it.kind === 'simple' ? ' Conta só as unidades soltas, fora das caixas.' : ''}</p></div>`;
+}
+
+/* Comissão: percentagem (ex.: 12,5) ou valor fixo em euros; a API guarda pontos base ou cêntimos */
+const commText = a => a.commission_type === 'percent' ? `${(a.commission_value / 100).toLocaleString('pt-PT')} %` : eur(a.commission_value);
+const commInput = a => a.commission_type === 'percent' ? (a.commission_value / 100) : (a.commission_value / 100).toFixed(2);
+const commPayload = (type, v) => Math.round(parseFloat(String(v).replace(',', '.')) * 100) || 0;
+
+function viewArtists() {
+  const admin = S.me.role === 'admin', F = S.aForm, q = S.aSearch.toLowerCase();
+  const list = S.artists.filter(a => (a.name + ' ' + a.genre).toLowerCase().includes(q));
+  const sum = k => list.reduce((s, a) => s + a[k], 0);
+  return `<div class="head"><div><h1>Artistas</h1><p>Artistas nacionais, valor para o cliente e comissão para a empresa.</p></div></div>
+  <div class="tiles"><div class="tile"><b>${list.length}</b><span>Artistas</span></div>
+    <div class="tile"><b>${eur(sum('fee_cents'))}</b><span>Soma dos valores ao cliente</span></div>
+    <div class="tile"><b>${eur(sum('commission_cents'))}</b><span>Comissões se todos atuarem</span></div></div>
+  <div class="card"><div class="tools"><input type="search" id="a-search" placeholder="Pesquisar artista ou género" value="${esc(S.aSearch)}" aria-label="Pesquisar artista"></div>
+  <div class="scroll"><table><thead><tr><th>Artista</th><th>Contacto</th><th class="n">Valor ao cliente</th><th class="n">Comissão</th><th class="n">Comissão (€)</th><th class="n">Líquido artista</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
+  ${list.map(a => admin ? `<tr data-artist="${a.id}"><td><input data-a="name" value="${esc(a.name)}" aria-label="Nome"> <input data-a="genre" value="${esc(a.genre)}" size="9" aria-label="Género"></td>
+      <td><input data-a="contact" value="${esc(a.contact)}" size="12" aria-label="Contacto"><br><input data-a="email" value="${esc(a.email)}" size="12" aria-label="Email"> <input data-a="phone" value="${esc(a.phone)}" size="12" aria-label="Telefone"></td>
+      <td class="n"><input data-a="fee" class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}" aria-label="Valor ao cliente"></td>
+      <td class="n"><input data-a="value" class="num" type="number" min="0" step="0.01" value="${commInput(a)}" aria-label="Comissão"><select data-a="type" aria-label="Tipo de comissão"><option value="percent" ${a.commission_type === 'percent' ? 'selected' : ''}>%</option><option value="fixed" ${a.commission_type === 'fixed' ? 'selected' : ''}>€</option></select></td>
+      <td class="n">${eur(a.commission_cents)}</td><td class="n">${eur(a.net_cents)}</td><td><button class="btn ghost small danger" data-delartist="${a.id}">Apagar</button></td></tr>`
+    : `<tr><td><b>${esc(a.name)}</b><br><span class="note">${esc(a.genre)}</span></td><td>${esc(a.contact)}<br><span class="note">${esc(a.email)} ${esc(a.phone)}</span></td>
+      <td class="n">${eur(a.fee_cents)}</td><td class="n">${commText(a)}</td><td class="n">${eur(a.commission_cents)}</td><td class="n">${eur(a.net_cents)}</td></tr>`).join('') || '<tr><td colspan="7">Nenhum artista.</td></tr>'}</tbody></table></div>
+  ${admin ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo artista</h2><div class="grid2">
+    <label>Nome<input id="a-name" value="${esc(F.name)}"></label><label>Género<input id="a-genre" value="${esc(F.genre)}"></label>
+    <label>Contacto (agência ou manager)<input id="a-contact" value="${esc(F.contact)}"></label><label>Email<input id="a-email" type="email" value="${esc(F.email)}"></label>
+    <label>Telefone<input id="a-phone" value="${esc(F.phone)}"></label><label>Valor ao cliente (€)<input id="a-fee" type="number" min="0" step="0.01" value="${esc(F.fee)}"></label>
+    <label>Tipo de comissão<select id="a-type"><option value="percent" ${F.type === 'percent' ? 'selected' : ''}>Percentagem do valor</option><option value="fixed" ${F.type === 'fixed' ? 'selected' : ''}>Valor fixo (€)</option></select></label>
+    <label>Comissão (${F.type === 'percent' ? '%' : '€'})<input id="a-value" type="number" min="0" step="0.01" value="${esc(F.value)}"></label></div>
+    <button class="btn" data-act="addArtist">Adicionar artista</button></div>` : '<p class="note">Só os administradores podem editar artistas e comissões.</p>'}</div>`;
+}
+
+function viewEmployees() {
+  const admin = S.me.role === 'admin', F = S.eForm, q = S.eSearch.toLowerCase();
+  const list = S.employees.filter(e => (e.name + ' ' + e.role).toLowerCase().includes(q));
+  const avg = list.length ? Math.round(list.reduce((s, e) => s + (e.rate_day_cents - e.cost_day_cents), 0) / list.length) : 0;
+  return `<div class="head"><div><h1>Funcionários</h1><p>Valor pago pela empresa e valor cobrado ao cliente, por dia.</p></div></div>
+  <div class="tiles"><div class="tile"><b>${list.length}</b><span>Funcionários</span></div><div class="tile"><b>${eur(avg)}</b><span>Margem média por dia</span></div></div>
+  <div class="card"><div class="tools"><input type="search" id="e-search" placeholder="Pesquisar nome ou função" value="${esc(S.eSearch)}" aria-label="Pesquisar funcionário"></div>
+  <div class="scroll"><table><thead><tr><th>Funcionário</th><th>Contacto</th><th class="n">Pago/dia</th><th class="n">Cobrado/dia</th><th class="n">Margem/dia</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
+  ${list.map(e => admin ? `<tr data-emp="${e.id}"><td><input data-e="name" value="${esc(e.name)}" aria-label="Nome"> <input data-e="role" value="${esc(e.role)}" size="12" aria-label="Função"></td>
+      <td><input data-e="phone" value="${esc(e.phone)}" size="12" aria-label="Telefone"><br><input data-e="email" value="${esc(e.email)}" size="14" aria-label="Email"></td>
+      <td class="n"><input data-e="cost" class="num" type="number" min="0" step="0.01" value="${(e.cost_day_cents / 100).toFixed(2)}" aria-label="Valor pago por dia"></td>
+      <td class="n"><input data-e="rate" class="num" type="number" min="0" step="0.01" value="${(e.rate_day_cents / 100).toFixed(2)}" aria-label="Valor cobrado por dia"></td>
+      <td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td><td><button class="btn ghost small danger" data-delemp="${e.id}">Apagar</button></td></tr>`
+    : `<tr><td><b>${esc(e.name)}</b><br><span class="note">${esc(e.role)}</span></td><td>${esc(e.phone)}<br><span class="note">${esc(e.email)}</span></td>
+      <td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td></tr>`).join('') || '<tr><td colspan="6">Nenhum funcionário.</td></tr>'}</tbody></table></div>
+  ${admin ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo funcionário</h2><div class="grid2">
+    <label>Nome<input id="e-name" value="${esc(F.name)}"></label><label>Função (aparece no orçamento)<input id="e-role" value="${esc(F.role)}"></label>
+    <label>Telefone<input id="e-phone" value="${esc(F.phone)}"></label><label>Email<input id="e-email" type="email" value="${esc(F.email)}"></label>
+    <label>Valor pago por dia (€)<input id="e-cost" type="number" min="0" step="0.01" value="${esc(F.cost)}"></label>
+    <label>Valor cobrado ao cliente por dia (€)<input id="e-rate" type="number" min="0" step="0.01" value="${esc(F.rate)}"></label></div>
+    <button class="btn" data-act="addEmployee">Adicionar funcionário</button></div>` : '<p class="note">Só os administradores podem editar funcionários e valores.</p>'}</div>`;
+}
+
+function viewUsers() {
+  return `<div class="head"><div><h1>Administração</h1><p>Armazéns, preços das deslocações e utilizadores.</p></div></div>
+  <div class="card"><h2>Deslocações: preço por km</h2><p class="note">Valores por defeito ao adicionar uma deslocação a um projeto. Cada deslocação pode depois ser ajustada.</p>
+    <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
+    <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
+    <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
+  <div class="card" style="margin-top:16px"><h2>Email de convites</h2>
+    <p class="note">${S.mail.configured ? `Envio configurado. Os convites saem de ${esc(S.mail.from)}.` : 'Ainda não configurado: o servidor precisa das variáveis SMTP_HOST, SMTP_USER, SMTP_PASS e MAIL_FROM (ver README, "Email").'}</p>
+    ${S.mail.configured ? `<div class="tools"><input id="m-to" type="email" value="${esc(S.me.email)}" aria-label="Enviar teste para"><button class="btn ghost" data-act="testMail">Enviar email de teste</button></div>` : ''}</div>
+  <div class="card" style="margin-top:16px"><h2>Armazéns</h2>
+    <p class="note">Armazéns internos têm stock próprio. Um armazém externo é outra empresa a quem pede material em falta: não tem stock nem conflitos, e dá origem ao pedido de material em PDF.</p>
+    <div class="scroll"><table><thead><tr><th>Nome</th><th>Tipo</th><th>Contacto</th><th>Email</th><th>Telefone</th><th></th></tr></thead><tbody>
+    ${S.warehouses.map(w => `<tr data-whrow="${w.id}"><td><input data-w="name" value="${esc(w.name)}" aria-label="Nome do armazém"></td><td><span class="pill ${w.external ? 'warn' : 'muted'}">${w.external ? 'Externo' : 'Interno'}</span></td>
+      <td><input data-w="contact" value="${esc(w.contact)}" aria-label="Contacto"></td><td><input data-w="email" value="${esc(w.email)}" aria-label="Email"></td><td><input data-w="phone" value="${esc(w.phone)}" aria-label="Telefone"></td>
+      <td><button class="btn ghost small danger" data-delwh="${w.id}">Apagar</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="grid2" style="margin-top:12px"><label>Nome<input id="w-name"></label><label>Tipo<select id="w-ext"><option value="0">Interno (tem stock próprio)</option><option value="1">Externo (outra empresa)</option></select></label>
+      <label>Contacto<input id="w-contact"></label><label>Email<input id="w-email" type="email"></label><label>Telefone<input id="w-phone"></label></div>
+    <button class="btn" data-act="addWh">Criar armazém</button></div>
+  <div class="head" style="margin-top:20px"><div><h2>Utilizadores</h2><p>Administradores gerem tudo. Comerciais gerem projetos e orçamentos. Funcionários só veem o material (sem preços) e reportam avarias.</p></div></div>
+  <div class="card"><div class="scroll"><table><thead><tr><th>Nome</th><th>Email</th><th>Perfil</th><th></th></tr></thead><tbody>
+    ${S.users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td><span class="pill muted">${esc(u.role)}</span></td>
+      <td>${u.id === S.me.id ? '' : `<button class="btn ghost small danger" data-deluser="${u.id}">Apagar</button>`}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo utilizador</h2><div class="grid2">
+      <label>Nome<input id="u-name"></label><label>Email<input id="u-email" type="email"></label>
+      <label>Perfil<select id="u-role"><option value="comercial">comercial</option><option value="funcionario">funcionário</option><option value="admin">admin</option></select></label>
+      <label>Palavra-passe (mín. 8)<input id="u-pw" type="password" autocomplete="new-password"></label></div>
+      <button class="btn" data-act="addUser">Criar utilizador</button></div></div>`;
+}
+
+function renderLogin() {
+  $('#root').innerHTML = `<div class="login"><h1>Gestão de Aluguer</h1><p class="note">Entre com a sua conta.</p>
+    <form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
+    <label>Palavra-passe<input id="l-pw" type="password" autocomplete="current-password" required></label>
+    <label id="l-co-wrap" ${S.needCo ? '' : 'hidden'}>Código da empresa<input id="l-co" autocomplete="organization" autocapitalize="none" value="${esc(S.coCode || '')}"></label>
+    <div class="err" id="l-err" role="alert">${esc(S.showErr)}</div><button class="btn" type="submit">Entrar</button></form></div>`;
+  $('#login').onsubmit = async e => {
+    e.preventDefault();
+    try { S.me = await api('POST', '/api/login', { email: $('#l-email').value, password: $('#l-pw').value, company: $('#l-co').value }); S.showErr = ''; S.needCo = false; await load(); render(); }
+    catch (err) { S.showErr = err.message; $('#l-err').textContent = err.message; if (err.data?.need_company) { S.needCo = true; $('#l-co-wrap').hidden = false; $('#l-co').focus(); } }
+  };
+}
+
+/* ----- Avarias ----- */
+const sevLabel = { baixa: 'Baixa', media: 'Média', alta: 'Alta (parado)' }, sevCls = { baixa: 'muted', media: 'warn', alta: 'bad' };
+function viewFaults() {
+  const F = S.fForm, staff = S.me.role !== 'funcionario', admin = S.me.role === 'admin';
+  const open = S.faults.filter(f => f.status !== 'resolvida');
+  const items = S.items.filter(i => i.kind !== 'kit');
+  return `<div class="head"><div><h1>Avarias</h1><p>Reporte material avariado. Ao ler o QR do artigo, a avaria já fica ligada à peça certa.</p></div></div>
+  <div class="tiles"><div class="tile"><b>${open.length}</b><span>Por resolver</span></div><div class="tile"><b>${open.filter(f => f.severity === 'alta').length}</b><span>Graves (parado)</span></div></div>
+  <div class="card"><h2>Reportar avaria</h2><div class="grid2">
+    <label class="span2">Material<select id="f-item"><option value="">Escolha o material…</option>${items.map(i => `<option value="${i.id}" ${String(F.item_id) === String(i.id) ? 'selected' : ''}>${esc(i.name)} (${esc(i.cat)})</option>`).join('')}</select></label>
+    <label>Unidade / nº da peça (opcional)<input id="f-unit" value="${esc(F.unit)}" maxlength="40" placeholder="ex.: 3 ou número de série"></label>
+    <label>Gravidade<select id="f-sev">${Object.entries(sevLabel).map(([k, l]) => `<option value="${k}" ${F.severity === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="span2">O que se passa?<textarea id="f-desc" rows="3" maxlength="1000" placeholder="Descreva a avaria: sintoma, onde e quando aconteceu">${esc(F.description)}</textarea></label></div>
+    <button class="btn" data-act="addFault">Enviar avaria</button></div>
+  <div class="card" style="margin-top:16px"><div class="tools"><h2 style="margin:0;flex:1">${S.fAll ? 'Todas as avarias' : 'Avarias por resolver'}</h2><button class="btn ghost" data-fall="1">${S.fAll ? 'Só por resolver' : 'Ver também resolvidas'}</button></div>
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Avaria</th><th>Gravidade</th><th>Estado</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
+    ${S.faults.map(f => `<tr><td><b>${esc(f.item_name)}</b>${f.unit ? `<br><span class="note">Peça ${esc(f.unit)}</span>` : ''}</td>
+      <td>${esc(f.description)}<br><span class="note">${esc(f.reporter || '—')} · ${new Date(f.reported_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}</span>
+        ${f.resolution ? `<br><span class="note">Resolução: ${esc(f.resolution)}</span>` : ''}</td>
+      <td><span class="pill ${sevCls[f.severity]}">${sevLabel[f.severity]}</span></td>
+      <td>${staff ? `<select data-fstatus="${f.id}" aria-label="Estado"><option ${f.status === 'aberta' ? 'selected' : ''}>aberta</option><option ${f.status === 'em reparação' ? 'selected' : ''}>em reparação</option><option ${f.status === 'resolvida' ? 'selected' : ''}>resolvida</option></select>` : `<span class="pill ${f.status === 'resolvida' ? 'good' : 'muted'}">${esc(f.status)}</span>`}</td>
+      ${admin ? `<td><button class="btn ghost small danger" data-fdel="${f.id}">Apagar</button></td>` : ''}</tr>`).join('') || `<tr><td colspan="5">Sem avarias${S.fAll ? '' : ' por resolver'}.</td></tr>`}</tbody></table></div></div>`;
+}
+
+/* ---------- Eventos ---------- */
+const euros = v => Math.round(parseFloat(String(v).replace(',', '.')) * 100);
+/* €/km: aceita até 3 casas decimais (0,6 € = 60 cêntimos; guarda cêntimos com décimas) */
+const perKm = v => { const x = parseFloat(String(v).replace(',', '.')); return Number.isFinite(x) && x >= 0 ? Math.round(x * 1000) / 10 : 0; };
+const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}${w.external ? ' (externa)' : ''}</option>`).join('');
+const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
+const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  if (!t) return;
+  const pid = S.sel;
+  if (t.dataset.nav) { S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
+  if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
+  if (t.dataset.catadd !== undefined) {
+    const name = prompt(t.dataset.catadd === '' ? 'Nome da nova categoria:' : 'Nome da subcategoria:');
+    if (name && name.trim()) act(() => api('POST', '/api/categories', { name: name.trim(), parent_id: t.dataset.catadd === '' ? null : +t.dataset.catadd }));
+    return;
+  }
+  if (t.dataset.fault) { S.fForm = { item_id: t.dataset.fault, unit: S.scanned?.id === +t.dataset.fault && S.scanned.u ? String(S.scanned.u) : '', description: '', severity: 'media' }; S.view = 'avarias'; return render(); }
+  if (t.dataset.fall) { S.fAll = !S.fAll; return act(async () => { }); }
+  if (t.dataset.fdel) { if (!confirm('Apagar esta avaria?')) return; return act(() => api('DELETE', `/api/faults/${t.dataset.fdel}`)); }
+  if (t.dataset.qr) { const it = S.items.find(x => x.id === +t.dataset.qr); return openLabelDialog([it.id], it.name); }
+  if (t.dataset.img) {
+    const it = S.items.find(x => x.id === +t.dataset.img);
+    return openImagePicker(it.name, r => act(async () => { await api('PUT', `/api/items/${it.id}/image`, { url: r.url, credit: r.credit }); }),
+      it.has_image ? () => act(async () => { await api('DELETE', `/api/items/${it.id}/image`); }) : null);
+  }
+  if (t.dataset.ns) { const r = S.form.sugg[+t.dataset.ns]; S.form.image = S.form.image?.url === r.url ? null : r; return render(); }
+  if (t.dataset.catitem) { S.form.category_id = t.dataset.catitem; render(); const n = $('#n-name'); n.scrollIntoView({ block: 'center' }); n.focus(); return; }
+  if (t.dataset.catdel) { if (confirm('Apagar esta categoria?')) act(() => api('DELETE', `/api/categories/${t.dataset.catdel}`)); return; }
+  if (t.dataset.rmtrip) return act(() => api('DELETE', `/api/projects/${pid}/trips/${t.dataset.rmtrip}`));
+  if (t.dataset.rmcrew) return act(() => api('DELETE', `/api/projects/${pid}/employees/${t.dataset.rmcrew}`));
+  if (t.dataset.delemp) { if (confirm('Apagar este funcionário?')) act(() => api('DELETE', `/api/employees/${t.dataset.delemp}`)); return; }
+  if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => api('DELETE', `/api/artists/${t.dataset.delartist}`)); return; }
+  if (t.dataset.rmcontent) { S.form.content.splice(+t.dataset.rmcontent, 1); return render(); }
+  if (t.dataset.rm) return act(() => api('PUT', `/api/projects/${pid}/lines/${t.dataset.rm}`, { qty: 0, warehouse_id: +t.dataset.wh }));
+  if (t.dataset.xrm) return act(() => api('PUT', `/api/warehouses/${S.extCo || extWh()[0].id}/stock/${t.dataset.xrm}`, { qty: 0 }));
+  if (t.dataset.delwh) { if (confirm('Apagar este armazém?')) act(() => api('DELETE', `/api/warehouses/${t.dataset.delwh}`)); return; }
+  if (t.dataset.delitem) { if (confirm('Apagar este artigo?')) act(() => api('DELETE', `/api/items/${t.dataset.delitem}`)); return; }
+  if (t.dataset.deluser) { if (confirm('Apagar este utilizador?')) act(() => api('DELETE', `/api/users/${t.dataset.deluser}`)); return; }
+  ({
+    logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
+    newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),
+    delProj: () => { if (confirm('Apagar este projeto e as suas reservas?')) act(() => api('DELETE', `/api/projects/${pid}`)); },
+    addLine: () => act(() => {
+      const id = +$('#add-item').value, n = Math.max(1, parseInt($('#add-qty').value) || 1);
+      if (item(id).kind === 'kit') return api('POST', `/api/projects/${pid}/add-kit`, { item_id: id, n, warehouse_id: +$('#add-wh').value });
+      const wid = +$('#add-wh').value, have = S.projects.find(x => x.id === pid).lines.find(l => l.item_id === id && l.warehouse_id === wid)?.qty || 0;
+      return api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: have + n, warehouse_id: wid });
+    }),
+    addArtist: () => act(async () => {
+      const F = S.aForm;
+      await api('POST', '/api/artists', { name: F.name, genre: F.genre, contact: F.contact, email: F.email, phone: F.phone, fee_cents: euros(F.fee) || 0, commission_type: F.type, commission_value: commPayload(F.type, F.value) });
+      S.aForm = { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' };
+    }),
+    addProjArtist: () => act(() => api('PUT', `/api/projects/${pid}/artists/${$('#add-artist').value}`, {})),
+    addCrew: () => act(() => api('PUT', `/api/projects/${pid}/employees/${$('#add-crew').value}`, {})),
+    addEmployee: () => act(async () => {
+      const F = S.eForm;
+      await api('POST', '/api/employees', { name: F.name, role: F.role, phone: F.phone, email: F.email, cost_day_cents: euros(F.cost) || 0, rate_day_cents: euros(F.rate) || 0 });
+      S.eForm = { name: '', role: '', phone: '', email: '', cost: '', rate: '' };
+    }),
+    addContent: () => { S.form.content.push({ child_id: +$('#c-item').value, qty: Math.max(1, parseInt($('#c-qty').value) || 1) }); render(); },
+    addItem: () => act(async () => {
+      const F = S.form;
+      const created = await api('POST', '/api/items', { name: F.name, category_id: +(F.category_id || S.categories[0]?.id) || 0, kind: F.kind, stock: Object.fromEntries(intWh().map((w, k) => [w.id, parseInt((F.stock || {})[w.id] ?? (k === 0 ? 1 : 0)) || 0])), price_cents: euros(F.price) || 0, cost_cents: euros(F.cost) || 0, day_rule: F.rule, day_extra: num(F.extra) ?? 1, content: F.content });
+      if (F.image) { try { await api('PUT', `/api/items/${created.id}/image`, { url: F.image.url, credit: F.image.credit }); } catch (e) { toast('Artigo criado, mas a imagem falhou: ' + e.message); } }
+      S.form = { name: '', category_id: F.category_id, kind: 'simple', stock: {}, price: '10', cost: '0', rule: '', extra: '1', content: [] };
+    }),
+    labelsList: () => { const q = S.search.toLowerCase(); const l = S.items.filter(i => (S.cat === 'Todas' || i.cat === S.cat || i.cat.startsWith(S.cat + ' > ')) && i.name.toLowerCase().includes(q)); if (!l.length) return toast('Não há artigos na lista.'); openLabelDialog(l.map(i => i.id), `${l.length} artigo(s) da lista atual`); },
+    addFault: () => act(async () => {
+      const F = S.fForm;
+      await api('POST', '/api/faults', { item_id: +F.item_id || 0, unit: F.unit, description: F.description, severity: F.severity });
+      S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
+    }),
+    sendInvites: () => act(async () => {
+      const r = (await api('POST', `/api/projects/${pid}/send-invites`)).summary;
+      alert([`Convites enviados: ${r.sent}`, r.cancelled ? `Cancelamentos enviados: ${r.cancelled}` : '', r.no_email.length ? `Sem email: ${r.no_email.join(', ')}` : '', ...r.failed.map(f => `Falhou (${f.name}): ${f.error}`)].filter(Boolean).join('\n'));
+    }),
+    testMail: () => act(async () => { await api('POST', '/api/mail-test', { to: $('#m-to').value }); alert('Email de teste enviado.'); }),
+    addExtItem: () => act(() => api('PUT', `/api/warehouses/${S.extCo || extWh()[0].id}/stock/${$('#x-item').value}`, { qty: Math.max(1, parseInt($('#x-qty').value) || 1) })),
+    requestMissing: () => act(() => api('POST', `/api/projects/${pid}/request-missing`, { warehouse_id: +$('#req-wh').value })),
+    addWh: () => act(() => api('POST', '/api/warehouses', { name: $('#w-name').value, external: $('#w-ext').value === '1', contact: $('#w-contact').value, email: $('#w-email').value, phone: $('#w-phone').value })),
+    addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
+    saveSettings: () => act(() => api('PUT', '/api/settings', { km_rate_cents: perKm($('#s-rate').value), km_cost_cents: perKm($('#s-cost').value) })),
+    addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value })),
+  })[t.dataset.act]?.();
+});
+document.addEventListener('keydown', e => {
+  const r = e.target.closest?.('[data-proj]');
+  if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
+});
+document.addEventListener('change', e => {
+  const el = e.target, pid = S.sel;
+  if (el.closest('[data-pid]')) {
+    if (el.dataset.crew) {
+      const k = el.dataset.crew, v = (k === 'role' || k === 'vehicle') ? el.value : k === 'days' ? Math.max(1, parseInt(el.value) || 1) : euros(el.value) || 0;
+      return act(() => api('PUT', `/api/projects/${pid}/employees/${el.dataset.eid}`, { [k]: v }));
+    }
+    if (el.dataset.trip) {
+      const k = el.dataset.trip, v = k === 'description' ? el.value : k === 'round_trip' ? el.checked : k === 'km' ? Math.max(0, parseInt(el.value) || 0) : perKm(el.value);
+      return act(() => api('PUT', `/api/projects/${pid}/trips/${el.dataset.tid}`, { [k]: v }));
+    }
+    if (el.dataset.artfee) return act(() => api('PUT', `/api/projects/${pid}/artists/${el.dataset.artfee}`, { fee_cents: euros(el.value) || 0 }));
+    if (el.dataset.line) { const id = +el.dataset.line, n = Math.max(0, parseInt(el.value) || 0); return act(() => api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: n, warehouse_id: +el.dataset.wh })); }
+    if (el.dataset.cc) return act(() => api('PUT', `/api/projects/${pid}/company-costs/${el.dataset.cc}`, { cost_cents: euros(el.value) || 0 }));
+    if (el.dataset.linewh) return act(() => api('PUT', `/api/projects/${pid}/lines/${el.dataset.linewh}`, { warehouse_id: +el.dataset.wh, move_to: +el.value }));
+    if (el.id === 'sub-company') return act(() => api('PUT', `/api/projects/${pid}`, { sub_company_id: el.value ? +el.value : null }));
+    if (el.id === 'sub-cost') return act(() => api('PUT', `/api/projects/${pid}`, { sub_cost_cents: euros(el.value) || 0 }));
+    if (el.id === 'sub-scope') return act(() => api('PUT', `/api/projects/${pid}`, { sub_scope: el.value }));
+    if (el.id === 'sub-showclient') return act(() => api('PUT', `/api/projects/${pid}`, { sub_show_client: el.checked }));
+    const map = { 'f-location': 'location', 'f-lodging': 'lodging', 'f-meals': 'meals', 'f-name': 'name', 'f-client': 'client', 'f-start': 'start', 'f-end': 'end', 'f-status': 'status' };
+    if (map[el.id]) return act(() => api('PUT', `/api/projects/${pid}`, { [map[el.id]]: el.value }));
+    if (el.id === 'f-discount') return act(() => api('PUT', `/api/projects/${pid}`, { discount: Math.min(100, Math.max(0, parseInt(el.value) || 0)) }));
+  }
+  if (el.id === 'cat') { S.cat = el.value; return render(); }
+  const crow = el.closest('tr[data-cat]');
+  if (crow && el.dataset.cname !== undefined) return act(() => api('PUT', `/api/categories/${crow.dataset.cat}`, { name: el.value }));
+  if (crow && el.dataset.cparent !== undefined) return act(() => api('PUT', `/api/categories/${crow.dataset.cat}`, { parent_id: el.value === '' ? null : +el.value }));
+  if (el.id === 'a-type') { S.aForm.type = el.value; return render(); }
+  const erow = el.closest('tr[data-emp]');
+  if (erow) {
+    const g = k => erow.querySelector(`[data-e=${k}]`).value;
+    return act(() => api('PUT', `/api/employees/${erow.dataset.emp}`, { name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 }));
+  }
+  const arow = el.closest('tr[data-artist]');
+  if (arow) {
+    const g = k => arow.querySelector(`[data-a=${k}]`).value, type = g('type');
+    return act(() => api('PUT', `/api/artists/${arow.dataset.artist}`, { name: g('name'), genre: g('genre'), contact: g('contact'), email: g('email'), phone: g('phone'), fee_cents: euros(g('fee')) || 0, commission_type: type, commission_value: commPayload(type, g('value')) }));
+  }
+  if (el.id === 'n-kind') { S.form.kind = el.value; S.form.content = []; return render(); }
+  if (el.id === 'st-filter') { S.stFilter = el.value; return render(); }
+  if (el.id === 'add-wh') { S.addWh = +el.value; return render(); }
+  if (el.id === 'ext-co') { S.extCo = +el.value; return render(); }
+  const xr = el.closest('tr[data-xitem]');
+  if (xr) { const co = S.extCo || extWh()[0].id; return act(() => api('PUT', `/api/warehouses/${co}/stock/${xr.dataset.xitem}`, { qty: Math.max(0, parseInt(xr.querySelector('[data-xq]').value) || 0) })); }
+  if (el.id === 'cal-wh') { S.calWh = el.value; return act(async () => { }); }
+  const whr = el.closest('tr[data-whrow]');
+  if (whr) { const g = k => whr.querySelector(`[data-w=${k}]`).value; return act(() => api('PUT', `/api/warehouses/${whr.dataset.whrow}`, { name: g('name'), contact: g('contact'), email: g('email'), phone: g('phone') })); }
+  if (el.id === 'cal-item') { S.calItem = +el.value; return act(async () => { }); }
+  if (el.id === 'cal-from' && el.value) { S.calFrom = el.value; return act(async () => { }); }
+  const row = el.closest('tr[data-item]');
+  if (row) {
+    const g = f => row.querySelector(`[data-f=${f}]`)?.value;
+    const it = item(+row.dataset.item);
+    return act(() => api('PUT', `/api/items/${it.id}`, { name: g('name'), category_id: +g('category_id') || it.category_id, kind: it.kind, stock: it.kind === 'kit' ? undefined : Object.fromEntries([...row.querySelectorAll('[data-f=stock]')].map(x => [x.dataset.wid, parseInt(x.value) || 0])), price_cents: euros(g('price')) || 0, cost_cents: euros(g('cost')) || 0, day_rule: g('day_rule') ?? it.day_rule, day_extra: num(g('day_extra')) ?? it.day_extra }));
+  }
+});
+document.addEventListener('input', e => {
+  const ef = { 'e-name': 'name', 'e-role': 'role', 'e-phone': 'phone', 'e-email': 'email', 'e-cost': 'cost', 'e-rate': 'rate' }[e.target.id];
+  if (ef) { S.eForm[ef] = e.target.value; return; }
+  if (e.target.id === 'e-search') { S.eSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#e-search'); x.focus(); x.setSelectionRange(p, p); return; }
+  const af = { 'a-name': 'name', 'a-genre': 'genre', 'a-contact': 'contact', 'a-email': 'email', 'a-phone': 'phone', 'a-fee': 'fee', 'a-value': 'value' }[e.target.id];
+  if (af) { S.aForm[af] = e.target.value; return; }
+  if (e.target.id === 'a-search') { S.aSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#a-search'); x.focus(); x.setSelectionRange(p, p); return; }
+  const ff = { 'f-item': 'item_id', 'f-unit': 'unit', 'f-sev': 'severity', 'f-desc': 'description' }[e.target.id];
+  if (ff) { S.fForm[ff] = e.target.value; return; }
+  const f = { 'n-name': 'name', 'n-cat': 'category_id', 'n-price': 'price', 'n-cost': 'cost', 'n-rule': 'rule', 'n-extra': 'extra' }[e.target.id];
+  if (f) { S.form[f] = e.target.value; return; }
+  if (e.target.dataset.nstock) { (S.form.stock ||= {})[e.target.dataset.nstock] = e.target.value; return; }
+  if (e.target.id !== 'search') return;
+  S.search = e.target.value; const pos = e.target.selectionStart; render();
+  const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos);
+});
+
+document.addEventListener('change', async e => {
+  if (e.target.dataset.fstatus) {
+    const f = S.faults.find(x => x.id === +e.target.dataset.fstatus); let resolution = f.resolution;
+    if (e.target.value === 'resolvida') { const r = prompt('Como foi resolvida? (opcional)', f.resolution || ''); if (r !== null) resolution = r; }
+    return act(() => api('PUT', `/api/faults/${f.id}`, { status: e.target.value, resolution }));
+  }
+  if (e.target.id !== 'n-name') return;
+  const name = e.target.value.trim(), F = S.form;
+  if (name.length < 2) { F.sugg = null; F.image = null; F.suggFor = ''; return render(); }
+  if (F.suggFor === name) return;
+  F.suggFor = name; F.image = null;
+  try { F.sugg = await searchImg(name); } catch { F.sugg = null; }
+  if (S.form === F && F.suggFor === name) render();
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
+(async () => {
+  try { S.me = await api('GET', '/api/me'); await load(); } catch { S.me = null; }
+  render();
+})();

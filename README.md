@@ -1,0 +1,125 @@
+# Gestão de Aluguer
+
+Aplicação web (funciona no computador e no telemóvel; pode ser instalada no ecrã inicial em Android e iOS).
+
+## Correr
+
+    npm install
+    ADMIN_EMAIL=voce@empresa.pt ADMIN_PASSWORD='uma-palavra-passe-forte' COMPANY_NAME='A Minha Empresa' npm start
+
+Abra http://localhost:3000. Sem `ADMIN_PASSWORD`, é gerada uma palavra-passe e escrita na consola no primeiro arranque.
+Para ver dados de exemplo use `SEED_DEMO=1` na primeira execução.
+
+Requer Node 22.13 ou superior. Os dados ficam em `data/app.db` (SQLite); faça cópias de segurança desse ficheiro.
+
+## Em produção
+
+- Coloque atrás de HTTPS (Caddy, nginx ou o proxy da sua plataforma) e defina `COOKIE_SECURE=1`.
+- Variáveis: `PORT`, `DB_FILE`, `COMPANY_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SEED_DEMO`, `COOKIE_SECURE`.
+
+## Modelo de inventário (inspirado no Rentman)
+
+- **Artigo**: stock em quantidade.
+- **Caixa**: sai inteira, com conteúdo fixo e stock próprio de caixas. As unidades que vivem em caixas deixam de estar disponíveis soltas.
+- **Kit**: sem stock próprio; ao adicioná-lo a um projeto entra o conteúdo, que pode ser ajustado.
+
+## Categorias
+
+As categorias formam uma árvore com até 6 níveis (por exemplo Som, Colunas, Ativas). Crie-as primeiro no Inventário, no cartão "Categorias", e depois crie os artigos dentro delas. Uma categoria só pode ser apagada quando está vazia. Ao renomear ou mover uma categoria, os artigos e os PDFs acompanham a alteração.
+
+## Perfis
+
+- **admin**: tudo, incluindo inventário, artistas, comissões e utilizadores.
+- **comercial**: projetos e orçamentos; vê inventário e artistas, sem editar.
+
+## Documentos em PDF de cada projeto
+
+- **Orçamento**: para o cliente, com equipamento, artistas e equipa. Sem custos nem margens.
+- **Processo**: para a equipa. Tem local do serviço, dormidas, função e viatura de cada pessoa, artistas e lista de material (com o conteúdo das caixas). Não tem valores.
+
+
+## Deslocações (por km)
+
+- Em cada projeto: **Deslocações** com km (só ida), opção "ida e volta" (conta a dobrar), **€/km cobrado ao cliente** e **€/km de custo**.
+- Ao cliente: aparece no orçamento em PDF numa secção "DESLOCAÇÕES" e entra na base tributável e no IVA.
+- Internamente: o resumo mostra cobrado, custo e margem das deslocações, incluídos no ganho estimado. Com cobrado a 0, é só custo interno (não aparece no PDF).
+- Os preços por km por defeito definem-se em **Administração** (apenas admin). Os km são introduzidos à mão (não há cálculo automático por mapa).
+
+
+## Armazéns e pedido de material a outra empresa
+
+- **Armazéns internos** (Administração, Armazéns): cada artigo tem stock em cada um. A disponibilidade, as caixas e os conflitos de stock são calculados por armazém; o conteúdo de uma caixa bloqueia o stock solto do mesmo armazém.
+- **Cada linha de material de um projeto sai de um armazém**, e o mesmo projeto pode usar vários (o mesmo artigo pode aparecer em dois armazéns). Pode mudar o armazém de uma linha no próprio projeto.
+- **Armazém externo = outra empresa** (nome, contacto, email, telefone). Não tem stock nem conflitos. Quando falta stock, o botão "Pedir o que falta a esta empresa" passa a quantidade em falta de cada linha para essa empresa. Em cada linha externa pode indicar o custo por dia que a empresa lhe cobra, e a margem do projeto passa a contá-lo.
+- **Pedido de material (PDF)**: um por empresa externa, com o evento, as datas, o local e a lista por categoria, sem preços. Botão no fim do projeto.
+- O **orçamento do cliente** junta as linhas do mesmo artigo e não mostra armazéns. O **Processo da equipa** agrupa o material por armazém (e indica o que é de fornecedor externo).
+- Bases de dados anteriores migram sozinhas: todo o stock e as linhas ficam no "Armazém principal".
+
+
+## Estados do projeto
+
+Rascunho, Orçamento enviado, Pendente, Confirmado, Efetuado e Cancelado. Muda-se no próprio projeto e filtra-se na lista. Confirmado e Efetuado exigem material garantido (sem conflitos de stock); Cancelado liberta o material. A lista está em `STATUSES` no `server.js` e em `statuses` no `public/app.js`.
+
+## Email: convites de agenda
+
+Quando um projeto passa a **Confirmado**, cada funcionário e empresa externa com email recebe um **convite de calendário** (no Gmail aparece com Sim/Não e entra no Google Agenda). Se o projeto deixar de estar confirmado (Cancelado, Pendente, etc.), recebem o **cancelamento**. Depois de alterar datas, local ou equipa, o botão "Enviar ou atualizar convites" (no projeto) envia a atualização. O convite não leva valores. Junte o email na ficha de cada funcionário e empresa; os que não têm são indicados no projeto.
+
+O servidor precisa de enviar email (SMTP). Com uma conta Gmail: ative a verificação em 2 passos e crie uma **palavra-passe de aplicação** (Conta Google, Segurança). Depois arranque com:
+
+```
+SMTP_HOST=smtp.gmail.com SMTP_PORT=587 SMTP_TLS=starttls \
+SMTP_USER=agenda@gmail.com SMTP_PASS=palavra-passe-de-aplicacao \
+MAIL_FROM=agenda@gmail.com MAIL_FROM_NAME="A sua empresa" node server.js
+```
+
+`SMTP_TLS`: `starttls` (porta 587, por defeito), `ssl` (porta 465) ou `none` (só para testes). Em Administração, "Email de convites" mostra se está configurado e envia um email de teste.
+
+## Subcontratação de projetos
+
+Quando outra empresa executa um projeto em nome da nossa: crie a empresa em Administração (Armazéns, tipo externo, com email) e, no projeto, escolha-a em **Subcontratação**, com o **valor a pagar** (sem IVA) e a descrição do serviço.
+
+- O **orçamento ao cliente não muda** e a empresa nunca o vê. Recebe só a **Ordem de serviço (PDF)**: local, descrição, material (sem preços) e o valor acordado com ela, mais o convite de agenda. O nome do cliente só aparece se marcar a opção.
+- O **lucro** do projeto passa a ser o cobrado ao cliente (sem IVA) menos o valor pago à empresa. Os custos internos de equipamento, equipa e deslocações deixam de contar, porque quem executa é a outra empresa.
+- Na lista, os projetos subcontratados têm a etiqueta "Subcontratado: empresa".
+
+## Empresas externas: inventário e valor final
+
+No Inventário, "Inventário das empresas externas": para cada empresa, o material que tem (só administradores editam). É informativo: a app avisa quando um projeto pede mais do que a empresa tem listado, ou material que não consta, mas nunca bloqueia.
+
+**Sem preço por dia.** No projeto, por baixo do material, indica-se só o **valor final a pagar a cada empresa externa** pelo material (sem IVA). Esse valor entra no resumo interno ("Material de empresas externas") e na margem. Nos projetos subcontratados conta o valor da Subcontratação.
+
+Ao escolher "Armazém de origem" = empresa externa, o material dela aparece primeiro, com a quantidade que tem. Nos projetos subcontratados, a **Ordem de serviço** e o convite separam o **material a utilizar (da empresa)** do **material fornecido por nós**. Para material que só a empresa tem, crie o artigo no inventário com stock 0 nos nossos armazéns.
+
+## Refeições
+
+Cada projeto tem o campo **Refeições** (a seguir a Dormidas). Aparece no **Processo da equipa** e no convite de agenda dos funcionários; nunca no orçamento do cliente.
+
+## Aspeto
+
+Visual limpo e moderno, inspirado no Rentman: barra lateral azul-escura, conteúdo claro e acento azul (modo escuro automático se o sistema o usar). As cores estão nas variáveis no topo de `public/style.css`; para mudar o azul, altere `--accent`.
+
+## Várias empresas (multi-empresa)
+
+A mesma app serve várias empresas. Cada empresa tem a **sua própria base de dados** (`data/empresas/<código>.db`), por isso inventário, projetos, artistas, funcionários e utilizadores ficam totalmente separados.
+
+- **Super-administrador:** entra em `/super` (ou `/super.html`). Cria empresas (nome + email do administrador; a palavra-passe inicial é gerada e mostrada uma só vez), muda o nome, gera nova palavra-passe a um administrador e suspende/reativa empresas (os dados ficam guardados). Na primeira arranque é criado com `SUPER_EMAIL` / `SUPER_PASSWORD` (se não definir, usa `ADMIN_EMAIL` e uma palavra-passe aleatória escrita no registo do servidor).
+- **Utilizadores de cada empresa:** entram na página normal com email e palavra-passe; a app descobre a empresa sozinha. Se o mesmo email e palavra-passe existirem em duas empresas, pede o **código da empresa**.
+- **Dados existentes:** a base de dados antiga (`DB_FILE`) passa automaticamente a ser a primeira empresa (código `principal`, nome `COMPANY_NAME`), sem perder nada.
+- **Email:** o servidor SMTP (variáveis `SMTP_*`) é partilhado; o nome do remetente de cada convite é o da empresa.
+- **Cópias de segurança:** guardar a pasta `data/` inteira (inclui `master.db` e `empresas/`).
+
+## Imagens dos artigos
+
+Ao escrever o nome de um artigo novo (e sair do campo), a app pesquisa imagens na internet (Openverse e Wikimedia Commons, bancos de imagens livres) e mostra sugestões; clique numa para a ligar ao artigo. Num artigo existente, clique no quadrado "+ foto" junto ao nome (pode procurar de novo com outro nome, por exemplo em inglês, ou remover). A imagem fica guardada na base de dados e a fonte/licença ficam registadas (passe o rato por cima da imagem). O **servidor** precisa de acesso à internet para pesquisar (`api.openverse.org` e `commons.wikimedia.org`); a app só descarrega imagens desses endereços.
+
+## Etiquetas com QR code
+
+- No Inventário, **QR** (em cada artigo) ou **Etiquetas QR da lista** (todos os artigos filtrados) geram um PDF para imprimir.
+- Formatos: folha A4 com 21 etiquetas (63,5 × 38,1 mm, tipo Avery L7160) ou etiqueta individual 62 × 29 mm (impressoras de etiquetas).
+- "Uma etiqueta por unidade" cria etiquetas numeradas (1/10, 2/10…), úteis para marcar cada peça.
+- O QR contém o endereço da app, por isso o servidor tem de saber o seu endereço público: defina `PUBLIC_URL` (por exemplo `https://app.empresa.pt`); sem ela usa o endereço com que foi aberto. Ao ler o QR com o telemóvel (com sessão iniciada) abre o inventário nesse artigo; com o QR de uma unidade, o botão "Reportar avaria" já vem com o número da peça.
+
+## Avarias e perfil "funcionário"
+
+- Separador **Avarias**: qualquer utilizador reporta uma avaria num artigo (peça opcional, gravidade baixa/média/alta, descrição). Administradores e comerciais mudam o estado (aberta, em reparação, resolvida) e registam a resolução; só administradores apagam. Os artigos com avarias por resolver mostram uma etiqueta no inventário e há um contador no menu.
+- Perfil **funcionário** (Administração → Novo utilizador): só vê o material, **sem preços nem custos**, e a área de avarias. Não acede a projetos, orçamentos, artistas, equipas nem administração.
