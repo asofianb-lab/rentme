@@ -313,6 +313,7 @@ function initSchema2() {
     CREATE INDEX IF NOT EXISTS artist_files_artist ON artist_files(artist_id);`);
   for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por pagar'"], ['paid_at', 'TEXT'], ['due_on', 'TEXT'], ['amortize_months', 'INTEGER NOT NULL DEFAULT 0'], ['file_name', "TEXT NOT NULL DEFAULT ''"], ['file_data', 'BLOB']])
     if (!db.prepare('PRAGMA table_info(purchases)').all().some(x => x.name === c)) db.exec(`ALTER TABLE purchases ADD COLUMN ${c} ${d}`);
+  db.exec(`CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL, unit TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL CHECK(qty>0), returned_qty INTEGER NOT NULL DEFAULT 0, client_id INTEGER, client_name TEXT NOT NULL, due_on TEXT, notes TEXT NOT NULL DEFAULT '', out_at TEXT NOT NULL, out_by TEXT NOT NULL DEFAULT '', returned_at TEXT, returned_by TEXT NOT NULL DEFAULT '')`);
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -414,7 +415,8 @@ const daysOf = p => Math.round((Date.parse(p.end + 'T00:00:00Z') - Date.parse(p.
 /* Unidades do artigo (neste armazém) reservadas por OUTROS projetos não cancelados com datas sobrepostas */
 function usedByOthers(itemId, wid, p) {
   return db.prepare(`SELECT COALESCE(SUM(l.qty),0) n FROM lines l JOIN projects o ON o.id=l.project_id
-    WHERE l.item_id=? AND l.warehouse_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).get(itemId, wid, p.id, p.end, p.start).n;
+    WHERE l.item_id=? AND l.warehouse_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).get(itemId, wid, p.id, p.end, p.start).n
+    + db.prepare(`SELECT COALESCE(SUM(qty-returned_qty),0) n FROM loans WHERE item_id=? AND warehouse_id=? AND returned_qty<qty AND substr(out_at,1,10)<=? AND (due_on IS NULL OR due_on>=?)`).get(itemId, wid, p.end, p.start).n;   // empréstimos em aberto sem projeto
 }
 /* Conteúdo de caixas e kits */
 const contentOf = id => db.prepare('SELECT c.child_id, c.qty, i.name FROM item_content c JOIN items i ON i.id=c.child_id WHERE c.parent_id=? ORDER BY i.name').all(id).map(r => ({ ...r }));
@@ -1267,6 +1269,38 @@ async function api(req, res, url) {
     });
     return send(res, 200, { created, skipped: skipped.slice(0, 50), skipped_total: skipped.length });
   }
+  if (parts[0] === 'loans') {   // empréstimos de material sem projeto (cliente + material, normalmente a partir do QR)
+    const today = new Date().toISOString().slice(0, 10), id = +parts[1];
+    const rows = all => db.prepare(`SELECT l.*, i.name AS item_name, i.kind FROM loans l JOIN items i ON i.id=l.item_id ${all ? '' : 'WHERE l.returned_qty<l.qty'} ORDER BY (l.returned_qty>=l.qty), l.out_at DESC LIMIT 500`).all().map(r => ({ ...r }));
+    if (method === 'GET') return send(res, 200, { loans: rows(url.searchParams.get('all') === '1'), clients: db.prepare('SELECT id, name FROM clients ORDER BY name').all().map(r => ({ ...r })) });
+    if (method === 'POST' && !parts[1]) {
+      const it = db.prepare('SELECT * FROM items WHERE id=?').get(body.item_id);
+      need(it && it.kind !== 'kit', 'Escolha o material (artigos simples ou caixas).');
+      const unit = typeof body.unit === 'string' ? body.unit.trim().slice(0, 40) : '';
+      need(int(body.qty, 1, 100000), 'Indique a quantidade.');
+      let cname = typeof body.client_name === 'string' ? body.client_name.trim().slice(0, 120) : '', cid = null;
+      if (body.client_id) { const c = db.prepare('SELECT id, name FROM clients WHERE id=?').get(body.client_id); need(c, 'Cliente inválido.'); cid = c.id; cname = c.name; }
+      need(cname, 'Indique com que cliente fica o material.');
+      need(!body.due_on || (isDate(body.due_on) && body.due_on >= today), 'Data de devolução inválida.');
+      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+      const wid = internalIds().find(w => usableIn(it, w) > 0) ?? internalIds()[0];
+      if (unit) need(!db.prepare("SELECT 1 FROM loans WHERE item_id=? AND unit=? AND returned_qty<qty").get(it.id, unit), `A ${unit} deste artigo já está emprestada.`);
+      const free = usableIn(it, wid) - usedByOthers(it.id, wid, { id: 0, start: today, end: body.due_on || today });
+      need(body.qty <= free, `Só há ${Math.max(free, 0)} unidades livres.`);
+      const r = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,client_id,client_name,due_on,notes,out_at,out_by) VALUES(?,?,?,?,?,?,?,?,?,?)').run(it.id, wid, unit, body.qty, cid, cname, body.due_on || null, notes, new Date().toISOString(), me.name);
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+    const ln = db.prepare('SELECT * FROM loans WHERE id=?').get(id);
+    if (!ln) throw new HttpError(404, 'Empréstimo não encontrado.');
+    if (method === 'PUT') {   // devolução (total ou parcial)
+      const n = body.return_qty ?? (ln.qty - ln.returned_qty);
+      need(int(n, 1, ln.qty - ln.returned_qty), 'Quantidade a devolver inválida.');
+      const done = ln.returned_qty + n >= ln.qty;
+      db.prepare('UPDATE loans SET returned_qty=returned_qty+?, returned_at=?, returned_by=? WHERE id=?').run(n, done ? new Date().toISOString() : null, me.name, id);
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') { admin(); db.prepare('DELETE FROM loans WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+  }
   if (parts[0] === 'alerts' && method === 'GET') { if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.'); return send(res, 200, alertsOf(me.role)); }
   if (parts[0] === 'ical' && method === 'POST') {   // cria/renova (ou revoga) a ligação do calendário
     admin();
@@ -1301,7 +1335,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -2274,6 +2308,8 @@ function alertsOf(role) {
     if (ex) out.push({ level: 'info', view: 'despesas', text: `${ex} despesa(s) por aprovar.` });
     if (rc) out.push({ level: 'info', view: 'recibos', text: `${rc} recibo(s) por pagar.` });
   }
+  const lo = db.prepare('SELECT COUNT(*) n FROM loans WHERE returned_qty<qty AND due_on IS NOT NULL AND due_on<?').get(today).n;
+  if (lo) out.push({ level: 'warn', view: 'emprestimos', text: `${lo} empréstimo(s) com devolução em atraso.` });
   const fa = db.prepare("SELECT COUNT(*) n FROM faults WHERE status<>'resolvida' AND severity='alta'").get().n;
   if (fa) out.push({ level: 'warn', view: 'avarias', text: `${fa} avaria(s) graves por resolver.` });
   return out;

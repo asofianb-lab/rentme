@@ -186,3 +186,7 @@ Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, p
 ## Compras: fatura, contas a pagar e amortização
 
 Cada compra pode ter a fatura do fornecedor anexada, estado de pagamento (por pagar/pago) com vencimento, e o custo pode ser diluído em N meses (amortização). No Financeiro, o lucro líquido usa o custo repartido pelos meses e há um total "A pagar a fornecedores"; compras vencidas e por pagar geram alerta.
+
+## Empréstimos (sem projeto)
+
+Menu "Empréstimos" (todos os perfis): ao ler o QR de um artigo abre-se o ecrã com o material já preenchido; basta dizer o cliente (da lista ou nome livre) e, se quiser, a data de devolução. O cliente fica memorizado para ler vários QR seguidos. Ao ler o QR de algo já emprestado aparece com quem está e o botão de devolução. O material emprestado deixa de contar como livre para projetos nas datas do empréstimo, e empréstimos em atraso geram alerta. (A leitura de QR dentro de uma conferência de projeto, em "Saída e devolução", continua a ter prioridade enquanto houver um projeto ativo nessa conferência.)
