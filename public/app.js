@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { iExt: false, iCats: false, iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { eNew: false, eSel: null, eEdit: false, eCats: false, iExt: false, iCats: false, iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -650,32 +650,45 @@ function crewOptions(p) {
 }
 const catSelect = (cur, attr) => `<select ${attr} aria-label="Categoria"><option value="">Sem categoria</option>${S.empCats.map(c => `<option value="${c.id}" ${String(cur ?? '') === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
 
+function viewEmployeeDetail(e, admin) {
+  const ps = S.projects.filter(p => (p.crew || []).some(c => c.employee_id === e.id)), cat = S.empCats.find(c => c.id === e.category_id);
+  const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.eEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
+  const inp = (k, v, type = 'text') => `<input data-e="${k}" type="${type}" value="${esc(v || '')}" maxlength="200">`;
+  const money = k => `<input data-e="${k}" class="num" type="number" min="0" step="0.01" value="${(e[k + '_day_cents'] / 100).toFixed(2)}"> €`;
+  return `<div class="head"><div><p><button class="btn ghost small" data-eact="back">← Colaboradores</button></p><h1>${esc(e.name)}</h1></div>${admin ? `<button class="btn ghost danger" data-delemp="${e.id}">Apagar colaborador</button>` : ''}</div>
+  <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${eur(e.cost_day_cents)}</b><span>Pago por dia</span></div><div class="tile"><b>${eur(e.rate_day_cents)}</b><span>Cobrado por dia</span></div><div class="tile"><b>${eur(e.rate_day_cents - e.cost_day_cents)}</b><span>Margem por dia</span></div></div>
+  <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do colaborador</h2>${admin ? (S.eEdit ? '<div class="row"><button class="btn" data-eact="save">Guardar</button><button class="btn ghost" data-eact="cancel">Cancelar</button></div>' : '<button class="btn" data-eact="edit">Editar</button>') : ''}</div>
+    <table class="kv" data-edetail="${e.id}"><tbody>
+    ${row('Nome', esc(e.name), inp('name', e.name))}${row('Categoria', esc(cat?.name), catSelect(e.category_id, 'data-e="cat"'))}${row('Função (aparece no orçamento)', esc(e.role), inp('role', e.role))}
+    ${row('Telefone', esc(e.phone), inp('phone', e.phone))}${row('Email', esc(e.email), inp('email', e.email, 'email'))}
+    ${admin ? row('Valor pago por dia', eur(e.cost_day_cents), money('cost')) + row('Valor cobrado ao cliente por dia', eur(e.rate_day_cents), money('rate')) : ''}</tbody></table></div>
+  <div class="card"><h2>Projetos com este colaborador</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th></tr></thead><tbody>
+    ${ps.map(p => `<tr class="click" data-eproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não está em nenhum projeto.</p>'}</div>`;
+}
 function viewEmployees() {
   const admin = S.me.role === 'admin', F = S.eForm, q = S.eSearch.toLowerCase();
+  const sel = S.eSel && S.employees.find(e => e.id === S.eSel); if (sel) return viewEmployeeDetail(sel, admin);
   const list = S.employees.filter(e => (!S.eCat || (S.eCat === '0' ? !e.category_id : String(e.category_id) === S.eCat))).filter(e => (e.name + ' ' + e.role + ' ' + (S.empCats.find(c => c.id === e.category_id)?.name || '')).toLowerCase().includes(q));
   const avg = list.length ? Math.round(list.reduce((s, e) => s + (e.rate_day_cents - e.cost_day_cents), 0) / list.length) : 0;
-  return `<div class="head"><div><h1>Colaboradores</h1><p>Valor pago pela empresa e valor cobrado ao cliente, por dia.</p></div></div>
+  const nproj = e => S.projects.filter(p => (p.crew || []).some(c => c.employee_id === e.id)).length;
+  return `<div class="head"><div><h1>Colaboradores</h1><p>Valor pago pela empresa e valor cobrado ao cliente, por dia.</p></div>${admin ? '<div class="row"><button class="btn ghost" data-eact="cats">Categorias</button><button class="btn" data-eact="new">Novo colaborador</button></div>' : ''}</div>
   <div class="tiles"><div class="tile"><b>${list.length}</b><span>Colaboradores</span></div><div class="tile"><b>${eur(avg)}</b><span>Margem média por dia</span></div></div>
   <div class="card"><div class="tools"><input type="search" id="e-search" placeholder="Pesquisar nome, função ou categoria" value="${esc(S.eSearch)}" aria-label="Pesquisar colaborador">
     <select id="e-catf" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option>${S.empCats.map(c => `<option value="${c.id}" ${S.eCat === String(c.id) ? 'selected' : ''}>${esc(c.name)} (${c.employees})</option>`).join('')}<option value="0" ${S.eCat === '0' ? 'selected' : ''}>Sem categoria</option></select></div>
-  <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Contacto</th><th class="n">Pago/dia</th><th class="n">Cobrado/dia</th><th class="n">Margem/dia</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
-  ${list.map(e => admin ? `<tr data-emp="${e.id}"><td><input data-e="name" value="${esc(e.name)}" aria-label="Nome"> <input data-e="role" value="${esc(e.role)}" size="12" aria-label="Função"><br>${catSelect(e.category_id, 'data-e="cat"')}</td>
-      <td><input data-e="phone" value="${esc(e.phone)}" size="12" aria-label="Telefone"><br><input data-e="email" value="${esc(e.email)}" size="14" aria-label="Email"></td>
-      <td class="n"><input data-e="cost" class="num" type="number" min="0" step="0.01" value="${(e.cost_day_cents / 100).toFixed(2)}" aria-label="Valor pago por dia"></td>
-      <td class="n"><input data-e="rate" class="num" type="number" min="0" step="0.01" value="${(e.rate_day_cents / 100).toFixed(2)}" aria-label="Valor cobrado por dia"></td>
-      <td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td><td><button class="btn ghost small danger" data-delemp="${e.id}">Apagar</button></td></tr>`
-    : `<tr><td><b>${esc(e.name)}</b><br><span class="note">${esc([S.empCats.find(c => c.id === e.category_id)?.name, e.role].filter(Boolean).join(' · '))}</span></td><td>${esc(e.phone)}<br><span class="note">${esc(e.email)}</span></td>
-      <td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td></tr>`).join('') || '<tr><td colspan="6">Nenhum colaborador.</td></tr>'}</tbody></table></div>
-  ${admin ? `<div class="card" style="margin-top:16px"><h2>Categorias</h2><p class="note">Agrupe a equipa por tipo de trabalho (técnico de som, luz, vídeo, motorista, produção…). A categoria aparece ao escolher a equipa de um projeto.</p>
-    <div class="row">${S.empCats.map(c => `<span class="row" data-ecat="${c.id}" style="gap:4px"><input data-ec="name" value="${esc(c.name)}" size="14" maxlength="60" aria-label="Nome da categoria"><span class="note">${c.employees}</span><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></span>`).join('') || '<span class="note">Ainda sem categorias.</span>'}</div>
-    <div class="row" style="margin-top:12px"><input id="ec-new" placeholder="Nova categoria" maxlength="60" aria-label="Nova categoria"><button class="btn" data-act="addECat">Adicionar categoria</button></div></div>
-  <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo colaborador</h2><div class="grid2">
+  <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Categoria</th><th>Telefone</th><th>Email</th>${admin ? '<th class="n">Pago/dia</th><th class="n">Cobrado/dia</th><th class="n">Margem/dia</th>' : ''}<th class="n">Projetos</th></tr></thead><tbody>
+  ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><b>${esc(e.name)}</b><br><span class="note">${esc(e.role)}</span></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
+    ${admin ? `<td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td>` : ''}<td class="n">${nproj(e)}</td></tr>`).join('') || `<tr><td colspan="${admin ? 8 : 5}">Nenhum colaborador.</td></tr>`}</tbody></table></div>
+  ${admin && S.eCats ? `<div class="card" style="margin-top:16px"><h2>Categorias</h2><p class="note">Agrupe a equipa por tipo de trabalho (técnico de som, luz, vídeo, motorista, produção…). A categoria aparece ao escolher a equipa de um projeto.</p>
+    <div class="row">${S.empCats.map(c => `<span class="row" data-ecat="${c.id}" style="gap:4px"><input data-ec="name" value="${esc(c.name)}" size="14" maxlength="60" aria-label="Nome da categoria"><span class="note">${c.employees}</span><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></span>`).join('') || '<span class="note">Ainda não há categorias.</span>'}</div>
+    <div class="row" style="margin-top:12px"><input id="ec-new" placeholder="Nova categoria" maxlength="60" aria-label="Nova categoria"><button class="btn" data-act="addECat">Adicionar categoria</button></div></div>` : ''}
+  ${admin && S.eNew ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo colaborador</h2><div class="grid2">
     <label class="span2">Categoria${catSelect(F.category_id, 'id="e-cat"')}</label>
     <label>Nome<input id="e-name" value="${esc(F.name)}"></label><label>Função (aparece no orçamento)<input id="e-role" value="${esc(F.role)}"></label>
     <label>Telefone<input id="e-phone" value="${esc(F.phone)}"></label><label>Email<input id="e-email" type="email" value="${esc(F.email)}"></label>
     <label>Valor pago por dia (€)<input id="e-cost" type="number" min="0" step="0.01" value="${esc(F.cost)}"></label>
     <label>Valor cobrado ao cliente por dia (€)<input id="e-rate" type="number" min="0" step="0.01" value="${esc(F.rate)}"></label></div>
-    <button class="btn" data-act="addEmployee">Adicionar colaborador</button></div>` : '<p class="note">Só os administradores podem editar colaboradores e valores.</p>'}</div>`;
+    <div class="row"><button class="btn" data-act="addEmployee">Adicionar colaborador</button><button class="btn ghost" data-eact="newcancel">Cancelar</button></div></div>` : ''}
+  ${admin ? '' : '<p class="note">Só os administradores podem editar colaboradores e valores.</p>'}</div>`;
 }
 
 function moloniCard() {
@@ -853,7 +866,7 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-invcal],[data-iact],[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-invcal],[data-iact],[data-invact],[data-calact],[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-eact],[data-eshow],[data-eproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
   if (t.dataset.invcal) {
@@ -905,6 +918,22 @@ document.addEventListener('click', e => {
   }
   if (t.dataset.sshow) { S.sSel = +t.dataset.sshow; S.sEdit = false; return render(); }
   if (t.dataset.sproj) { S.sel = +t.dataset.sproj; S.view = 'projetos'; return render(); }
+  if (t.dataset.eact) {
+    const A = t.dataset.eact;
+    if (A === 'new') { S.eNew = true; return render(); }
+    if (A === 'newcancel') { S.eNew = false; return render(); }
+    if (A === 'cats') { S.eCats = !S.eCats; return render(); }
+    if (A === 'edit') { S.eEdit = true; return render(); }
+    if (A === 'cancel') { S.eEdit = false; return render(); }
+    if (A === 'back') { S.eSel = null; S.eEdit = false; return render(); }
+    const box = document.querySelector('[data-edetail]'), g = k => box.querySelector(`[data-e=${k}]`).value;
+    return act(async () => {
+      await api('PUT', `/api/employees/${box.dataset.edetail}`, { category_id: g('cat') ? +g('cat') : null, name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 });
+      S.eEdit = false; toast('Colaborador guardado.');
+    });
+  }
+  if (t.dataset.eshow) { S.eSel = +t.dataset.eshow; S.eEdit = false; return render(); }
+  if (t.dataset.eproj) { S.sel = +t.dataset.eproj; S.view = 'projetos'; return render(); }
   if (t.dataset.aact) {
     const A = t.dataset.aact;
     if (A === 'new') { S.aNew = true; return render(); }
@@ -957,7 +986,7 @@ document.addEventListener('click', e => {
   if (t.dataset.rmtrip) return act(() => api('DELETE', `/api/projects/${pid}/trips/${t.dataset.rmtrip}`));
   if (t.dataset.rmcrew) return act(() => api('DELETE', `/api/projects/${pid}/employees/${t.dataset.rmcrew}`));
   if (t.dataset.delecat) { if (confirm('Apagar esta categoria? Os colaboradores ficam sem categoria.')) act(() => api('DELETE', `/api/employee-categories/${t.dataset.delecat}`)); return; }
-  if (t.dataset.delemp) { if (confirm('Apagar este colaborador?')) act(() => api('DELETE', `/api/employees/${t.dataset.delemp}`)); return; }
+  if (t.dataset.delemp) { if (confirm('Apagar este colaborador?')) act(async () => { await api('DELETE', `/api/employees/${t.dataset.delemp}`); S.eSel = null; S.eEdit = false; }); return; }
   if (t.dataset.delclient) { if (confirm('Apagar este cliente? Os projetos mantêm o nome como texto.')) act(() => { S.cSel = null; return api('DELETE', `/api/clients/${t.dataset.delclient}`); }); return; }
   if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => { S.aSel = null; return api('DELETE', `/api/artists/${t.dataset.delartist}`); }); return; }
   if (t.dataset.rmcontent) { S.form.content.splice(+t.dataset.rmcontent, 1); return render(); }
@@ -1002,7 +1031,7 @@ document.addEventListener('click', e => {
     addEmployee: () => act(async () => {
       const F = S.eForm;
       await api('POST', '/api/employees', { category_id: F.category_id ? +F.category_id : null, name: F.name, role: F.role, phone: F.phone, email: F.email, cost_day_cents: euros(F.cost) || 0, rate_day_cents: euros(F.rate) || 0 });
-      S.eForm = { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' };
+      S.eForm = { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }; S.eNew = false;
     }),
     addContent: () => { S.form.content.push({ child_id: +$('#c-item').value, qty: Math.max(1, parseInt($('#c-qty').value) || 1) }); render(); },
     addItem: () => act(async () => {
