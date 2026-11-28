@@ -231,3 +231,6 @@ Cada categoria (Colaboradores → Categorias) tem "Pagamos por dia" e "Cobramos 
 
 ### Dispensar alertas
 Cada alerta (e "Dispensar todos") tem um botão **Dispensar**: fica escondido para esse utilizador. Se o alerta mudar (por exemplo, de 2 para 3 despesas por aprovar) volta a aparecer. O resumo diário por email não é afetado.
+
+### Menu no telemóvel
+Em ecrãs pequenos há uma barra no topo com o botão ☰; ao tocar abre o menu completo em grelha (por secções) e fecha ao escolher uma opção. No computador mantém-se a barra lateral.
