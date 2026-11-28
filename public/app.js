@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cForm: { name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -106,7 +106,7 @@ function projectDetail(p) {
   return `<div class="card" data-pid="${p.id}">
     <div class="grid2">
       <label>Nome<input id="f-name" value="${esc(p.name)}" maxlength="200"></label>
-      <label>Cliente<select id="f-clientsel" aria-label="Cliente registado"><option value="">Outro (escrever o nome)</option>${S.clients.map(c => `<option value="${c.id}" ${p.client_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+      <label>Cliente<select id="f-clientsel" aria-label="Cliente registado"><option value="">Outro (escrever o nome)</option>${S.clients.map(c => `<option value="${c.id}" ${p.client_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.kind === 'parceira' ? ' (parceira)' : ''}</option>`).join('')}</select>
         ${p.client_id ? `<span class="note">${esc([p.client_info?.vat && 'NIF ' + p.client_info.vat, p.client_info?.address].filter(Boolean).join(' · '))}</span>`
           : `<input id="f-client" value="${esc(p.client)}" maxlength="200" placeholder="Nome do cliente" aria-label="Nome do cliente" style="margin-top:6px">`}</label>
       <label>Início<input type="date" id="f-start" value="${p.start}"></label>
@@ -382,15 +382,17 @@ const commPayload = (type, v) => Math.round(parseFloat(String(v).replace(',', '.
 
 function viewClients() {
   const F = S.cForm, q = S.cSearch.toLowerCase();
-  const list = S.clients.filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
+  const list = S.clients.filter(c => (!S.cKind || c.kind === S.cKind)).filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
   return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div></div>
-  <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente"></div>
-  <div class="scroll"><table><thead><tr><th>Cliente</th><th>Morada</th><th>Contacto</th><th class="n">Projetos</th><th></th></tr></thead><tbody>
-  ${list.map(c => `<tr data-client="${c.id}"><td><input data-c="name" value="${esc(c.name)}" aria-label="Nome" maxlength="200"><br><input data-c="vat" value="${esc(c.vat)}" placeholder="NIF" size="12" aria-label="NIF" maxlength="30"></td>
+  <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente">
+    <select id="c-kindf" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option><option value="final" ${S.cKind === 'final' ? 'selected' : ''}>Clientes finais</option><option value="parceira" ${S.cKind === 'parceira' ? 'selected' : ''}>Empresas parceiras</option></select></div>
+  <div class="scroll"><table><thead><tr><th>Cliente / tipo</th><th>Morada</th><th>Contacto</th><th class="n">Projetos</th><th></th></tr></thead><tbody>
+  ${list.map(c => `<tr data-client="${c.id}"><td><input data-c="name" value="${esc(c.name)}" aria-label="Nome" maxlength="200"><br><select data-c="kind" aria-label="Tipo"><option value="final" ${c.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${c.kind === 'parceira' ? 'selected' : ''}>Empresa parceira</option></select><br><input data-c="vat" value="${esc(c.vat)}" placeholder="NIF" size="12" aria-label="NIF" maxlength="30"></td>
     <td><textarea data-c="address" rows="2" aria-label="Morada" maxlength="200">${esc(c.address)}</textarea></td>
     <td><input data-c="contact" value="${esc(c.contact)}" placeholder="Pessoa de contacto" aria-label="Contacto"><br><input data-c="email" value="${esc(c.email)}" placeholder="Email" size="14" aria-label="Email"> <input data-c="phone" value="${esc(c.phone)}" placeholder="Telefone" size="12" aria-label="Telefone"></td>
     <td class="n">${c.projects}</td><td><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="5">Nenhum cliente.</td></tr>'}</tbody></table></div>
   <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente</h2><div class="grid2">
+    <label class="span2">Tipo<select id="c-kind"><option value="final" ${F.kind === 'final' ? 'selected' : ''}>Cliente final</option><option value="parceira" ${F.kind === 'parceira' ? 'selected' : ''}>Empresa parceira (aluga-nos material)</option></select></label>
     <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
     <label class="span2">Morada<input id="c-address" value="${esc(F.address)}" maxlength="200"></label>
     <label>Pessoa de contacto<input id="c-contact" value="${esc(F.contact)}" maxlength="200"></label><label>Telefone<input id="c-phone" value="${esc(F.phone)}" maxlength="40"></label>
@@ -627,7 +629,7 @@ document.addEventListener('click', e => {
     }),
     addClient: () => act(async () => {
       await api('POST', '/api/clients', S.cForm);
-      S.cForm = { name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };
+      S.cForm = { kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };
     }),
     addArtist: () => act(async () => {
       const F = S.aForm;
@@ -705,6 +707,8 @@ document.addEventListener('change', e => {
   const crow = el.closest('tr[data-cat]');
   if (crow && el.dataset.cname !== undefined) return act(() => api('PUT', `/api/categories/${crow.dataset.cat}`, { name: el.value }));
   if (crow && el.dataset.cparent !== undefined) return act(() => api('PUT', `/api/categories/${crow.dataset.cat}`, { parent_id: el.value === '' ? null : +el.value }));
+  if (el.id === 'c-kindf') { S.cKind = el.value; return render(); }
+  if (el.id === 'c-kind') { S.cForm.kind = el.value; return; }
   if (el.id === 'a-type') { S.aForm.type = el.value; return render(); }
   const erow = el.closest('tr[data-emp]');
   if (erow) {
@@ -714,7 +718,7 @@ document.addEventListener('change', e => {
   const clrow = el.closest('tr[data-client]');
   if (clrow) {
     const g = k => clrow.querySelector(`[data-c=${k}]`).value;
-    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '' }));
+    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '', kind: g('kind') }));
   }
   const arow = el.closest('tr[data-artist]');
   if (arow) {
@@ -743,6 +747,7 @@ document.addEventListener('input', e => {
   const ef = { 'e-name': 'name', 'e-role': 'role', 'e-phone': 'phone', 'e-email': 'email', 'e-cost': 'cost', 'e-rate': 'rate' }[e.target.id];
   if (ef) { S.eForm[ef] = e.target.value; return; }
   if (e.target.id === 'e-search') { S.eSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#e-search'); x.focus(); x.setSelectionRange(p, p); return; }
+  if (e.target.id === 'c-kind') { S.cForm.kind = e.target.value; return; }
   const cf = { 'c-name': 'name', 'c-vat': 'vat', 'c-address': 'address', 'c-contact': 'contact', 'c-email': 'email', 'c-phone': 'phone', 'c-notes': 'notes' }[e.target.id];
   if (cf) { S.cForm[cf] = e.target.value; return; }
   if (e.target.id === 'c-search') { S.cSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#c-search'); x.focus(); x.setSelectionRange(p, p); return; }

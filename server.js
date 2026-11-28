@@ -82,6 +82,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS project_company_costs(project_id INTEGER NOT
 /* Clientes: ficha com dados fiscais e de contacto. O projeto guarda client_id e o nome em projects.client (compatível com projetos antigos de texto livre). */
 db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NOT NULL, vat TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', contact TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
+/* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
+if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
 /* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
    internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
 for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0'], ['client_id', 'INTEGER']])
@@ -1317,10 +1319,11 @@ async function api(req, res, url) {
       need(str(body.name) && String(body.name).length <= 200, 'Indique o nome do cliente.');
       const o = (f, n = 200) => String(body[f] ?? '').trim().slice(0, n);
       need(!o('email') || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o('email')), 'Email inválido.');
-      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000)];
+      const kind = body.kind ?? 'final'; need(['final', 'parceira'].includes(kind), 'Tipo de cliente inválido.');
+      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000), kind];
     };
-    const cols = 'name,vat,address,contact,email,phone,notes';
-    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    const cols = 'name,vat,address,contact,email,phone,notes,kind';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
     if (method === 'PUT') {
       const v = clean();
       const r = db.prepare(`UPDATE clients SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...v, id);
