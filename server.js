@@ -113,6 +113,7 @@ for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER
 db.exec(`CREATE TABLE IF NOT EXISTS project_invites(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(project_id,kind,ref_id));`);
 }
+/* Fornecedores = empresas externas (subaluguer): NIF e notas além do contacto. */
 const internalIds = () => db.prepare('SELECT id FROM warehouses WHERE external=0 ORDER BY id').all().map(r => r.id);
 const net = require('node:net'), tlsMod = require('node:tls');
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
@@ -285,6 +286,7 @@ function initSchema2() {
     decided_by TEXT NOT NULL DEFAULT '', paid_at TEXT, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS payment_receipts_pe ON payment_receipts(project_id, employee_id);`);
   /* Ficheiros anexados aos projetos (PDF, imagens, documentos). A equipa do projeto vê os marcados como visíveis; o link de partilha (token) serve quem não tem conta. */
+  for (const c of ['vat', 'notes']) if (!db.prepare('PRAGMA table_info(warehouses)').all().some(x => x.name === c)) db.exec(`ALTER TABLE warehouses ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_files(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL,
     size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', visible_crew INTEGER NOT NULL DEFAULT 1, share_token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);`);
@@ -1330,12 +1332,13 @@ async function api(req, res, url) {
       const o = (k, n = 200) => { need(typeof (body[k] ?? '') === 'string' && (body[k] ?? '').length <= n, 'Texto demasiado longo.'); return body[k] ?? ''; };
       return [body.name.trim(), o('contact'), o('email'), o('phone'), o('address', 500)];
     };
+    const extra = wid => { for (const k of ['vat', 'notes']) if (body[k] !== undefined) { need(typeof body[k] === 'string' && body[k].length <= (k === 'vat' ? 30 : 1000), 'Texto demasiado longo.'); db.prepare(`UPDATE warehouses SET ${k}=? WHERE id=?`).run(body[k], wid); } };
     const dupe = (e) => { throw /UNIQUE/.test(String(e.message)) ? new HttpError(409, 'Já existe um armazém com esse nome.') : e; };
     if (method === 'POST') {
-      try { return send(res, 201, { id: Number(db.prepare('INSERT INTO warehouses(name,contact,email,phone,address,external) VALUES(?,?,?,?,?,?)').run(...f(), body.external ? 1 : 0).lastInsertRowid) }); } catch (e) { dupe(e); }
+      try { const nid = Number(db.prepare('INSERT INTO warehouses(name,contact,email,phone,address,external) VALUES(?,?,?,?,?,?)').run(...f(), body.external ? 1 : 0).lastInsertRowid); extra(nid); return send(res, 201, { id: nid }); } catch (e) { dupe(e); }
     }
     if (method === 'PUT') {
-      try { const r = db.prepare('UPDATE warehouses SET name=?,contact=?,email=?,phone=?,address=? WHERE id=?').run(...f(), id); if (!r.changes) throw new HttpError(404, 'Armazém não encontrado.'); return send(res, 200, { ok: true }); } catch (e) { dupe(e); }
+      try { const r = db.prepare('UPDATE warehouses SET name=?,contact=?,email=?,phone=?,address=? WHERE id=?').run(...f(), id); if (!r.changes) throw new HttpError(404, 'Armazém não encontrado.'); extra(id); return send(res, 200, { ok: true }); } catch (e) { dupe(e); }
     }
     if (method === 'DELETE') {
       const w = db.prepare('SELECT * FROM warehouses WHERE id=?').get(id);

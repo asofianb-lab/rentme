@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -62,6 +62,7 @@ async function load() {
 /* ---------- Vistas ---------- */
 const ICONS = {
   projetos: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
+  fornecedores: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
   clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .8 3.5 2.7 3.5 5.5"/>',
   inventario: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
   disponibilidade: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -83,9 +84,9 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
@@ -448,6 +449,39 @@ function viewClients() {
     <div class="row"><button class="btn" data-act="addClient">Adicionar cliente</button><button class="btn ghost" data-cact="newcancel">Cancelar</button></div></div>` : ''}</div>`;
 }
 
+function viewSupplierDetail(w, admin) {
+  const ps = S.projects.filter(p => p.sub_company_id === w.id || (p.lines || []).some(l => l.warehouse_id === w.id));
+  const stock = S.items.filter(i => i.ext_stock && i.ext_stock[w.id]);
+  const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.sEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
+  const inp = (k, v, type = 'text') => `<input data-s="${k}" type="${type}" value="${esc(v || '')}" maxlength="${k === 'address' ? 500 : 200}">`;
+  return `<div class="head"><div><p><button class="btn ghost small" data-sact="back">← Fornecedores</button></p><h1>${esc(w.name)}</h1></div>${admin ? `<button class="btn ghost danger" data-sact="del" data-id="${w.id}">Apagar fornecedor</button>` : ''}</div>
+  <div class="tiles"><div class="tile"><b>${ps.length}</b><span>Projetos</span></div><div class="tile"><b>${stock.length}</b><span>Artigos em stock no fornecedor</span></div></div>
+  <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do fornecedor</h2>${admin ? (S.sEdit ? '<div class="row"><button class="btn" data-sact="save">Guardar</button><button class="btn ghost" data-sact="cancel">Cancelar</button></div>' : '<button class="btn" data-sact="edit">Editar</button>') : ''}</div>
+    <table class="kv" data-sdetail="${w.id}"><tbody>
+    ${row('Nome', esc(w.name), inp('name', w.name))}${row('NIF', esc(w.vat), inp('vat', w.vat))}${row('Morada', esc(w.address), inp('address', w.address))}
+    ${row('Pessoa de contacto', esc(w.contact), inp('contact', w.contact))}${row('Email', esc(w.email), inp('email', w.email, 'email'))}${row('Telefone', esc(w.phone), inp('phone', w.phone))}
+    ${row('Notas', esc(w.notes), `<textarea data-s="notes" rows="4" maxlength="1000">${esc(w.notes || '')}</textarea>`)}</tbody></table></div>
+  <div class="card"><h2>Projetos com este fornecedor</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th></tr></thead><tbody>
+    ${ps.map(p => `<tr class="click" data-sproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há projetos com este fornecedor.</p>'}</div>
+  <div class="card"><h2>Material disponível neste fornecedor</h2>${stock.length ? `<div class="scroll"><table><thead><tr><th>Artigo</th><th class="n">Quantidade</th></tr></thead><tbody>${stock.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.ext_stock[w.id].qty}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem artigos registados. Em Inventário, indique o material que este fornecedor tem para subaluguer.</p>'}</div>`;
+}
+function viewSuppliers() {
+  const admin = S.me.role === 'admin', q = (S.sSearch || '').toLowerCase(), F = S.sForm;
+  const sel = S.sSel && extWh().find(w => w.id === S.sSel); if (sel) return viewSupplierDetail(sel, admin);
+  const list = extWh().filter(w => [w.name, w.vat, w.contact, w.email, w.phone].join(' ').toLowerCase().includes(q));
+  const nproj = w => S.projects.filter(p => p.sub_company_id === w.id || (p.lines || []).some(l => l.warehouse_id === w.id)).length;
+  return `<div class="head"><div><h1>Fornecedores</h1><p>Empresas a quem subalugamos material ou subcontratamos serviços.</p></div>${admin ? '<button class="btn" data-sact="new">Novo fornecedor</button>' : ''}</div>
+  <div class="card"><div class="tools"><input type="search" id="s-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.sSearch || '')}" aria-label="Pesquisar fornecedor"></div>
+  <div class="scroll"><table><thead><tr><th>Fornecedor</th><th>NIF</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Projetos</th></tr></thead><tbody>
+  ${list.map(w => `<tr class="click" data-sshow="${w.id}" tabindex="0"><td><b>${esc(w.name)}</b><br><span class="note">${esc(w.address)}</span></td><td>${esc(w.vat) || '—'}</td><td>${esc(w.contact) || '—'}</td><td>${esc(w.email) || '—'}</td><td>${esc(w.phone) || '—'}</td><td class="n">${nproj(w)}</td></tr>`).join('') || '<tr><td colspan="6">Nenhum fornecedor.</td></tr>'}</tbody></table></div>
+  ${admin && S.sNew ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo fornecedor</h2><div class="grid2">
+    <label>Nome<input id="s-name" value="${esc(F.name)}" maxlength="80"></label><label>NIF<input id="s-vat" value="${esc(F.vat)}" maxlength="30"></label>
+    <label class="span2">Morada<input id="s-address" value="${esc(F.address)}" maxlength="500"></label>
+    <label>Pessoa de contacto<input id="s-contact" value="${esc(F.contact)}" maxlength="200"></label><label>Telefone<input id="s-phone" value="${esc(F.phone)}" maxlength="40"></label>
+    <label class="span2">Email<input id="s-email" type="email" value="${esc(F.email)}" maxlength="200"></label></div>
+    <div class="row"><button class="btn" data-sact="add">Adicionar fornecedor</button><button class="btn ghost" data-sact="newcancel">Cancelar</button></div></div>` : ''}</div>`;
+}
+
 function viewArtistDetail(a, admin) {
   const ps = S.projects.filter(p => (p.artists || []).some(x => x.artist_id === a.id)), live = ps.filter(p => p.status !== 'Cancelado');
   const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.aEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
@@ -678,9 +712,30 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-sact],[data-sshow],[data-sproj],[data-aact],[data-ashow],[data-aproj],[data-cact],[data-cshow],[data-cback],[data-cproj],[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-delecat],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
+  if (t.dataset.sact) {
+    const A = t.dataset.sact;
+    if (A === 'new') { S.sNew = true; return render(); }
+    if (A === 'newcancel') { S.sNew = false; return render(); }
+    if (A === 'edit') { S.sEdit = true; return render(); }
+    if (A === 'cancel') { S.sEdit = false; return render(); }
+    if (A === 'back') { S.sSel = null; S.sEdit = false; return render(); }
+    if (A === 'del') { if (confirm('Apagar este fornecedor?')) act(async () => { await api('DELETE', `/api/warehouses/${t.dataset.id}`); S.sSel = null; }); return; }
+    if (A === 'add') return act(async () => {
+      const F = S.sForm, n = $('#s-name') ? { name: $('#s-name').value, vat: $('#s-vat').value, address: $('#s-address').value, contact: $('#s-contact').value, phone: $('#s-phone').value, email: $('#s-email').value } : F;
+      await api('POST', '/api/warehouses', { ...n, external: true });
+      S.sNew = false; S.sForm = { name: '', vat: '', address: '', contact: '', phone: '', email: '' };
+    });
+    const box = document.querySelector('[data-sdetail]'), g = k => box.querySelector(`[data-s=${k}]`).value;
+    return act(async () => {
+      await api('PUT', `/api/warehouses/${box.dataset.sdetail}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: g('notes') });
+      S.sEdit = false; toast('Fornecedor guardado.');
+    });
+  }
+  if (t.dataset.sshow) { S.sSel = +t.dataset.sshow; S.sEdit = false; return render(); }
+  if (t.dataset.sproj) { S.sel = +t.dataset.sproj; S.view = 'projetos'; return render(); }
   if (t.dataset.aact) {
     const A = t.dataset.aact;
     if (A === 'new') { S.aNew = true; return render(); }
@@ -710,7 +765,7 @@ document.addEventListener('click', e => {
   if (t.dataset.cshow) { S.cSel = +t.dataset.cshow; S.cEdit = false; return render(); }
   if (t.dataset.cback) { S.cSel = null; S.cEdit = false; return render(); }
   if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; return render(); }
-  if (t.dataset.nav) { S.aSel = null; S.aEdit = false; S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.nav) { S.sSel = null; S.sEdit = false; S.aSel = null; S.aEdit = false; S.cSel = null; S.view = t.dataset.nav; return act(async () => { }); }
   if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
   if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
   if (t.dataset.catadd !== undefined) {
@@ -821,7 +876,7 @@ document.addEventListener('click', e => {
   })[t.dataset.act]?.();
 });
 document.addEventListener('keydown', e => {
-  const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj]');
+  const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj],[data-sshow],[data-sproj]');
   if (cr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cr.click(); return; }
   const r = e.target.closest?.('[data-proj]');
   if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
@@ -905,6 +960,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'c-search') { S.cSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#c-search'); x.focus(); x.setSelectionRange(p, p); return; }
   const af = { 'a-name': 'name', 'a-genre': 'genre', 'a-contact': 'contact', 'a-email': 'email', 'a-phone': 'phone', 'a-fee': 'fee', 'a-value': 'value' }[e.target.id];
   if (af) { S.aForm[af] = e.target.value; return; }
+  if (e.target.id === 's-search') { S.sSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#s-search'); x.focus(); x.setSelectionRange(p, p); return; }
   if (e.target.id === 'a-search') { S.aSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#a-search'); x.focus(); x.setSelectionRange(p, p); return; }
   const ff = { 'f-item': 'item_id', 'f-unit': 'unit', 'f-sev': 'severity', 'f-desc': 'description' }[e.target.id];
   if (ff) { S.fForm[ff] = e.target.value; return; }
