@@ -109,7 +109,7 @@ function viewProjects() {
     ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
-  return head + `<div class="split">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
+  return head + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
 }
 
 /* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */

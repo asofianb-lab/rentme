@@ -179,3 +179,4 @@ html[data-theme=light] body.loginmode .login{background:rgba(255,255,255,.96)}
   .split td:nth-child(2){white-space:nowrap}
   th,td{padding:9px 10px}
 }
+.split.stack{grid-template-columns:minmax(0,1fr)}
