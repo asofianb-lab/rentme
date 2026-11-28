@@ -243,6 +243,7 @@ function projectDetail(p) {
       <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
     ${filesBlock(p)}
     ${inviteBlock(p)}
+    ${portalBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
@@ -671,6 +672,12 @@ function moloniCard() {
 
 const AUD = { projects: 'projeto', items: 'artigo', clients: 'cliente', artists: 'artista', employees: 'colaborador', warehouses: 'fornecedor/armazém', categories: 'categoria', users: 'utilizador', expenses: 'despesa', receipts: 'recibo', faults: 'avaria', purchases: 'compra', finance: 'pagamento de projeto', settings: 'definições', company: 'dados da empresa', files: 'ficheiro', checkout: 'saída de material' };
 const auditText = r => { const p = r.path.split('/').filter(Boolean), v = { POST: 'Criou/executou', PUT: 'Alterou', DELETE: 'Apagou', PATCH: 'Alterou' }[r.method] || r.method; return `${v} ${esc(AUD[p[0]] || p[0])}${p[1] && /^\d+$/.test(p[1]) ? ' #' + p[1] : ''}${p[2] ? ` <span class="note">(${esc(p.slice(2).join('/'))})</span>` : ''}`; };
+function portalBlock(p) {
+  const url = p.portal_token ? `${location.origin}/c/${S.me.slug}/${p.portal_token}` : '';
+  return `<div class="card"><h2>Portal do cliente</h2><p class="note">Ligação para o cliente ver o orçamento, aprovar online e acompanhar o estado do pagamento, sem iniciar sessão.</p>
+    ${p.approved_at ? `<div class="ok">✔ Aprovado online por ${esc(p.approved_by)} em ${fmt(p.approved_at.slice(0, 10))}</div>` : ''}
+    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="portal" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="portal" data-on="1">Criar ligação do portal</button>'}</div>`;
+}
 function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
@@ -678,7 +685,9 @@ function viewUsers() {
     <div class="grid2"><label class="span2">Nome da empresa<input id="co-name" value="${esc(C.name || '')}" maxlength="100"></label>
     <label class="span2">Morada<input id="co-address" value="${esc(C.address || '')}" maxlength="200"></label>
     <label>NIF<input id="co-vat" value="${esc(C.vat || '')}" maxlength="30"></label><label>Telefone<input id="co-phone" value="${esc(C.phone || '')}" maxlength="40"></label>
-    <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label></div>
+    <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label>
+    <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
+    <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label></div>
     <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
       <label class="btn ghost small" style="cursor:pointer">${C.has_logo ? 'Trocar logótipo' : 'Carregar logótipo'}<input id="co-logo" type="file" accept="image/png,image/jpeg" hidden></label>
       ${C.has_logo ? '<button class="btn ghost small danger" data-act="rmLogo">Remover logótipo</button>' : ''}</div>
@@ -927,6 +936,8 @@ document.addEventListener('click', e => {
   if (t.dataset.delitem) { if (confirm('Apagar este artigo?')) act(() => api('DELETE', `/api/items/${t.dataset.delitem}`)); return; }
   if (t.dataset.deluser) { if (confirm('Apagar este utilizador?')) act(() => api('DELETE', `/api/users/${t.dataset.deluser}`)); return; }
   ({
+    portal: () => act(async () => { await api('POST', `/api/projects/${S.sel}/portal`, { enable: t.dataset.on === '1' }); }),
+    copyPortal: () => { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); },
     loadAudit: () => act(async () => { S.audit = await api('GET', '/api/audit'); }),
     logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
     newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),
@@ -969,7 +980,7 @@ document.addEventListener('click', e => {
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
     saveCompany: () => act(async () => {
-      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value });
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
     }),
     rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),

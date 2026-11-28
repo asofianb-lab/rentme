@@ -168,3 +168,8 @@ No projeto, o **Local do serviço** mostra o mapa incorporado e as ligações "A
 ## Ficheiros dos artistas
 
 Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, press kits…; PDF, imagens, Word, Excel, ZIP; máx. 8 MB, 40 por artista). Administradores anexam e apagam; comerciais veem e descarregam; colaboradores não têm acesso.
+
+## Portal do cliente, IBAN e condições
+
+- Em Administração defina IBAN e condições: aparecem no fim do orçamento em PDF.
+- Em cada projeto, "Portal do cliente" cria uma ligação pública (`/c/<empresa>/<código>`) onde o cliente vê datas, valores, o PDF do orçamento e o estado do pagamento, e pode aprovar online com o nome. Um orçamento enviado passa a "Pendente" e a aprovação fica registada (também no PDF e no registo de alterações). A ligação pode ser revogada.

@@ -301,6 +301,8 @@ function initSchema2() {
     db.prepare("INSERT INTO settings(key,value) VALUES('partners_to_suppliers','1')").run();
   }
   /* Financeiro: estado do pagamento do cliente (por faturar, faturado, pago), referência da fatura e data de pagamento. */
+  for (const [c, d] of [['portal_token', "TEXT NOT NULL DEFAULT ''"], ['approved_at', 'TEXT'], ['approved_by', "TEXT NOT NULL DEFAULT ''"]])
+    if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
   for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
     if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_files(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL,
@@ -531,7 +533,7 @@ const fmtDate = s => s.split('-').reverse().join('/');
 /* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
 const coInfo = () => {
   const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
-  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email') };
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms') };
 };
 async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
@@ -664,6 +666,15 @@ async function quotePdf(p) {
   if (t.exp_rev) row('Despesas', eur(t.exp_rev));
   row('Base tributável', eur(t.base)); row('IVA 23%', eur(t.vat));
   y -= 4; row('Total', eur(t.total), bold, 13);
+  const ci2 = coInfo(), foot = [];
+  if (p.approved_at) foot.push(['Aprovado', `Aprovado online por ${p.approved_by} em ${fmtDate(p.approved_at.slice(0, 10))}.`]);
+  if (ci2.terms) foot.push(['Condições', ci2.terms]);
+  if (ci2.iban) foot.push(['Pagamento por transferência', `IBAN ${ci2.iban}`]);
+  for (const [lab, txt] of foot) {
+    const lines = []; for (const para of String(txt).split(/\r?\n/)) { let ln = ''; for (const w of clean(para).split(' ')) { const x = ln ? ln + ' ' + w : w; if (font.widthOfTextAtSize(x, 9) > W - 2 * M && ln) { lines.push(ln); ln = w; } else ln = x; } lines.push(ln); }
+    if (y < 60 + lines.length * 12) { page = pdf.addPage([W, H]); y = H - M; }
+    y -= 14; text(lab.toUpperCase(), M, 8, bold, grey); y -= 13; for (const l of lines) { text(l, M, 9); y -= 12; }
+  }
   return Buffer.from(await pdf.save());
 }
 
@@ -1276,7 +1287,7 @@ async function api(req, res, url) {
       master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), als.getStore().id);
       als.getStore().name = body.name.trim();
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200));
+      up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000));
       return send(res, 200, { ok: true });
     }
   }
@@ -1839,6 +1850,11 @@ async function api(req, res, url) {
     }
     const p = getProject(id);
     if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+    if (parts[2] === 'portal' && method === 'POST') {   // ligação do portal do cliente (ver orçamento, aprovar, estado do pagamento)
+      staff();
+      db.prepare('UPDATE projects SET portal_token=? WHERE id=?').run(body.enable === false ? '' : (p.portal_token || crypto.randomBytes(18).toString('base64url')), id);
+      return send(res, 200, fullProject(getProject(id)));
+    }
     if (parts[2] === 'quote.pdf' && method === 'GET') {
       const pdf = await quotePdf(p);
       const fname = 'orcamento-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
@@ -2149,6 +2165,23 @@ async function api(req, res, url) {
   throw new HttpError(404, 'Não encontrado.');
 }
 
+function readBodyRaw(req, max = 20e3) {
+  return new Promise((resolve, reject) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else ch.push(c); }); req.on('end', () => resolve(Buffer.concat(ch))); });
+}
+const hx = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function portalHtml(pr, here, err) {
+  const full = fullProject(pr), t = full.totals, co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
+  const E = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+  const pay = { 'por faturar': 'Por faturar', faturado: 'Faturado, a aguardar pagamento', pago: 'Pago' }[pr.pay_status] || '';
+  const canApprove = ['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at;
+  return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(pr.name)} · ${hx(companyName())}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:#e8590c;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style></head><body><main>
+<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
+<div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
+<div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
+<p><a class="b g" href="${here}/orcamento.pdf" target="_blank" rel="noopener">Ver orçamento completo (PDF)</a></p>${co.iban ? `<p class="n">Pagamento por transferência: IBAN ${hx(co.iban)}</p>` : ''}${co.terms ? `<p class="n">${hx(co.terms).replace(/\n/g, '<br>')}</p>` : ''}</div>
+<div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div></main></body></html>`;
+}
 /* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
 function backupAll() {
   const day = new Date().toISOString().slice(0, 10), dir = path.join(DATA_DIR, 'backups', day);
@@ -2174,6 +2207,28 @@ http.createServer(async (req, res) => {
       const f = row && als.run(openCompany(row), () => db.prepare("SELECT * FROM project_files WHERE share_token=? AND share_token<>''").get(sh[2]));
       if (!f) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return sendFile(res, f);
+    }
+    const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
+    if (po) {
+      const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(po[1]);
+      const nf = () => send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
+      if (!row) return nf();
+      return await als.run(openCompany(row), async () => {
+        const pr = db.prepare("SELECT * FROM projects WHERE portal_token=? AND portal_token<>''").get(po[2]);
+        if (!pr) return nf();
+        const here = `/c/${po[1]}/${po[2]}`;
+        if (po[3] === '/orcamento.pdf') return send(res, 200, await quotePdf(pr), { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="orcamento.pdf"', 'Cache-Control': 'no-store' });
+        if (po[3] === '/aprovar' && req.method === 'POST') {
+          const form = new URLSearchParams((await readBodyRaw(req)).toString()), nm = (form.get('name') || '').trim().slice(0, 100);
+          if (!nm) return send(res, 303, '', { Location: here + '?e=1' });
+          if (['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at) {
+            db.prepare("UPDATE projects SET approved_at=?, approved_by=?, status=CASE WHEN status='Orçamento enviado' THEN 'Pendente' ELSE status END WHERE id=?").run(new Date().toISOString(), nm, pr.id);
+            db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(new Date().toISOString(), nm, 'cliente', 'POST', `/projects/${pr.id}/aprovado-pelo-cliente`, 200);
+          }
+          return send(res, 303, '', { Location: here });
+        }
+        return send(res, 200, portalHtml(db.prepare('SELECT * FROM projects WHERE id=?').get(pr.id), here, url.searchParams.get('e')), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      });
     }
     const name = url.pathname === '/' ? 'index.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
     const f = files.get(name);
