@@ -854,7 +854,7 @@ async function serviceOrderPdf(p) {
 const PUBLIC = path.join(__dirname, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
-const files = new Map(fs.readdirSync(PUBLIC).map(f => [f, fs.readFileSync(path.join(PUBLIC, f))]));
+const files = new Map(fs.readdirSync(PUBLIC, { withFileTypes: true }).filter(d => d.isFile()).map(d => [d.name, fs.readFileSync(path.join(PUBLIC, d.name))]));
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
   'Content-Security-Policy': "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://*.googleapis.com https://*.gstatic.com https://*.ggpht.com; connect-src 'self' https://maps.googleapis.com; frame-src https://www.google.com; frame-ancestors 'none'" };
 
@@ -2814,6 +2814,18 @@ http.createServer(async (req, res) => {
       let ev; try { ev = JSON.parse(raw); } catch { return send(res, 400, { error: 'JSON inválido.' }); }
       try { await stripeEvent(ev); } catch (e) { console.error('Webhook Stripe:', e.message); return send(res, 500, { error: 'Erro ao processar.' }); }
       return send(res, 200, { received: true });
+    }
+    const md = /^\/media\/([a-z0-9][a-z0-9._-]{0,60}\.(?:mp4|webm|jpg|png|webp))$/.exec(url.pathname);   // imagens e vídeos da página de preços (com suporte a Range para vídeo)
+    if (md && (req.method === 'GET' || req.method === 'HEAD')) {
+      const fp = path.join(PUBLIC, 'media', md[1]);
+      let st; try { st = fs.statSync(fp); } catch { return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' }); }
+      const type = { mp4: 'video/mp4', webm: 'video/webm', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[md[1].split('.').pop()];
+      const rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || ''), h = { ...SEC, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400' };
+      let a = 0, b = st.size - 1, code = 200;
+      if (rg && (rg[1] || rg[2])) { a = rg[1] === '' ? Math.max(0, st.size - +rg[2]) : +rg[1]; b = rg[1] !== '' && rg[2] !== '' ? Math.min(+rg[2], st.size - 1) : st.size - 1; if (a > b || a >= st.size) { res.writeHead(416, { ...h, 'Content-Range': `bytes */${st.size}` }); return res.end(); } code = 206; h['Content-Range'] = `bytes ${a}-${b}/${st.size}`; }
+      h['Content-Length'] = b - a + 1; res.writeHead(code, h);
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(fp, { start: a, end: b }).pipe(res);
     }
     if (url.pathname.startsWith('/api/')) { const c = tenantOf(req); return await (c ? als.run(c, () => api(req, res, url)) : api(req, res, url)); }
     const sh = /^\/s\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})$/.exec(url.pathname);   // link de partilha de um ficheiro (sem sessão)

@@ -30,3 +30,17 @@
 .pdone code{font-size:18px;background:var(--field);padding:2px 8px;border-radius:6px}
 .pfoot{text-align:center;color:var(--muted);margin-top:36px}.pfoot a{color:var(--muted)}
 .legal{max-width:760px;margin:0 auto;line-height:1.6}.legal h2{margin-top:22px}.legal .draft{background:var(--warn-bg);color:var(--warn);padding:10px 14px;border-radius:10px}
+
+.pmedia{margin:34px 0 8px}.pmedia h2{text-align:center;font-size:26px;margin-bottom:18px}
+.pvids{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;align-items:start}
+.pvid{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow)}
+.pvid video{display:block;width:100%;background:#000;aspect-ratio:16/9;object-fit:contain}
+.pvid.mob video{aspect-ratio:auto;max-height:420px;width:auto;margin:14px auto 0;border-radius:14px}
+.pvid figcaption,.pshots figcaption{padding:12px 14px;color:var(--muted);font-size:13px}
+.pvid figcaption b,.pshots figcaption b{display:block;color:var(--ink);font-size:14px;margin-bottom:2px}
+.pshots{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px}
+.pshots figure{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pshots button{display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.pshots img{display:block;width:100%;height:auto;aspect-ratio:16/10;object-fit:cover;object-position:top}
+.plight{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;padding:20px;cursor:zoom-out}
+.plight img{max-width:100%;max-height:100%;border-radius:10px}.plight button{position:absolute;top:16px;right:16px}

@@ -3,6 +3,18 @@
 const $ = s => document.querySelector(s), root = $('#p-root');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR', minimumFractionDigits: c % 100 ? 2 : 0 });
+const VIDEOS = [
+  { id: 'orcamento', title: 'Do orçamento ao cliente', text: 'Abra um projeto, veja o orçamento com totais e IVA, a equipa, as deslocações e o resumo interno de lucro.' },
+  { id: 'material-qr', title: 'Saída de uma caixa com um QR', text: 'Leia o QR da caixa com o telemóvel e dê saída a tudo o que está lá dentro, com o cliente indicado.', mobile: true },
+  { id: 'financeiro', title: 'Calendário, inventário e financeiro', text: 'Disponibilidade de material, stock livre e reservado, faturação, custos e lucro num só sítio.' }];
+const SHOTS = [
+  { id: 'orcamento', title: 'Orçamento com totais', text: 'Equipamento, desconto do cliente, equipa, deslocações e IVA.' },
+  { id: 'resumo', title: 'Resumo interno', text: 'Margem de cada parte do projeto. Só a sua empresa vê.' },
+  { id: 'calendario', title: 'Calendário', text: 'Todos os projetos por mês ou semana.' },
+  { id: 'inventario', title: 'Inventário', text: 'Artigos, caixas e kits com stock livre por data.' },
+  { id: 'saidas', title: 'Saídas avulsas', text: 'Empréstimos e saídas com valor, sem projeto.' },
+  { id: 'financeiro', title: 'Financeiro', text: 'Faturado, recebido, custos e lucro líquido.' },
+  { id: 'etiqueta', title: 'Etiqueta de caixa', text: 'QR com o conteúdo da caixa e o logo da empresa.' }];
 const P = { plans: [], payments: false, trial: 0, interval: 'month', plan: '', err: '', busy: false };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 4000); };
 async function j(method, url, body) {
@@ -14,6 +26,9 @@ function render() {
   root.innerHTML = `<section class="phero"><h1>Gestão de aluguer de equipamento e eventos, numa só app</h1>
     <p>Orçamentos, inventário com QR, calendário, equipa, financeiro e pedidos entre empresas parceiras. Em português, no telemóvel e no computador.</p></section>
   <div class="pfeat"><div><b>Orçamentos em minutos</b>PDF com a sua marca e portal para o cliente aprovar online.</div><div><b>Material sob controlo</b>QR em cada peça e caixa, saídas, devoluções e conflitos de stock.</div><div><b>Equipa e financeiro</b>Colaboradores, recibos, compras, lucro por projeto.</div><div><b>Parceiros RentMe</b>Troque pedidos de material com outras empresas, sem emails.</div></div>
+  <section class="pmedia" aria-labelledby="pm-h"><h2 id="pm-h">Veja a app a funcionar</h2>
+    <div class="pvids">${VIDEOS.map(v => `<figure class="pvid ${v.mobile ? 'mob' : ''}"><video controls preload="none" playsinline poster="/media/poster-${v.id}.jpg" aria-label="${esc(v.title)}"><source src="/media/${v.id}.mp4" type="video/mp4"></video><figcaption><b>${esc(v.title)}</b>${esc(v.text)}</figcaption></figure>`).join('')}</div>
+    <div class="pshots">${SHOTS.map(s => `<figure><button type="button" data-shot="${s.id}" aria-label="Ampliar: ${esc(s.title)}"><img src="/media/shot-${s.id}.jpg" alt="${esc(s.title)}" loading="lazy"></button><figcaption><b>${esc(s.title)}</b>${esc(s.text)}</figcaption></figure>`).join('')}</div></section>
   <div class="ptoggle" role="group" aria-label="Periodicidade"><button data-iv="month" aria-pressed="${mo}">Mensal</button><button data-iv="year" aria-pressed="${!mo}">Anual (2 meses grátis)</button></div>
   <div class="pplans">${P.plans.map(p => `<div class="pplan ${p.popular ? 'pop' : ''}">${p.popular ? '<span class="pbadge">Mais escolhido</span>' : ''}<h2>${esc(p.name)}</h2>
     <div class="pprice">${eur(mo ? p.month : Math.round(p.year / 12))}<small> /mês + IVA</small></div>${mo ? '' : `<div class="pnote">${eur(p.year)} por ano + IVA</div>`}
@@ -41,7 +56,14 @@ async function submit() {
   try { const r = await j('POST', '/api/public/checkout', { plan: P.plan, interval: P.interval, company: P['p-co'] || '', name: P['p-name'] || '', email: P['p-email'] || '', terms: !!P.terms }); location.href = r.url; }
   catch (e) { P.err = e.message; P.busy = false; render(); }
 }
+function lightbox(id) {
+  const o = document.createElement('div'); o.className = 'plight'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Imagem ampliada');
+  o.innerHTML = `<img src="/media/shot-${id}.jpg" alt=""><button type="button" class="btn small" aria-label="Fechar">Fechar</button>`;
+  const close = () => { o.remove(); document.removeEventListener('keydown', esc_); }, esc_ = ev => { if (ev.key === 'Escape') close(); };
+  o.onclick = close; document.addEventListener('keydown', esc_); document.body.appendChild(o); o.querySelector('button').focus();
+}
 document.addEventListener('click', e => {
+  const sh = e.target.closest('[data-shot]'); if (sh) return lightbox(sh.dataset.shot);
   const iv = e.target.closest('[data-iv]'), pl = e.target.closest('[data-plan]');
   if (iv) { P.interval = iv.dataset.iv; render(); }
   if (pl) { P.plan = pl.dataset.plan; render(); $('#p-form').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
