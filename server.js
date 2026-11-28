@@ -877,6 +877,105 @@ if (!master.prepare('SELECT 1 FROM supers LIMIT 1').get()) {
   master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(pw));
   console.log(`\n>>> Super-administrador (gestão de empresas em /super.html): ${email}  palavra-passe: ${pw}\n`);
 }
+/* ---------- Empresa de demonstração (para mostrar a clientes) ----------
+   Cria a empresa "demo" com artigos, clientes, projetos, equipa, despesas e avarias. As datas são relativas a hoje, por isso há sempre
+   projetos futuros. Entrada: demo@rentme.pt / palavra-passe em DEMO_PASSWORD (por omissão Demo2026!). Idempotente. */
+const DEMO_SLUG = 'demo', DEMO_PW = () => process.env.DEMO_PASSWORD || 'Demo2026!';
+function seedShowcase() {
+  const main = internalIds()[0];
+  const day = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const set = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  [['co_address', 'Rua da Boavista 120, 1200-066 Lisboa'], ['co_vat', 'PT 509 000 000'], ['co_phone', '+351 210 000 000'], ['co_email', 'geral@somluz-demo.pt'], ['km_rate_cents', '60'], ['km_cost_cents', '40']].forEach(([k, v]) => set.run(k, v));
+  const it = db.prepare("INSERT INTO items(name,cat,category_id,qty,price_cents,kind,cost_cents) VALUES(?,'',?,?,?,?,?)"), I = {};
+  const add = (name, path, qty, price, kind = 'simple') => { I[name] = Number(it.run(name, ensureCategoryPath(path.split(SEP)), qty, price, kind, kind === 'kit' ? 0 : Math.round(price * 0.35)).lastInsertRowid); };
+  [['Coluna ativa 12"', 'Som > Colunas > Ativas', 24, 1800], ['Coluna ativa 15"', 'Som > Colunas > Ativas', 16, 2400], ['Subwoofer 18"', 'Som > Colunas > Subwoofers', 10, 3500],
+   ['Line array (módulo)', 'Som > Colunas > Line array', 24, 4500], ['Mesa de mistura digital 32 canais', 'Som > Mesas', 2, 12000], ['Mesa de mistura 16 canais', 'Som > Mesas', 3, 6000],
+   ['Microfone sem fios', 'Som > Microfones', 16, 2200], ['Microfone de mão com fio', 'Som > Microfones', 20, 600], ['Retorno de palco', 'Som > Colunas > Retornos', 12, 1500],
+   ['Moving head LED', 'Luz > Cabeças móveis', 40, 2800], ['Par LED RGBW', 'Luz > Projetores fixos', 48, 800], ['Barra LED', 'Luz > Projetores fixos', 20, 1000],
+   ['Controlador DMX', 'Luz > Controlo', 4, 4500], ['Máquina de fumo', 'Luz > Efeitos', 6, 1800], ['Cabo powerCON 5 m', 'Luz > Cabos', 80, 100], ['Cabo XLR 10 m', 'Som > Cabos', 80, 80],
+   ['Painel LED P3.9 (0,5 x 0,5 m)', 'Vídeo > Ecrãs LED', 120, 1200], ['Projetor 10 000 lm', 'Vídeo > Projeção', 3, 16000], ['Ecrã de projeção 4 m', 'Vídeo > Projeção', 3, 6000],
+   ['Truss 2 m', 'Estrutura > Truss', 40, 600], ['Palco modular 2 x 1 m', 'Estrutura > Palcos', 30, 1500], ['Motor de corrente 1 t', 'Estrutura > Elevação', 10, 3500]].forEach(a => add(...a));
+  add('Flight case 4 moving heads', 'Luz > Cabeças móveis', 4, 10000, 'case'); add('Kit som conferência', 'Som > Kits', 0, 5000, 'kit'); add('Kit palco pequeno', 'Estrutura > Kits', 0, 9000, 'kit');
+  const ct = db.prepare('INSERT INTO item_content(parent_id,child_id,qty) VALUES(?,?,?)');
+  ct.run(I['Flight case 4 moving heads'], I['Moving head LED'], 4); ct.run(I['Flight case 4 moving heads'], I['Cabo powerCON 5 m'], 4);
+  ct.run(I['Kit som conferência'], I['Coluna ativa 12"'], 2); ct.run(I['Kit som conferência'], I['Microfone sem fios'], 2); ct.run(I['Kit som conferência'], I['Mesa de mistura 16 canais'], 1);
+  ct.run(I['Kit palco pequeno'], I['Palco modular 2 x 1 m'], 6); ct.run(I['Kit palco pequeno'], I['Truss 2 m'], 4);
+  db.prepare("INSERT INTO item_stock(item_id,warehouse_id,qty) SELECT id, ?, qty FROM items WHERE kind<>'kit' AND qty>0").run(main);
+  const porto = Number(db.prepare("INSERT INTO warehouses(name) VALUES('Armazém Porto')").run().lastInsertRowid);
+  const ext = Number(db.prepare("INSERT INTO warehouses(name,external,contact,email,phone) VALUES('AudioVisual Norte, Lda (subaluguer)',1,'Marta Sousa','geral@audiovisualnorte.pt','+351 220 000 000')").run().lastInsertRowid);
+  db.prepare('UPDATE item_stock SET qty=30 WHERE item_id=? AND warehouse_id=?').run(I['Truss 2 m'], main); db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,10)').run(I['Truss 2 m'], porto);
+  db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,30)').run(I['Painel LED P3.9 (0,5 x 0,5 m)'], ext);
+  db.exec("UPDATE items SET day_rule='1;1.7;2.2', day_extra=0.5 WHERE name IN ('Coluna ativa 12\"','Moving head LED','Par LED RGBW')");
+  /* clientes */
+  const cl = db.prepare('INSERT INTO clients(name,vat,address,contact,email,phone,notes,kind,zip,city,discount) VALUES(?,?,?,?,?,?,?,?,?,?,?)'), C = {};
+  [['Atlântico Eventos, Lda', '508 111 222', 'Av. da Liberdade 200', 'Rita Fernandes', 'rita@atlanticoeventos.pt', '+351 912 000 111', 'Cliente recorrente.', 'final', '1250-147', 'Lisboa', 5],
+   ['Câmara Municipal de Sintra', '501 305 600', 'Largo Rainha Dona Amélia', 'Paulo Matos', 'cultura@cm-sintra.pt', '+351 219 000 000', '', 'final', '2710-616', 'Sintra', 0],
+   ['Tejo Seguros, S.A.', '503 222 333', 'Rua Castilho 50', 'Inês Barbosa', 'ines.barbosa@tejoseguros.pt', '+351 213 000 000', 'Gala anual em dezembro.', 'final', '1250-071', 'Lisboa', 0],
+   ['Palco Total Produções', '509 444 555', 'Rua do Alecrim 10', 'João Ribeiro', 'joao@palcototal.pt', '+351 914 000 222', 'Empresa parceira: aluga-nos material.', 'parceira', '1200-014', 'Lisboa', 15],
+   ['Hotel Mar & Serra', '510 666 777', 'Estrada da Serra 1', 'Sofia Lopes', 'eventos@marserra.pt', '+351 289 000 000', '', 'final', '8000-100', 'Faro', 0]]
+    .forEach(c => { C[c[0]] = Number(cl.run(...c).lastInsertRowid); });
+  /* equipa */
+  const ec = db.prepare('INSERT INTO employee_categories(name) VALUES(?)'), EC = {};
+  ['Técnico de som', 'Técnico de luz', 'Motorista', 'Montador'].forEach(n => { EC[n] = Number(ec.run(n).lastInsertRowid); });
+  const em = db.prepare('INSERT INTO employees(name,role,phone,email,cost_day_cents,rate_day_cents,category_id) VALUES(?,?,?,?,?,?,?)'), E = {};
+  [['Miguel Santos', 'Técnico de som', '+351 920 000 001', 'miguel@exemplo.pt', 9500, 17000], ['Ana Pereira', 'Técnico de luz', '+351 920 000 002', 'ana@exemplo.pt', 9500, 17000],
+   ['Rui Costa', 'Motorista', '+351 920 000 003', 'rui@exemplo.pt', 7000, 11000], ['Tiago Alves', 'Montador', '+351 920 000 004', 'tiago@exemplo.pt', 6500, 10000], ['Carla Dias', 'Técnico de som', '+351 920 000 005', 'carla@exemplo.pt', 9000, 16000]]
+    .forEach(e => { E[e[0]] = Number(em.run(...e, EC[e[1]]).lastInsertRowid); });
+  const ar = db.prepare('INSERT INTO artists(name,genre,contact,email,phone,fee_cents,commission_type,commission_value,notes) VALUES(?,?,?,?,?,?,?,?,?)');
+  const A1 = Number(ar.run('Marta Ventura', 'Fado', 'Agência Fado Vivo', 'agencia@fadovivo.pt', '+351 910 000 001', 250000, 'percent', 1500, '').lastInsertRowid);
+  const A2 = Number(ar.run('Banda Horizonte', 'Pop/Rock', 'Manager Pedro', 'pedro@horizonte.pt', '+351 910 000 002', 480000, 'percent', 1000, '').lastInsertRowid);
+  /* projetos */
+  const cname = Object.fromEntries(Object.entries(C).map(([k, v]) => [v, k]));
+  const pr = db.prepare('INSERT INTO projects(name,client,client_id,start,end,status,discount,location,lodging,meals) VALUES(?,?,?,?,?,?,?,?,?,?)');
+  const ln = db.prepare('INSERT INTO lines(project_id,item_id,warehouse_id,qty) VALUES(?,?,?,?)');
+  const crew = db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle) VALUES(?,?,?,?,?,?,?)');
+  const mk = (name, cid, s, e, st, disc, loc, lodg, meals, lines, team) => {
+    const id = Number(pr.run(name, cname[cid], cid, day(s), day(e), st, disc, loc, lodg, meals).lastInsertRowid);
+    lines.forEach(([n, q, w]) => ln.run(id, I[n], w || main, q));
+    const d = e - s + 1;
+    team.forEach(([n, role, veh]) => { const r = db.prepare('SELECT cost_day_cents c, rate_day_cents r FROM employees WHERE id=?').get(E[n]); crew.run(id, E[n], d, r.r, r.c, role, veh || ''); });
+    return id;
+  };
+  const p1 = mk('Conferência Tech Lisboa', C['Atlântico Eventos, Lda'], 6, 8, 'Confirmado', 5, 'Centro de Congressos de Lisboa', 'Hotel Lisboa Centro (2 noites)', 'Almoço e jantar incluídos',
+    [['Mesa de mistura 16 canais', 2], ['Coluna ativa 12"', 12], ['Microfone sem fios', 12], ['Flight case 4 moving heads', 2], ['Painel LED P3.9 (0,5 x 0,5 m)', 60], ['Truss 2 m', 10]],
+    [['Miguel Santos', 'Técnico de som'], ['Ana Pereira', 'Técnico de luz'], ['Rui Costa', 'Motorista', 'Sprinter']]);
+  const p2 = mk('Concerto de Natal Sintra', C['Câmara Municipal de Sintra'], 14, 15, 'Orçamento enviado', 0, 'Praça da República, Sintra', '', '',
+    [['Line array (módulo)', 12], ['Subwoofer 18"', 6], ['Mesa de mistura digital 32 canais', 1], ['Moving head LED', 12], ['Palco modular 2 x 1 m', 24], ['Retorno de palco', 6]],
+    [['Miguel Santos', 'Técnico de som'], ['Carla Dias', 'Técnico de som'], ['Tiago Alves', 'Montador']]);
+  db.prepare('INSERT INTO project_artists(project_id,artist_id,fee_cents,commission_cents) VALUES(?,?,250000,37500)').run(p2, A1);
+  const p3 = mk('Gala Anual Seguros Tejo', C['Tejo Seguros, S.A.'], 9, 10, 'Pendente', 0, 'Palácio Foz, Lisboa', '', 'Catering no local',
+    [['Flight case 4 moving heads', 1], ['Par LED RGBW', 24], ['Coluna ativa 15"', 8], ['Projetor 10 000 lm', 2], ['Ecrã de projeção 4 m', 2]], [['Ana Pereira', 'Técnico de luz'], ['Miguel Santos', 'Técnico de som']]);
+  mk('Festival de Verão Faro', C['Hotel Mar & Serra'], 40, 42, 'Rascunho', 0, 'Faro', 'Hotel Mar & Serra', '',
+    [['Line array (módulo)', 16], ['Subwoofer 18"', 8], ['Painel LED P3.9 (0,5 x 0,5 m)', 150, ext], ['Moving head LED', 16]], []);
+  const p5 = mk('Lançamento Produto Marca X', C['Atlântico Eventos, Lda'], -12, -11, 'Efetuado', 0, 'Pátio da Galé, Lisboa', '', '',
+    [['Par LED RGBW', 20], ['Barra LED', 10], ['Coluna ativa 12"', 6], ['Máquina de fumo', 2]], [['Ana Pereira', 'Técnico de luz'], ['Rui Costa', 'Motorista', 'Carrinha']]);
+  db.prepare("UPDATE projects SET sub_cost_cents=0 WHERE id=?").run(p5);
+  db.prepare('INSERT INTO project_trips(project_id,description,km,round_trip,rate_cents,cost_cents) VALUES(?,?,?,?,60,40)').run(p1, 'Carrinha Sprinter', 25, 1);
+  db.prepare('INSERT INTO project_trips(project_id,description,km,round_trip,rate_cents,cost_cents) VALUES(?,?,?,?,60,40)').run(p2, 'Carrinha + reboque', 30, 1);
+  /* despesas (uma por estado) */
+  const u = Number(db.prepare("INSERT INTO users(email,name,role,pw,employee_id) VALUES(?,?,?,?,?)").run('colaborador@demo.rentme.pt', 'Miguel Santos', 'funcionario', hashPw(DEMO_PW()), E['Miguel Santos']).lastInsertRowid);
+  db.prepare("INSERT INTO users(email,name,role,pw) VALUES(?,?,?,?)").run('comercial@demo.rentme.pt', 'Sara Comercial', 'comercial', hashPw(DEMO_PW()));
+  const ex = db.prepare("INSERT INTO expenses(project_id,user_id,reporter,kind,description,amount_cents,spent_on,status,decided_by,bill_cents,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  const now = new Date().toISOString();
+  ex.run(p5, u, 'Miguel Santos', 'Combustível', 'Depósito da carrinha', 5840, day(-11), 'aprovada', 'Administrador', 0, now);
+  ex.run(p5, u, 'Miguel Santos', 'Refeição', 'Almoço da equipa', 3200, day(-11), 'aprovada', 'Administrador', 3500, now);
+  ex.run(p1, u, 'Miguel Santos', 'Portagens', 'Autoestrada A1', 1260, day(-1), 'pendente', '', 0, now);
+  /* avarias */
+  const fa = db.prepare('INSERT INTO faults(item_id,unit,description,severity,status,reporter,reported_at,resolved_at,resolution) VALUES(?,?,?,?,?,?,?,?,?)');
+  fa.run(I['Moving head LED'], '#7', 'Roda de cores encravada', 'media', 'aberta', 'Ana Pereira', now, null, '');
+  fa.run(I['Microfone sem fios'], '#3', 'Cápsula amolgada', 'alta', 'em reparação', 'Miguel Santos', now, null, '');
+  fa.run(I['Coluna ativa 12"'], '#12', 'Ruído no canal 2', 'baixa', 'resolvida', 'Carla Dias', now, now, 'Cabo substituído');
+}
+/* Cria (ou devolve) a empresa de demonstração. */
+function ensureDemoCompany() {
+  let row = master.prepare('SELECT * FROM companies WHERE slug=?').get(DEMO_SLUG);
+  if (row) return { row, created: false };
+  row = createCompany({ name: 'Som & Luz Eventos (demo)', slug: DEMO_SLUG, file: path.join(CO_DIR, DEMO_SLUG + '.db') });
+  als.run(openCompany(row), () => { seedAdmin('demo@rentme.pt', 'Administrador Demo', DEMO_PW()); seedShowcase(); });
+  return { row, created: true };
+}
+if (process.env.DEMO_COMPANY === '1') { const r = ensureDemoCompany(); if (r.created) console.log(`\n>>> Empresa demo criada: demo@rentme.pt  palavra-passe: ${DEMO_PW()}\n`); }
+
 const cookieOf = (req, name) => new RegExp('(?:^|;\\s*)' + name + '=([^;]+)').exec(req.headers.cookie || '')?.[1] || '';
 const sessionCookie = (req, name, value, maxAge) => {
   const secure = process.env.COOKIE_SECURE === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
@@ -1034,6 +1133,10 @@ async function api(req, res, url) {
       const c = openCompany(row);
       als.run(c, () => seedAdmin(body.admin_email.trim().toLowerCase(), str(body.admin_name, 100) ? body.admin_name.trim() : 'Administrador', pw));
       return send(res, 201, { id: row.id, slug, name: row.name, admin_email: body.admin_email.trim().toLowerCase(), password: pw });
+    }
+    if (parts[1] === 'demo' && method === 'POST') {   // cria a empresa de demonstração (idempotente)
+      const r = ensureDemoCompany();
+      return send(res, 200, { slug: r.row.slug, created: r.created, admin_email: 'demo@rentme.pt', password: DEMO_PW() });
     }
     if (parts[1] === 'companies' && parts[2]) {
       const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]);

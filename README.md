@@ -147,3 +147,7 @@ Variável opcional `MOLONI_API_BASE` (por defeito `https://api.moloni.pt/v1`).
 ## Ficheiros dos projetos
 
 Em cada projeto, a secção **Ficheiros do projeto** permite anexar PDF, imagens, Word, Excel, PowerPoint, TXT/CSV, ZIP e DWG/DXF (máx. 8 MB cada, 60 por projeto; HTML, SVG e executáveis são recusados). Cada ficheiro pode ficar **visível à equipa**: os colaboradores ligados (Administração → Utilizadores) a uma ficha que esteja na equipa do projeto veem-no na página **Projetos** deles e só nesses projetos. Para clientes ou externos, **Criar link** gera uma ligação pública (`/s/<empresa>/<token>`) que abre só esse ficheiro; **Revogar** desativa-a. Os ficheiros ficam na base de dados da empresa (fazem parte das cópias de segurança).
+
+## Empresa de demonstração
+
+Para mostrar a app a clientes: em `/super.html`, o botão **Criar empresa de demonstração** (ou a variável `DEMO_COMPANY=1`, que a cria no arranque) gera a empresa `demo` com artigos, caixas e kits, clientes, projetos em vários estados (com datas relativas a hoje), equipa, artistas, despesas e avarias. Entradas: `demo@rentme.pt` (administrador), `comercial@demo.rentme.pt` e `colaborador@demo.rentme.pt`, todas com a palavra-passe `DEMO_PASSWORD` (por omissão `Demo2026!`). Os dados ficam isolados das empresas reais.

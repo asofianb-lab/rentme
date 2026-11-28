@@ -30,6 +30,8 @@ function render() {
       <label>Email do administrador<input id="a" type="email" required></label>
       <label>Nome do administrador (opcional)<input id="an" maxlength="100"></label>
       <div class="span2"><button class="btn" type="submit">Criar empresa</button></div></form></div>
+    <div class="card"><h2>Empresa de demonstração</h2><p class="note">Cria a empresa "demo" com artigos, clientes, projetos, equipa, despesas e avarias de exemplo, para mostrar a app a clientes. Entra-se com demo@rentme.pt (administrador), comercial@demo.rentme.pt ou colaborador@demo.rentme.pt.</p>
+      <button class="btn ghost" id="mkdemo" ${list.some(c => c.slug === 'demo') ? 'disabled title="Já existe"' : ''}>Criar empresa de demonstração</button></div>
     <div class="card"><h2>Empresas existentes</h2><div class="scroll"><table><thead><tr><th>Empresa</th><th>Código</th><th class="n">Utilizadores</th><th class="n">Projetos</th><th>Estado</th><th></th></tr></thead><tbody>
     ${list.map(c => `<tr><td><b>${esc(c.name)}</b><div class="note">desde ${esc(c.created)}</div></td><td>${esc(c.slug)}</td><td class="n">${c.users}</td><td class="n">${c.projects}</td>
       <td><span class="pill ${c.active ? 'good' : 'muted'}">${c.active ? 'Ativa' : 'Suspensa'}</span></td>
@@ -37,6 +39,7 @@ function render() {
       <button class="btn ghost small ${c.active ? 'danger' : ''}" data-act="${c.id}" data-on="${c.active ? 0 : 1}">${c.active ? 'Suspender' : 'Reativar'}</button></div></td></tr>`).join('')}
     </tbody></table></div></div></main>`;
   $('#out').onclick = async () => { await api('POST', '/api/super/logout'); me = null; created = null; render(); };
+  $('#mkdemo').onclick = async () => { try { const r = await api('POST', '/api/super/demo'); created = { name: 'Som & Luz Eventos (demo)', slug: r.slug, admin_email: r.admin_email, password: r.password }; await reload(); render(); } catch (x) { toast(x.message); } };
   $('#nf').onsubmit = async ev => {
     ev.preventDefault();
     try { created = await api('POST', '/api/super/companies', { name: $('#n').value, slug: $('#s').value || undefined, admin_email: $('#a').value, admin_name: $('#an').value || undefined }); await reload(); render(); window.scrollTo(0, 0); }
