@@ -306,6 +306,8 @@ function initSchema2() {
     size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', visible_crew INTEGER NOT NULL DEFAULT 1, share_token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);`);
   db.exec(`CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL, item_name TEXT NOT NULL, warehouse_id INTEGER, qty INTEGER NOT NULL CHECK(qty>0), unit_cents INTEGER NOT NULL CHECK(unit_cents>=0), bought_on TEXT NOT NULL, invoice_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS artist_files(id INTEGER PRIMARY KEY, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS artist_files_artist ON artist_files(artist_id);`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -500,7 +502,7 @@ function fullProject(p) {
   return { ...p, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
-const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
+const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
 const getProject = id => { const p = db.prepare('SELECT * FROM projects WHERE id=?').get(id); return p && { ...p }; };
 
 class HttpError extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
@@ -1561,6 +1563,26 @@ async function api(req, res, url) {
 
   if (parts[0] === 'artists') {
     const id = +parts[1];
+    if (parts[2] === 'files') {   // ficheiros do artista (contratos, riders, fotos...): ver/descarregar admin e comercial; enviar/apagar só admin
+      const aFiles = () => db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(id);
+      if (!db.prepare('SELECT 1 FROM artists WHERE id=?').get(id)) throw new HttpError(404, 'Artista não encontrado.');
+      if (method === 'GET') return send(res, 200, aFiles());
+      admin();
+      if (method === 'POST') {
+        need(str(body.name, 200), 'Indique o nome do ficheiro.');
+        const name = body.name.trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_'), ext = extOfName(name);
+        need(FILE_TYPES[ext], 'Tipo de ficheiro não permitido. Aceites: PDF, imagens, Word, Excel, PowerPoint, TXT, CSV, ZIP.');
+        const m = /^data:[^;,]*;base64,([A-Za-z0-9+/=]+)$/.exec(body.data || ''); need(m, 'Ficheiro inválido.');
+        const buf = Buffer.from(m[1], 'base64');
+        need(buf.length > 0 && buf.length <= MAX_FILE, `O ficheiro é demasiado grande (máximo ${MAX_FILE / 1e6} MB).`);
+        const magic = { pdf: b => b.slice(0, 4).toString() === '%PDF', png: b => b[0] === 0x89 && b[1] === 0x50, jpg: b => b[0] === 0xff && b[1] === 0xd8, jpeg: b => b[0] === 0xff && b[1] === 0xd8, gif: b => b.slice(0, 3).toString() === 'GIF' }[ext];
+        need(!magic || magic(buf), 'O conteúdo do ficheiro não corresponde ao tipo.');
+        need(db.prepare('SELECT COUNT(*) n FROM artist_files WHERE artist_id=?').get(id).n < 40, 'Este artista já tem 40 ficheiros.');
+        db.prepare('INSERT INTO artist_files(artist_id,name,type,size,data,uploader,created_at) VALUES(?,?,?,?,?,?,?)').run(id, name.slice(0, 200), FILE_TYPES[ext], buf.length, buf, me.name, new Date().toISOString());
+        return send(res, 201, aFiles());
+      }
+      if (method === 'DELETE' && parts[3]) { db.prepare('DELETE FROM artist_files WHERE id=? AND artist_id=?').run(+parts[3], id); return send(res, 200, aFiles()); }
+    }
     if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM artists ORDER BY name').all().map(a => fullArtist({ ...a })));
     admin();
     const clean = () => {
@@ -1582,6 +1604,12 @@ async function api(req, res, url) {
 
   /* equipa: um colaborador vê os ficheiros visíveis dos projetos em que está na equipa */
   const onCrew = pid => { const emp = me.role === 'funcionario' && db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id; return !!emp && !!db.prepare('SELECT 1 FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp); };
+  if (parts[0] === 'artist-files' && parts[1] && method === 'GET') {
+    if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso a este ficheiro.');
+    const f = db.prepare('SELECT * FROM artist_files WHERE id=?').get(+parts[1]);
+    if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');
+    return sendFile(res, f);
+  }
   if (parts[0] === 'files' && parts[1] && method === 'GET') {
     const f = db.prepare('SELECT * FROM project_files WHERE id=?').get(+parts[1]);
     if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');

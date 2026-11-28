@@ -203,3 +203,23 @@ document.addEventListener('click', e => {
   if (a === 'fopen') return act(async () => { S.myProjId = id; S.myProj = await api('GET', '/api/my-projects/' + id); });
   if (a === 'fback') { S.myProjId = null; S.myProj = null; render(); }
 });
+
+/* Ficheiros do artista (contratos, riders, fotos...) */
+function artistFiles(a, admin) {
+  const fs = a.files || [];
+  return `<div class="card"><h2>Ficheiros do artista</h2><p class="note">Contratos, riders técnicos, fotos, press kits… PDF, imagens, Word, Excel, ZIP (máx. 8 MB cada).</p>
+    ${fs.length ? `<div class="tablewrap"><table><thead><tr><th>Ficheiro</th><th>Tamanho</th><th>Enviado por</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>${fs.map(f => `<tr>
+      <td><a href="/api/artist-files/${f.id}" target="_blank" rel="noopener"><span class="pill muted">${fIcon(f.name)}</span> ${esc(f.name)}</a></td><td>${fSize(f.size)}</td><td>${esc(f.uploader)} <span class="note">${new Date(f.created_at).toLocaleDateString('pt-PT')}</span></td>
+      ${admin ? `<td><button class="btn ghost small danger" data-afile="del" data-id="${f.id}" data-aid="${a.id}" aria-label="Apagar ${esc(f.name)}">×</button></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há ficheiros.</p>'}
+    ${admin ? `<div class="row" style="margin-top:10px"><input id="af-file" type="file" multiple aria-label="Escolher ficheiros"><button class="btn" data-afile="add" data-aid="${a.id}">Anexar</button></div>` : ''}</div>`;
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-afile]'); if (!t) return;
+  const aid = +t.dataset.aid;
+  if (t.dataset.afile === 'add') return act(async () => {
+    const files = [...($('#af-file')?.files || [])]; if (!files.length) throw new Error('Escolha um ou mais ficheiros.');
+    for (const f of files) await api('POST', `/api/artists/${aid}/files`, { name: f.name, data: await readDataUrl(f) });
+    toast(files.length > 1 ? 'Ficheiros anexados.' : 'Ficheiro anexado.');
+  });
+  if (confirm('Apagar este ficheiro?')) act(() => api('DELETE', `/api/artists/${aid}/files/${t.dataset.id}`));
+});

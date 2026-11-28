@@ -164,3 +164,7 @@ No projeto, o **Local do serviço** mostra o mapa incorporado e as ligações "A
 
 - **Financeiro**: faturação confirmada/efetuada, pipeline, por faturar, a receber e recebido; custos, lucro e margem por projeto; estado de pagamento (por faturar / faturado / pago), nº da fatura e data de pagamento; resumo mensal; pendentes (despesas e recibos); exportação CSV. As somas de valores já não aparecem em Projetos.
 - **Compras**: registo de material comprado a fornecedores (existente ou novo artigo). Entra automaticamente no stock do armazém escolhido e o custo (s/ IVA) é deduzido do lucro no Financeiro ("Lucro líquido"). Anular uma compra retira o stock, se ainda estiver livre.
+
+## Ficheiros dos artistas
+
+Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, press kits…; PDF, imagens, Word, Excel, ZIP; máx. 8 MB, 40 por artista). Administradores anexam e apagam; comerciais veem e descarregam; colaboradores não têm acesso.

@@ -587,6 +587,7 @@ function viewArtistDetail(a, admin) {
     ${row('Valor ao cliente', eur(a.fee_cents), `<input data-a="fee" class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}"> €`)}
     ${row('Comissão da empresa', commText(a), `<select data-a="type"><option value="percent" ${a.commission_type === 'percent' ? 'selected' : ''}>Percentagem do valor</option><option value="fixed" ${a.commission_type === 'fixed' ? 'selected' : ''}>Valor fixo (€)</option></select> <input data-a="value" class="num" type="number" min="0" step="0.01" value="${commInput(a)}">`)}
     ${row('Notas', esc(a.notes || ''), `<textarea data-a="notes" rows="4" maxlength="1000">${esc(a.notes || '')}</textarea>`)}</tbody></table></div>
+  ${artistFiles(a, admin)}
   <div class="card"><h2>Projetos com este artista</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th><th class="n">Valor do artista</th></tr></thead><tbody>
     ${ps.map(p => `<tr class="click" data-aproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td><td class="n">${eur(p.artists.find(x => x.artist_id === a.id).fee_cents)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há projetos com este artista. Adicione-o num projeto, na secção de artistas.</p>'}</div>`;
 }
