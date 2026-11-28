@@ -70,3 +70,6 @@ document.addEventListener('click', e => {
 
 /* Menu do telemóvel: fecha sempre ao escolher um módulo (captura, antes de qualquer outro tratamento do clique). */
 document.addEventListener('click', e => { if (S.menuOpen && e.target.closest?.('nav [data-nav]')) S.menuOpen = false; }, true);
+
+/* Menu do telemóvel: tocar fora do menu fecha-o. */
+document.addEventListener('click', e => { if (S.menuOpen && !e.target.closest?.('nav')) { S.menuOpen = false; render(); } }, true);

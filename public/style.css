@@ -163,11 +163,11 @@ html[data-theme=light] body.loginmode .login{background:rgba(255,255,255,.96)}
   .mbar button{all:unset;cursor:pointer;width:44px;height:38px;display:grid;place-items:center;border-radius:9px;color:#fff;font-size:24px;line-height:1}
   .mbar button:focus-visible{outline:2px solid var(--accent)}
   nav>*:not(.mbar){display:none}
-  nav.open{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 12px 16px}
-  nav.open>.mbar{grid-column:1/-1;margin:0 -12px}
-  nav.open>.navgrp{display:block;grid-column:1/-1;padding:10px 4px 0}
-  nav.open>button[data-nav]{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px;font-size:12px;padding:12px 6px;min-height:76px;border:1px solid var(--line);border-radius:12px;white-space:normal}
-  nav.open>button[data-nav] svg{width:24px;height:24px}
+  nav.open{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:0 10px 12px;max-height:62dvh;box-shadow:0 0 0 100vmax rgba(0,0,0,.4);border-radius:0 0 16px 16px}
+  nav.open>.mbar{grid-column:1/-1;margin:0 -10px}
+  nav.open>.navgrp{display:block;grid-column:1/-1;padding:8px 4px 0}
+  nav.open>button[data-nav]{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:4px;font-size:11px;padding:8px 2px;min-height:62px;border:1px solid var(--line);border-radius:10px;white-space:normal;overflow-wrap:anywhere}
+  nav.open>button[data-nav] svg{width:22px;height:22px}
   nav button[data-nav][aria-current=page]::before{display:none}
   nav .badge{position:absolute;top:4px;right:6px;margin:0}
   nav.open>.who{display:flex;grid-column:1/-1;margin-top:8px}
