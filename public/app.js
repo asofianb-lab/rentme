@@ -48,14 +48,14 @@ async function load() {
     if (S.myProjId) S.myProj = await api('GET', '/api/my-projects/' + S.myProjId).catch(() => { S.myProjId = null; return null; });
     applyScan(); return;
   }
-  await loadChecks();
+  await loadChecks(); S.alerts = await api('GET', '/api/alerts').catch(() => []);
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
   await loadWork();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
-  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); }
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.ical = (await api('GET', '/api/ical')).token; }
   applyScan();
 }
 
@@ -65,6 +65,7 @@ const ICONS = {
   fornecedores: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
   compras: '<path d="M6 6h15l-2 9H8zM6 6L5 3H2M9 20h.01M18 20h.01"/>',
   saidas: '<path d="M4 7h16M4 12h10M4 17h7M17 14l3 3-3 3"/>',
+  relatorios: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   financeiro: '<path d="M3 20h18M6 16v-5M11 16V6M16 16v-8M21 16v-3"/>',
   clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .8 3.5 2.7 3.5 5.5"/>',
   inventario: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
@@ -109,9 +110,9 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['saidas', 'Saída e devolução'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras']]]] : []);
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, financeiro: viewFinance, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, financeiro: viewFinance, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
@@ -119,6 +120,28 @@ function render() {
     <main>${view}</main></div>`;
 }
 
+/* CSV simples (aspas, ; ou , como separador); cabeçalhos em minúsculas e sem acentos */
+function parseCsv(txt) {
+  txt = txt.replace(/^\ufeff/, ''); const first = txt.split(/\r?\n/)[0] || '', sep = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (q) { if (c === '"') { if (txt[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true; else if (c === sep) { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && txt[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some(x => x.trim())) rows.push(row); row = []; }
+    else cell += c;
+  }
+  row.push(cell); if (row.some(x => x.trim())) rows.push(row);
+  if (rows.length < 2) throw new Error('O ficheiro precisa de cabeçalho e pelo menos uma linha.');
+  const norm = s => s.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]/g, ''), head = rows[0].map(norm);
+  const alias = { preco: 'preco', precodia: 'preco', precoaluguer: 'preco', quantidade: 'quantidade', qtd: 'quantidade', stock: 'quantidade', nif: 'nif', contribuinte: 'nif', nome: 'nome', designacao: 'nome', artigo: 'nome', categoria: 'categoria', morada: 'morada', contacto: 'contacto', email: 'email', telefone: 'telefone', telemovel: 'telefone', custo: 'custo', notas: 'notas' };
+  return rows.slice(1).map(r => Object.fromEntries(head.map((h, i) => [alias[h] || h, r[i] ?? ''])));
+}
+function alertsCard() {
+  const al = S.alerts || [];
+  if (!al.length) return '';
+  return `<div class="card" style="margin-bottom:16px"><h2>Alertas (${al.length})</h2><ul class="alerts" style="list-style:none;margin:0;padding:0">${al.slice(0, 12).map(a => `<li class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${a.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(a.text)}</span>${a.view === 'projetos' ? `<button class="btn ghost small" data-proj="${a.pid}">Ver</button>` : `<button class="btn ghost small" data-nav="${a.view}">Abrir</button>`}</li>`).join('')}</ul>${al.length > 12 ? `<p class="note">E mais ${al.length - 12}…</p>` : ''}</div>`;
+}
 function viewProjects() {
   const p = S.projects.find(x => x.id === S.sel);
   const live = S.projects.filter(x => x.status !== 'Cancelado');
@@ -132,7 +155,7 @@ function viewProjects() {
     ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
-  return head + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
+  return head + alertsCard() + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
 }
 
 /* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */
@@ -701,6 +724,11 @@ function viewUsers() {
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
   ${moloniCard()}
+  <div class="card" style="margin-top:16px"><h2>Calendário no telemóvel (iCal)</h2><p class="note">Subscreva esta ligação no Google Calendar, Apple Calendar ou Outlook para ver os projetos no seu calendário. Quem tiver a ligação vê os projetos, por isso trate-a como uma palavra-passe.</p>
+    ${S.ical ? `<div class="row"><input readonly value="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}" aria-label="Ligação iCal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}">Copiar</button><button class="btn ghost small" data-act="ical" data-on="1">Renovar</button><button class="btn ghost small danger" data-act="ical" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="ical" data-on="1">Criar ligação do calendário</button>'}</div>
+  <div class="card" style="margin-top:16px"><h2>Importar dados (CSV)</h2><p class="note">Carregue um ficheiro CSV (exportado do Excel, separador ; ou ,) com cabeçalho na primeira linha. Colunas — Clientes: nome, nif, morada, contacto, email, telefone, notas. Fornecedores: as mesmas. Inventário: nome, categoria (use "A > B" para subcategorias), preco (€/dia), custo, quantidade. Registos com nome repetido são ignorados.</p>
+    <div class="row"><select id="imp-kind" aria-label="Tipo"><option value="clientes">Clientes</option><option value="fornecedores">Fornecedores</option><option value="inventario">Inventário</option></select><input id="imp-file" type="file" accept=".csv,text/csv,text/plain" aria-label="Ficheiro CSV"><button class="btn" data-act="importCsv">Importar</button></div>
+    ${S.impResult ? `<div class="ok" style="margin-top:10px">${S.impResult.created} importado(s)${S.impResult.skipped_total ? `, ${S.impResult.skipped_total} ignorado(s)` : ''}.${S.impResult.skipped.length ? `<br><span class="note">${S.impResult.skipped.map(esc).join('<br>')}</span>` : ''}</div>` : ''}</div>
   <div class="card" style="margin-top:16px"><h2>Cópia de segurança</h2><p class="note">Fazemos uma cópia automática todos os dias (guardada 14 dias no servidor). Pode também descarregar já uma cópia completa dos dados da empresa.</p>
     <a class="btn ghost" href="/api/backup" download>Descarregar cópia agora</a></div>
   <div class="card" style="margin-top:16px"><h2>Registo de alterações</h2><p class="note">Quem alterou o quê (últimas 100 ações).</p>
@@ -941,6 +969,13 @@ document.addEventListener('click', e => {
   ({
     portal: () => act(async () => { await api('POST', `/api/projects/${S.sel}/portal`, { enable: t.dataset.on === '1' }); }),
     copyPortal: () => { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); },
+    ical: () => act(async () => { S.ical = (await api('POST', '/api/ical', { enable: t.dataset.on === '1' })).token; }),
+    importCsv: () => act(async () => {
+      const f = $('#imp-file').files[0]; if (!f) throw new Error('Escolha um ficheiro CSV.');
+      const rows = parseCsv(await f.text());
+      S.impResult = await api('POST', '/api/import/' + $('#imp-kind').value, { rows });
+      await load();
+    }),
     loadAudit: () => act(async () => { S.audit = await api('GET', '/api/audit'); }),
     logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
     newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),

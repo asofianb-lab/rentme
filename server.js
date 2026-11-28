@@ -1232,6 +1232,47 @@ async function api(req, res, url) {
       db.prepare('DELETE FROM audit WHERE id<=(SELECT MAX(id)-5000 FROM audit)').run();
     } catch {} }); });
   }
+  if (parts[0] === 'import' && parts[1] && method === 'POST') {   // importação em lote a partir de CSV (linhas já lidas no browser)
+    admin();
+    need(Array.isArray(body.rows) && body.rows.length > 0 && body.rows.length <= 2000, 'O ficheiro tem de ter entre 1 e 2000 linhas.');
+    const S_ = (r, k, n = 200) => String(r[k] ?? '').trim().slice(0, n), num = v => { const x = parseFloat(String(v ?? '').replace(/[€\s]/g, '').replace(',', '.')); return Number.isFinite(x) && x >= 0 ? Math.round(x * 100) : 0; };
+    let created = 0; const skipped = [], kind = parts[1];
+    need(['clientes', 'fornecedores', 'inventario'].includes(kind), 'Tipo de importação inválido.');
+    mutate(0, () => {
+      body.rows.forEach((r, n) => {
+        const name = S_(r, 'nome', 120); const line = n + 2;
+        if (!name) { skipped.push(`Linha ${line}: sem nome.`); return; }
+        if (kind === 'clientes') {
+          if (db.prepare('SELECT 1 FROM clients WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const email = S_(r, 'email'); if (email && !EMAIL_RE.test(email)) { skipped.push(`Linha ${line}: email inválido.`); return; }
+          db.prepare('INSERT INTO clients(name,vat,address,contact,email,phone,notes) VALUES(?,?,?,?,?,?,?)').run(name, S_(r, 'nif', 30), S_(r, 'morada', 300), S_(r, 'contacto'), email, S_(r, 'telefone', 40), S_(r, 'notas', 1000));
+        } else if (kind === 'fornecedores') {
+          if (db.prepare('SELECT 1 FROM warehouses WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const id = Number(db.prepare('INSERT INTO warehouses(name,external,contact,email,phone,address) VALUES(?,1,?,?,?,?)').run(name, S_(r, 'contacto'), S_(r, 'email'), S_(r, 'telefone', 40), S_(r, 'morada', 500)).lastInsertRowid);
+          db.prepare('UPDATE warehouses SET vat=?, notes=? WHERE id=?').run(S_(r, 'nif', 30), S_(r, 'notas', 1000), id);
+        } else {
+          if (db.prepare('SELECT 1 FROM items WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const levels = S_(r, 'categoria', 200).split('>').map(x => x.trim()).filter(Boolean); if (!levels.length) levels.push('Importado');
+          if (levels.length > MAX_DEPTH) { skipped.push(`Linha ${line}: categoria com demasiados níveis.`); return; }
+          let parent = null;
+          for (const lv of levels) { const f = db.prepare('SELECT id FROM categories WHERE name=? COLLATE NOCASE AND parent_id IS ?').get(lv.slice(0, 60), parent); parent = f ? f.id : Number(db.prepare('INSERT INTO categories(name,parent_id) VALUES(?,?)').run(lv.slice(0, 60), parent).lastInsertRowid); }
+          const qty = Math.max(0, Math.min(10000000, parseInt(S_(r, 'quantidade', 10), 10) || 0)), wid = internalIds()[0];
+          const id = Number(db.prepare("INSERT INTO items(name,cat,category_id,qty,price_cents,kind,cost_cents,day_rule,day_extra) VALUES(?,?,?,?,?,'simple',?,'',1)").run(name, '', parent, qty, num(r.preco), num(r.custo)).lastInsertRowid);
+          if (qty > 0) db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?)').run(id, wid, qty);
+        }
+        created++;
+      });
+    });
+    return send(res, 200, { created, skipped: skipped.slice(0, 50), skipped_total: skipped.length });
+  }
+  if (parts[0] === 'alerts' && method === 'GET') { if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.'); return send(res, 200, alertsOf(me.role)); }
+  if (parts[0] === 'ical' && method === 'POST') {   // cria/renova (ou revoga) a ligação do calendário
+    admin();
+    const tok = body.enable === false ? '' : crypto.randomBytes(18).toString('base64url');
+    db.prepare("INSERT INTO settings(key,value) VALUES('ical_token',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(tok);
+    return send(res, 200, { token: tok });
+  }
+  if (parts[0] === 'ical' && method === 'GET') { admin(); return send(res, 200, { token: db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value || '' }); }
   if (parts[0] === 'audit' && method === 'GET') { admin(); return send(res, 200, db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 300').all()); }
   if (parts[0] === 'backup' && method === 'GET') {   // descarrega uma cópia consistente da base de dados da empresa
     admin();
@@ -2186,6 +2227,55 @@ async function api(req, res, url) {
   throw new HttpError(404, 'Não encontrado.');
 }
 
+/* ---------- Alertas (ecrã e resumo diário por email) ---------- */
+function alertsOf(role) {
+  const out = [], today = new Date().toISOString().slice(0, 10), plus = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10), minus = n => plus(-n);
+  const projs = db.prepare("SELECT * FROM projects WHERE status<>'Cancelado'").all();
+  for (const p of projs) {
+    if (['Confirmado'].includes(p.status) && p.start >= today && p.start <= plus(3)) out.push({ level: 'info', view: 'projetos', pid: p.id, text: `"${p.name}" começa em ${fmtDate(p.start)}.` });
+    if (conflictsOf({ ...p }).length) out.push({ level: 'warn', view: 'projetos', pid: p.id, text: `Conflito de stock em "${p.name}".` });
+    if (p.approved_at && p.status === 'Pendente') out.push({ level: 'info', view: 'projetos', pid: p.id, text: `O cliente aprovou online "${p.name}" (${p.approved_by}). Falta confirmar.` });
+    if (role === 'admin' && FIRM.includes(p.status) && p.pay_status !== 'pago' && p.end < minus(30)) out.push({ level: 'warn', view: 'financeiro', text: `Pagamento em atraso (mais de 30 dias): "${p.name}" (${p.pay_status}).` });
+    if (role === 'admin' && p.status === 'Efetuado' && p.pay_status === 'por faturar') out.push({ level: 'info', view: 'financeiro', text: `"${p.name}" já foi efetuado e ainda não foi faturado.` });
+    if (p.end < today && FIRM.includes(p.status)) {
+      const miss = db.prepare('SELECT COUNT(*) n FROM project_checks WHERE project_id=? AND out_qty>in_qty').get(p.id).n;
+      if (miss) out.push({ level: 'warn', view: 'saidas', pid: p.id, text: `Material de "${p.name}" ainda não devolvido (${miss} artigos).` });
+    }
+  }
+  if (role === 'admin') {
+    const ex = db.prepare("SELECT COUNT(*) n FROM expenses WHERE status='pendente'").get().n, rc = db.prepare("SELECT COUNT(*) n FROM payment_receipts WHERE status='enviado'").get().n;
+    if (ex) out.push({ level: 'info', view: 'despesas', text: `${ex} despesa(s) por aprovar.` });
+    if (rc) out.push({ level: 'info', view: 'recibos', text: `${rc} recibo(s) por pagar.` });
+  }
+  const fa = db.prepare("SELECT COUNT(*) n FROM faults WHERE status<>'resolvida' AND severity='alta'").get().n;
+  if (fa) out.push({ level: 'warn', view: 'avarias', text: `${fa} avaria(s) graves por resolver.` });
+  return out;
+}
+async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos administradores com email
+  const cfg = mailConfig(); if (!cfg.configured || new Date().getUTCHours() < 7) return;
+  const day = new Date().toISOString().slice(0, 10);
+  for (const r of master.prepare('SELECT * FROM companies WHERE active=1').all()) {
+    const c = openCompany(r);
+    await als.run(c, async () => {
+      if (db.prepare("SELECT value FROM settings WHERE key='digest_day'").get()?.value === day) return;
+      db.prepare("INSERT INTO settings(key,value) VALUES('digest_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(day);
+      const al = alertsOf('admin'); if (!al.length) return;
+      const text = `Resumo de ${c.name} (${fmtDate(day)})\r\n\r\n` + al.map(a => '- ' + a.text).join('\r\n');
+      for (const u of db.prepare("SELECT name, email FROM users WHERE role='admin' AND email LIKE '%@%'").all()) {
+        try { await smtpSend(cfg, u.email, [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${u.email}>`, `Subject: ${encWord('Resumo diário - ' + c.name)}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n')); }
+        catch (e) { console.error('Resumo diário falhou:', e.message); }
+      }
+    });
+  }
+}
+if (process.env.DIGEST !== '0') setInterval(() => dailyDigest().catch(e => console.error(e.message)), 36e5).unref();
+/* Feed iCal da empresa (Google/Apple Calendar): projetos não cancelados como eventos de dia inteiro */
+function icalOf() {
+  const d = s => s.replace(/-/g, ''), nextDay = s => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
+  const ev = db.prepare("SELECT * FROM projects WHERE status<>'Cancelado' ORDER BY start").all().flatMap(p => ['BEGIN:VEVENT', `UID:proj-${p.id}@rentme`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, `DTSTART;VALUE=DATE:${d(p.start)}`, `DTEND;VALUE=DATE:${nextDay(p.end)}`,
+    `SUMMARY:${icsEsc(p.name + (p.client ? ' (' + p.client + ')' : ''))}`, p.location ? `LOCATION:${icsEsc(p.location)}` : '', `STATUS:${FIRM.includes(p.status) ? 'CONFIRMED' : 'TENTATIVE'}`, `DESCRIPTION:${icsEsc('Estado: ' + p.status)}`, 'END:VEVENT'].filter(Boolean));
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RentMe//PT', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${icsEsc(companyName())}`, ...ev, 'END:VCALENDAR'].join('\r\n');
+}
 function readBodyRaw(req, max = 20e3) {
   return new Promise((resolve, reject) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else ch.push(c); }); req.on('end', () => resolve(Buffer.concat(ch))); });
 }
@@ -2228,6 +2318,13 @@ http.createServer(async (req, res) => {
       const f = row && als.run(openCompany(row), () => db.prepare("SELECT * FROM project_files WHERE share_token=? AND share_token<>''").get(sh[2]));
       if (!f) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return sendFile(res, f);
+    }
+    const ic = /^\/ical\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})\.ics$/.exec(url.pathname);
+    if (ic) {
+      const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(ic[1]);
+      const body = row && als.run(openCompany(row), () => db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value === ic[2] ? icalOf() : null);
+      if (!body) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
+      return send(res, 200, body, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
     }
     const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
     if (po) {

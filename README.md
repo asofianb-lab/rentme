@@ -173,3 +173,12 @@ Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, p
 
 - Em Administração defina IBAN e condições: aparecem no fim do orçamento em PDF.
 - Em cada projeto, "Portal do cliente" cria uma ligação pública (`/c/<empresa>/<código>`) onde o cliente vê datas, valores, o PDF do orçamento e o estado do pagamento, e pode aprovar online com o nome. Um orçamento enviado passa a "Pendente" e a aprovação fica registada (também no PDF e no registo de alterações). A ligação pode ser revogada.
+
+## Alertas, iCal, importação e relatórios
+
+- **Alertas**: cartão no topo de Projetos (projetos a começar, conflitos, aprovações do cliente por confirmar, pagamentos em atraso, por faturar, material por devolver, despesas/recibos por tratar, avarias graves). Se o email estiver configurado, os administradores recebem um resumo diário (desligar com `DIGEST=0`).
+- **iCal**: em Administração crie a ligação do calendário e subscreva-a no Google/Apple Calendar.
+- **Importar CSV**: clientes, fornecedores e inventário (Administração).
+- **Relatórios** (administradores): faturação mês a mês vs ano anterior, rentabilidade por cliente, equipamento que mais rende e taxa de orçamentos ganhos.
+- **Saída e devolução**: por projeto, com leitura do QR das etiquetas (cada leitura conta +1 no modo ativo) e registo de avarias na devolução.
+- **Backups**: diários em `<dados>/backups` (14 dias); desligar com `BACKUPS=0`.

@@ -116,3 +116,39 @@ document.addEventListener('click', e => {
   });
   else if (a === 'del') { if (confirm('Anular esta compra? O stock comprado será retirado do inventário.')) act(async () => { await api('DELETE', '/api/purchases/' + b.dataset.id); toast('Compra anulada.'); }); }
 });
+
+/* ---------- Relatórios ---------- */
+S.rYear = String(new Date().getFullYear());
+function viewReports() {
+  const y = S.rYear, py = String(+y - 1), eurS = c => eur(c);
+  const firm = S.projects.filter(p => ['Confirmado', 'Efetuado'].includes(p.status));
+  const years = [...new Set(S.projects.map(p => p.start.slice(0, 4)).concat([y, py]))].sort().reverse();
+  const inY = (p, yy) => p.start.startsWith(yy);
+  const agg = (list) => ({ n: list.length, base: list.reduce((s, p) => s + p.totals.base, 0), profit: list.reduce((s, p) => s + p.totals.profit, 0) });
+  const A = agg(firm.filter(p => inY(p, y))), B = agg(firm.filter(p => inY(p, py)));
+  const delta = (a, b) => b ? `${a >= b ? '+' : ''}${Math.round((a - b) / b * 100)} %` : '—';
+  const MN = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const mon = (yy, m) => agg(firm.filter(p => p.start.startsWith(`${yy}-${String(m + 1).padStart(2, '0')}`)));
+  const maxBase = Math.max(1, ...MN.flatMap((_, m) => [mon(y, m).base, mon(py, m).base]));
+  const bar = (v, cls) => `<span class="rbar ${cls}" style="display:inline-block;height:10px;border-radius:3px;width:${Math.round(v / maxBase * 100)}%;min-width:${v ? 2 : 0}px"></span>`;
+  const byClient = {};
+  firm.filter(p => inY(p, y)).forEach(p => { const k = p.client || '(sem cliente)'; (byClient[k] ||= []).push(p); });
+  const clients = Object.entries(byClient).map(([k, l]) => ({ k, ...agg(l) })).sort((a, b) => b.base - a.base);
+  const items = {};
+  firm.filter(p => inY(p, y)).forEach(p => (p.lines || []).filter(l => !l.external).forEach(l => { const o = (items[l.item_id] ||= { name: l.name, qty: 0, rev: 0, n: new Set() }); o.qty += l.qty; o.rev += l.line_total; o.n.add(p.id); }));
+  const buy = {}; (S.purchases || []).forEach(b => { if (b.item_id) buy[b.item_id] = (buy[b.item_id] || 0) + b.qty * b.unit_cents; });
+  const itemRows = Object.entries(items).map(([id, o]) => ({ id: +id, ...o, n: o.n.size, buy: buy[id] || 0 })).sort((a, b) => b.rev - a.rev).slice(0, 15);
+  const quoted = S.projects.filter(p => inY(p, y) && p.status !== 'Rascunho'), won = quoted.filter(p => ['Confirmado', 'Efetuado'].includes(p.status));
+  const wonVal = won.reduce((s, p) => s + p.totals.base, 0), quotedVal = quoted.filter(p => p.status !== 'Cancelado').reduce((s, p) => s + p.totals.base, 0) + quoted.filter(p => p.status === 'Cancelado').reduce((s, p) => s + p.totals.base, 0);
+  return `<div class="head"><div><h1>Relatórios</h1><p>Projetos confirmados e efetuados, por data de início. Valores sem IVA.</p></div>
+    <select id="rep-year" aria-label="Ano">${years.map(v => `<option ${v === y ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  <div class="tiles"><div class="tile"><b>${eurS(A.base)}</b><span>Faturação ${y} (${delta(A.base, B.base)} vs ${py})</span></div><div class="tile"><b>${eurS(A.profit)}</b><span>Lucro dos projetos (${delta(A.profit, B.profit)})</span></div>
+    <div class="tile"><b>${A.n}</b><span>Projetos (${delta(A.n, B.n)})</span></div><div class="tile"><b>${quoted.length ? Math.round(won.length / quoted.length * 100) : 0} %</b><span>Orçamentos ganhos (${won.length} de ${quoted.length})${quotedVal ? ' · ' + Math.round(wonVal / quotedVal * 100) + ' % em valor' : ''}</span></div></div>
+  <div class="card"><h2>Faturação por mês: ${y} vs ${py}</h2><div class="scroll"><table><thead><tr><th>Mês</th><th>${y}</th><th class="n">${y}</th><th>${py}</th><th class="n">${py}</th></tr></thead><tbody>
+    ${MN.map((n, m) => { const a = mon(y, m), b = mon(py, m); return `<tr><td>${n}</td><td style="width:30%">${bar(a.base, 'cur')}</td><td class="n">${eurS(a.base)}</td><td style="width:30%">${bar(b.base, 'prev')}</td><td class="n">${eurS(b.base)}</td></tr>`; }).join('')}</tbody></table></div></div>
+  <div class="card"><h2>Rentabilidade por cliente (${y})</h2>${clients.length ? `<div class="scroll"><table><thead><tr><th>Cliente</th><th class="n">Projetos</th><th class="n">Faturação</th><th class="n">Lucro</th><th class="n">Margem</th></tr></thead><tbody>
+    ${clients.map(c => `<tr><td><b>${esc(c.k)}</b></td><td class="n">${c.n}</td><td class="n">${eurS(c.base)}</td><td class="n">${eurS(c.profit)}</td><td class="n">${c.base ? (c.profit / c.base * 100).toFixed(1).replace('.', ',') : 0} %</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem projetos neste ano.</p>'}</div>
+  <div class="card"><h2>Equipamento que mais rende (${y})</h2>${itemRows.length ? `<div class="scroll"><table><thead><tr><th>Artigo</th><th class="n">Projetos</th><th class="n">Unidades</th><th class="n">Receita</th><th class="n">Compras registadas</th></tr></thead><tbody>
+    ${itemRows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="n">${r.n}</td><td class="n">${r.qty}</td><td class="n">${eurS(r.rev)}</td><td class="n">${r.buy ? eurS(r.buy) + ` <span class="note">(${(r.rev / r.buy).toFixed(1).replace('.', ',')}×)</span>` : '—'}</td></tr>`).join('')}</tbody></table></div><p class="note">Receita = valor das linhas do orçamento (antes do desconto). "×" compara a receita com o que foi comprado através de Compras.</p>` : '<p class="note">Sem material alugado neste ano.</p>'}</div>`;
+}
+document.addEventListener('change', e => { if (e.target.id === 'rep-year') { S.rYear = e.target.value; render(); } });
