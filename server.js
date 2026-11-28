@@ -1553,7 +1553,23 @@ async function api(req, res, url) {
     }
     if (method === 'DELETE') { admin(); db.prepare('DELETE FROM loans WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
-  if (parts[0] === 'alerts' && method === 'GET') { if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.'); return send(res, 200, alertsOf(me.role)); }
+  if (parts[0] === 'alerts') {   // alertas por utilizador; "dispensar" esconde-o até o texto mudar (ex.: o número de itens)
+    if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.');
+    db.exec('CREATE TABLE IF NOT EXISTS alert_dismissals(user_id INTEGER NOT NULL, key TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(user_id, key))');
+    const keyOf = a => sha((a.view || '') + '|' + (a.pid || '') + '|' + a.text).slice(0, 24);
+    if (method === 'GET') {
+      db.prepare('DELETE FROM alert_dismissals WHERE created_at<?').run(new Date(Date.now() - 90 * 864e5).toISOString());
+      const gone = new Set(db.prepare('SELECT key FROM alert_dismissals WHERE user_id=?').all(me.id).map(r => r.key));
+      return send(res, 200, alertsOf(me.role).map(a => ({ ...a, key: keyOf(a) })).filter(a => !gone.has(a.key)));
+    }
+    if (method === 'POST' && parts[1] === 'dismiss') {
+      const keys = Array.isArray(body.keys) ? body.keys : [body.key];
+      need(keys.length && keys.length <= 200 && keys.every(k => typeof k === 'string' && /^[0-9a-f]{24}$/.test(k)), 'Alerta inválido.');
+      for (const k of keys) db.prepare('INSERT OR IGNORE INTO alert_dismissals(user_id,key,created_at) VALUES(?,?,?)').run(me.id, k, new Date().toISOString());
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') { db.prepare('DELETE FROM alert_dismissals WHERE user_id=?').run(me.id); return send(res, 200, { ok: true }); }
+  }
   if (parts[0] === 'ical' && method === 'POST') {   // cria/renova (ou revoga) a ligação do calendário
     admin();
     const tok = body.enable === false ? '' : crypto.randomBytes(18).toString('base64url');

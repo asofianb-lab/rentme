@@ -142,7 +142,7 @@ function parseCsv(txt) {
 function alertsCard() {
   const al = S.alerts || [];
   if (!al.length) return '';
-  return `<div class="card" style="margin-bottom:16px"><h2>Alertas (${al.length})</h2><ul class="alerts" style="list-style:none;margin:0;padding:0">${al.slice(0, 12).map(a => `<li class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${a.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(a.text)}</span>${a.view === 'projetos' ? `<button class="btn ghost small" data-proj="${a.pid}">Ver</button>` : `<button class="btn ghost small" data-nav="${a.view}">Abrir</button>`}</li>`).join('')}</ul>${al.length > 12 ? `<p class="note">E mais ${al.length - 12}…</p>` : ''}</div>`;
+  return `<div class="card" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><h2>Alertas (${al.length})</h2><button class="btn ghost small" data-dismiss="${al.map(a => a.key).join(',')}">Dispensar todos</button></div><ul class="alerts" style="list-style:none;margin:0;padding:0">${al.slice(0, 12).map(a => `<li class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${a.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(a.text)}</span><span class="row" style="gap:6px;flex-wrap:nowrap">${a.view === 'projetos' ? `<button class="btn ghost small" data-proj="${a.pid}">Ver</button>` : `<button class="btn ghost small" data-nav="${a.view}">Abrir</button>`}<button class="btn ghost small" data-dismiss="${a.key}" title="Esconder este alerta" aria-label="Dispensar alerta">Dispensar</button></span></li>`).join('')}</ul>${al.length > 12 ? `<p class="note">E mais ${al.length - 12}…</p>` : ''}</div>`;
 }
 function viewProjects() {
   const p = S.projects.find(x => x.id === S.sel);

@@ -61,3 +61,9 @@ document.addEventListener('change', e => {
   const rate = box.querySelector('[data-e=rate]'); if (rate) emp.rate_day_cents = euros(rate.value) || 0;
   emp.contract = sel.value; render();
 });
+
+/* Dispensar alertas (um ou todos). */
+document.addEventListener('click', e => {
+  const d = e.target.closest?.('[data-dismiss]');
+  if (d) act(() => api('POST', '/api/alerts/dismiss', { keys: d.dataset.dismiss.split(',') }));
+});

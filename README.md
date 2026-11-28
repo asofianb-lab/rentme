@@ -228,3 +228,6 @@ Na ficha do colaborador (admin), "Tipo de pagamento" pode ser *Recibo verde* (va
 
 ### Valores por categoria de colaborador
 Cada categoria (Colaboradores → Categorias) tem "Pagamos por dia" e "Cobramos por dia". Ao alterar um valor, é aplicado a todos os colaboradores da categoria (o custo dos colaboradores a contrato continua a vir do salário). Colaboradores novos, sem valor próprio, herdam os da categoria; na ficha pode sempre ajustar um colaborador à parte.
+
+### Dispensar alertas
+Cada alerta (e "Dispensar todos") tem um botão **Dispensar**: fica escondido para esse utilizador. Se o alerta mudar (por exemplo, de 2 para 3 despesas por aprovar) volta a aparecer. O resumo diário por email não é afetado.
