@@ -225,3 +225,6 @@ Na ficha do colaborador (admin), "Tipo de pagamento" pode ser *Recibo verde* (va
 
 - **Prémios** (`/api/bonuses`): por colaborador e mês, com motivo e projeto opcional. Se ligado a um projeto, entra nos custos desse projeto ("Prémios da equipa").
 - **Financeiro → Colaboradores a contrato** (`/api/payroll?month=AAAA-MM`): custo fixo do mês, prémios, parte alocada a projetos (pela data de início do projeto) e custo sem projeto.
+
+### Valores por categoria de colaborador
+Cada categoria (Colaboradores → Categorias) tem "Pagamos por dia" e "Cobramos por dia". Ao alterar um valor, é aplicado a todos os colaboradores da categoria (o custo dos colaboradores a contrato continua a vir do salário). Colaboradores novos, sem valor próprio, herdam os da categoria; na ficha pode sempre ajustar um colaborador à parte.

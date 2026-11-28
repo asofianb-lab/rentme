@@ -733,7 +733,11 @@ function viewEmployees() {
   ${list.map(e => `<tr class="click" data-eshow="${e.id}" tabindex="0"><td><div class="row" style="flex-wrap:nowrap">${empAvatar(e)}<div><b>${esc(e.name)}</b>${e.contract === 'contrato' ? ' <span class="pill muted">Contrato</span>' : ''}<br><span class="note">${esc(e.role)}</span></div></div></td><td>${esc(S.empCats.find(c => c.id === e.category_id)?.name) || '—'}</td><td>${esc(e.phone) || '—'}</td><td>${esc(e.email) || '—'}</td>
     ${admin ? `<td class="n">${eur(e.cost_day_cents)}</td><td class="n">${eur(e.rate_day_cents)}</td><td class="n">${eur(e.rate_day_cents - e.cost_day_cents)}</td>` : ''}<td class="n">${nproj(e)}</td></tr>`).join('') || `<tr><td colspan="${admin ? 8 : 5}">Nenhum colaborador.</td></tr>`}</tbody></table></div>
   ${admin && S.eCats ? `<div class="card" style="margin-top:16px"><h2>Categorias</h2><p class="note">Agrupe a equipa por tipo de trabalho (técnico de som, luz, vídeo, motorista, produção…). A categoria aparece ao escolher a equipa de um projeto.</p>
-    <div class="row">${S.empCats.map(c => `<span class="row" data-ecat="${c.id}" style="gap:4px"><input data-ec="name" value="${esc(c.name)}" size="14" maxlength="60" aria-label="Nome da categoria"><span class="note">${c.employees}</span><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></span>`).join('') || '<span class="note">Ainda não há categorias.</span>'}</div>
+    <div class="scroll"><table><thead><tr><th>Categoria</th><th class="n">Colaboradores</th><th>Pagamos por dia (€)</th><th>Cobramos por dia (€)</th><th></th></tr></thead><tbody>
+    ${S.empCats.map(c => `<tr data-ecat="${c.id}"><td><input data-ec="name" value="${esc(c.name)}" size="18" maxlength="60" aria-label="Nome da categoria"></td><td class="n">${c.employees}</td>
+      <td><input data-ec="cost" class="num" type="number" min="0" step="0.01" value="${(c.cost_day_cents / 100).toFixed(2)}" aria-label="Valor pago por dia"></td><td><input data-ec="rate" class="num" type="number" min="0" step="0.01" value="${(c.rate_day_cents / 100).toFixed(2)}" aria-label="Valor cobrado por dia"></td>
+      <td><button class="btn ghost small danger" data-delecat="${c.id}" aria-label="Apagar ${esc(c.name)}">×</button></td></tr>`).join('') || '<tr><td colspan="5" class="note">Ainda não há categorias.</td></tr>'}</tbody></table></div>
+    <p class="note">Os valores da categoria aplicam-se a todos os colaboradores dela (exceto o custo dos que têm contrato de trabalho) e servem de valor por omissão para os novos. Pode sempre ajustar um colaborador à parte na sua ficha.</p>
     <div class="row" style="margin-top:12px"><input id="ec-new" placeholder="Nova categoria" maxlength="60" aria-label="Nova categoria"><button class="btn" data-act="addECat">Adicionar categoria</button></div></div>` : ''}
   ${admin && S.eNew ? `<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo colaborador</h2><div class="grid2">
     <label class="span2">Categoria${catSelect(F.category_id, 'id="e-cat"')}</label>
@@ -1220,7 +1224,12 @@ document.addEventListener('change', e => {
   if (el.id === 'e-catf') { S.eCat = el.value; return render(); }
   if (el.id === 'e-cat') { S.eForm.category_id = el.value; return; }
   const ecrow = el.closest('[data-ecat]');
-  if (ecrow) return act(() => api('PUT', `/api/employee-categories/${ecrow.dataset.ecat}`, { name: el.value }));
+  if (ecrow) {
+    const k = el.dataset.ec, c = S.empCats.find(x => x.id === +ecrow.dataset.ecat);
+    if (k === 'name') return act(() => api('PUT', `/api/employee-categories/${c.id}`, { name: el.value }));
+    if (c.employees && !confirm(`Aplicar este valor aos ${c.employees} colaboradores desta categoria?`)) return render();
+    return act(async () => { const r = await api('PUT', `/api/employee-categories/${c.id}`, { [k === 'cost' ? 'cost_day_cents' : 'rate_day_cents']: euros(el.value) || 0 }); toast(r.applied ? `Valor aplicado a ${r.applied} colaborador(es).` : 'Valor da categoria guardado.'); });
+  }
   const erow = el.closest('tr[data-emp]');
   if (erow) {
     const g = k => erow.querySelector(`[data-e=${k}]`).value;

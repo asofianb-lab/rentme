@@ -95,6 +95,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, project_id 
 CREATE INDEX IF NOT EXISTS expenses_project ON expenses(project_id);`);
 /* Categorias de colaboradores (ex.: Técnico de som, Motorista). */
 db.exec("CREATE TABLE IF NOT EXISTS employee_categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
+for (const c of ['cost_day_cents', 'rate_day_cents']) if (!db.prepare('PRAGMA table_info(employee_categories)').all().some(x => x.name === c)) db.exec(`ALTER TABLE employee_categories ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`);
 if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'category_id')) db.exec('ALTER TABLE employees ADD COLUMN category_id INTEGER');
 /* Código postal e localidade (necessários para faturação) e id do cliente no Moloni. */
 for (const [c, d] of [['zip', "TEXT NOT NULL DEFAULT ''"], ['city', "TEXT NOT NULL DEFAULT ''"], ['moloni_id', 'INTEGER']])
@@ -2261,15 +2262,24 @@ async function api(req, res, url) {
 
   if (parts[0] === 'employee-categories') {
     const id = +parts[1];
-    if (method === 'GET') return send(res, 200, db.prepare('SELECT c.id, c.name, (SELECT COUNT(*) FROM employees e WHERE e.category_id=c.id) AS employees FROM employee_categories c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT c.id, c.name, c.cost_day_cents, c.rate_day_cents, (SELECT COUNT(*) FROM employees e WHERE e.category_id=c.id) AS employees FROM employee_categories c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
     admin();
     const name = () => { need(str(body.name, 60), 'Indique o nome da categoria (até 60 letras).'); return body.name.trim(); };
     try {
-      if (method === 'POST') return send(res, 201, { id: Number(db.prepare('INSERT INTO employee_categories(name) VALUES(?)').run(name()).lastInsertRowid) });
+      const money = k => { const v = body[k] ?? 0; need(int(v, 0, 1e8), 'Valor inválido.'); return v; };
+      if (method === 'POST') return send(res, 201, { id: Number(db.prepare('INSERT INTO employee_categories(name,cost_day_cents,rate_day_cents) VALUES(?,?,?)').run(name(), money('cost_day_cents'), money('rate_day_cents')).lastInsertRowid) });
       if (method === 'PUT') {
-        const r = db.prepare('UPDATE employee_categories SET name=? WHERE id=?').run(name(), id);
-        if (!r.changes) throw new HttpError(404, 'Categoria não encontrada.');
-        return send(res, 200, { ok: true });
+        const cat = db.prepare('SELECT * FROM employee_categories WHERE id=?').get(id);
+        if (!cat) throw new HttpError(404, 'Categoria não encontrada.');
+        if (body.name !== undefined) db.prepare('UPDATE employee_categories SET name=? WHERE id=?').run(name(), id);
+        let applied = 0;
+        if (body.cost_day_cents !== undefined || body.rate_day_cents !== undefined) {   // valores da categoria: aplicam-se a todos os colaboradores dela
+          const cost = body.cost_day_cents !== undefined ? money('cost_day_cents') : cat.cost_day_cents, rate = body.rate_day_cents !== undefined ? money('rate_day_cents') : cat.rate_day_cents;
+          db.prepare('UPDATE employee_categories SET cost_day_cents=?, rate_day_cents=? WHERE id=?').run(cost, rate, id);
+          if (body.cost_day_cents !== undefined) applied = db.prepare("UPDATE employees SET cost_day_cents=? WHERE category_id=? AND contract<>'contrato'").run(cost, id).changes;   // contratados têm o custo calculado do salário
+          if (body.rate_day_cents !== undefined) applied = Math.max(applied, db.prepare('UPDATE employees SET rate_day_cents=? WHERE category_id=?').run(rate, id).changes);
+        }
+        return send(res, 200, { ok: true, applied });
       }
       if (method === 'DELETE') {
         db.prepare('UPDATE employees SET category_id=NULL WHERE category_id=?').run(id);   // os colaboradores ficam sem categoria
@@ -2350,12 +2360,14 @@ async function api(req, res, url) {
       need(['recibo', 'contrato'].includes(contract), 'Tipo de contrato inválido.');
       need(int(salary, 0, 1e8) && int(chg, 0, 10000) && int(wd, 1, 31), 'Verifique o salário, os encargos e os dias úteis.');
       if (contract === 'contrato') need(salary > 0, 'Indique o salário mensal.');
-      const cost = contract === 'contrato' ? Math.round(salary * (1 + chg / 10000) / wd) : body.cost_day_cents;
-      need(str(body.name) && int(cost) && int(body.rate_day_cents), 'Indique nome, valor pago por dia e valor cobrado por dia.');
+      const catRow = body.category_id ? db.prepare('SELECT cost_day_cents, rate_day_cents FROM employee_categories WHERE id=?').get(body.category_id) : null;   // sem valor próprio: usa o da categoria
+      const cost = contract === 'contrato' ? Math.round(salary * (1 + chg / 10000) / wd) : (body.cost_day_cents || catRow?.cost_day_cents || 0);
+      const rate = body.rate_day_cents || catRow?.rate_day_cents || 0;
+      need(str(body.name) && int(cost) && int(rate), 'Indique nome, valor pago por dia e valor cobrado por dia.');
       const o = (f, n = 200) => String(body[f] ?? '').slice(0, n);
       const cat = body.category_id ?? null;
       need(cat === null || (int(cat, 1) && db.prepare('SELECT 1 FROM employee_categories WHERE id=?').get(cat)), 'Categoria inválida.');
-      return [body.name.trim(), o('role'), o('phone'), o('email'), cost, body.rate_day_cents, o('notes', 1000), cat, contract, salary, chg, wd];
+      return [body.name.trim(), o('role'), o('phone'), o('email'), cost, rate, o('notes', 1000), cat, contract, salary, chg, wd];
     };
     const cols = 'name,role,phone,email,cost_day_cents,rate_day_cents,notes,category_id,contract,salary_cents,charges_bp,work_days';
     if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO employees(${cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
