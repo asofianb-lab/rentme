@@ -62,6 +62,8 @@ async function load() {
 const ICONS = {
   projetos: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
   fornecedores: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
+  compras: '<path d="M6 6h15l-2 9H8zM6 6L5 3H2M9 20h.01M18 20h.01"/>',
+  financeiro: '<path d="M3 20h18M6 16v-5M11 16V6M16 16v-8M21 16v-3"/>',
   clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .8 3.5 2.7 3.5 5.5"/>',
   inventario: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
   disponibilidade: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -105,9 +107,9 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]];
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras']]]] : []);
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, financeiro: viewFinance, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
@@ -122,9 +124,6 @@ function viewProjects() {
   const head = `<div class="head"><div><h1>Projetos</h1><p>Eventos, material reservado e orçamentos.</p></div><button class="btn" data-act="newProj">Novo projeto</button></div>
   <div class="tiles">
     <div class="tile"><b>${live.length}</b><span>Projetos ativos</span></div>
-    <div class="tile"><b>${eur(sum(S.projects.filter(x => x.status === 'Confirmado')))}</b><span>Confirmado (c/ IVA)</span></div>
-    <div class="tile"><b>${eur(sum(S.projects.filter(x => x.status === 'Efetuado')))}</b><span>Efetuado (c/ IVA)</span></div>
-    <div class="tile"><b>${eur(sum(live))}</b><span>Em pipeline (c/ IVA)</span></div>
     <div class="tile"><b>${S.projects.reduce((s, x) => s + x.conflicts.length, 0)}</b><span>Conflitos de stock</span></div></div>`;
   const shown = S.projects.filter(x => !S.stFilter || x.status === S.stFilter);
   const list = `<div class="card"><h2>Lista</h2><div class="tools"><select id="st-filter" aria-label="Filtrar por estado"><option value="">Todos os estados</option>${statuses.map(s => `<option ${s === S.stFilter ? 'selected' : ''}>${s}</option>`).join('')}</select></div><div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total</th></tr></thead><tbody>

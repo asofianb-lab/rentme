@@ -1,0 +1,118 @@
+'use strict';
+/* Financeiro (só administradores): faturação, custos, lucro, estado de pagamento dos clientes e pendentes (despesas e pagamentos a colaboradores). */
+S.fFilter = { status: '', pay: '', year: '' }; S.purchases = []; S.pNew = false; S.pForm = null;
+const PAY = { 'por faturar': 'Por faturar', 'faturado': 'Faturado', 'pago': 'Pago' };
+const payPill = s => `<span class="pill ${s === 'pago' ? 'good' : s === 'faturado' ? 'warn' : 'muted'}">${PAY[s] || s}</span>`;
+const finRow = p => ({ p, base: p.totals.base, total: p.totals.total, cost: p.totals.base - p.totals.profit, profit: p.totals.profit, margin: p.totals.margin_pct });
+
+function viewFinance() {
+  const f = S.fFilter, rows = S.projects.filter(p => p.status !== 'Cancelado').map(finRow);
+  const years = [...new Set(rows.map(r => r.p.start.slice(0, 4)))].sort().reverse();
+  const shown = rows.filter(r => (!f.status || r.p.status === f.status) && (!f.pay || r.p.pay_status === f.pay) && (!f.year || r.p.start.startsWith(f.year)));
+  const sum = (list, k) => list.reduce((s, r) => s + r[k], 0);
+  const firm = shown.filter(r => ['Confirmado', 'Efetuado'].includes(r.p.status));
+  const toBill = firm.filter(r => r.p.pay_status === 'por faturar'), billed = firm.filter(r => r.p.pay_status === 'faturado'), paid = firm.filter(r => r.p.pay_status === 'pago');
+  const exPend = S.expenses.filter(x => x.status === 'pendente'), exToPay = S.expenses.filter(x => x.status === 'aprovada' && !x.reimbursed);
+  const rcPend = S.receipts.filter(r => r.status === 'enviado');
+  const buys = (S.purchases || []).filter(b => !f.year || b.bought_on.startsWith(f.year)), buyTotal = buys.reduce((s, b) => s + b.qty * b.unit_cents, 0);
+  const months = {};
+  firm.forEach(r => { const m = r.p.start.slice(0, 7); (months[m] ||= { base: 0, cost: 0, profit: 0, n: 0, buy: 0 }); months[m].base += r.base; months[m].cost += r.cost; months[m].profit += r.profit; months[m].n++; });
+  buys.forEach(b => { const m = b.bought_on.slice(0, 7); (months[m] ||= { base: 0, cost: 0, profit: 0, n: 0, buy: 0 }); months[m].buy += b.qty * b.unit_cents; });
+  const mname = m => new Date(m + '-01T00:00:00Z').toLocaleDateString('pt-PT', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `<div class="head"><div><h1>Financeiro</h1><p>Faturação, custos, lucro e pagamentos. Valores com IVA, exceto custos e lucro (sem IVA).</p></div><button class="btn ghost" data-fact2="csv">Exportar CSV</button></div>
+  <div class="tiles">
+    <div class="tile"><b>${eur(sum(firm, 'total'))}</b><span>Confirmado + efetuado (c/ IVA)</span></div>
+    <div class="tile"><b>${eur(sum(shown.filter(r => !['Cancelado'].includes(r.p.status)), 'total'))}</b><span>Em pipeline, inclui rascunhos (c/ IVA)</span></div>
+    <div class="tile"><b>${eur(sum(toBill, 'total'))}</b><span>Por faturar (${toBill.length})</span></div>
+    <div class="tile"><b>${eur(sum(billed, 'total'))}</b><span>A receber, faturado (${billed.length})</span></div>
+    <div class="tile"><b>${eur(sum(paid, 'total'))}</b><span>Recebido (${paid.length})</span></div>
+    <div class="tile"><b>${eur(sum(firm, 'profit'))}</b><span>Lucro dos projetos (s/ IVA)</span></div>
+    <div class="tile"><b>${eur(buyTotal)}</b><span>Compras de material (s/ IVA)</span></div>
+    <div class="tile"><b class="${sum(firm, 'profit') - buyTotal < 0 ? 'bad' : ''}">${eur(sum(firm, 'profit') - buyTotal)}</b><span>Lucro líquido (após compras)</span></div></div>
+  <div class="card"><h2>A tratar</h2><div class="tiles">
+    <button class="tile click" data-nav="despesas"><b>${exPend.length}</b><span>Despesas por aprovar (${eur(exPend.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
+    <button class="tile click" data-nav="despesas"><b>${exToPay.length}</b><span>Despesas aprovadas por reembolsar (${eur(exToPay.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
+    <button class="tile click" data-nav="recibos"><b>${rcPend.length}</b><span>Recibos de colaboradores por pagar (${eur(rcPend.reduce((s, r) => s + r.declared_cents, 0))})</span></button></div></div>
+  <div class="card"><h2>Projetos</h2><div class="tools">
+    <select id="fin-status" aria-label="Estado"><option value="">Todos os estados</option>${STATUSES_UI.filter(s => s !== 'Cancelado').map(s => `<option ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+    <select id="fin-pay" aria-label="Pagamento"><option value="">Todos os pagamentos</option>${Object.entries(PAY).map(([k, v]) => `<option value="${k}" ${f.pay === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <select id="fin-year" aria-label="Ano"><option value="">Todos os anos</option>${years.map(y => `<option ${f.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
+    <div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total c/ IVA</th><th class="n">Custos</th><th class="n">Lucro</th><th class="n">Margem</th><th>Pagamento</th><th>Fatura</th></tr></thead><tbody>
+    ${shown.map(r => `<tr data-fin="${r.p.id}"><td class="click" data-cproj="${r.p.id}" tabindex="0"><b>${esc(r.p.name)}</b><br><span class="note">${esc(r.p.client)}</span></td><td>${fmt(r.p.start)} – ${fmt(r.p.end)}</td><td><span class="pill muted">${esc(r.p.status)}</span></td>
+      <td class="n">${eur(r.total)}</td><td class="n">${eur(r.cost)}</td><td class="n"><b class="${r.profit < 0 ? 'bad' : ''}">${eur(r.profit)}</b></td><td class="n">${String(r.margin).replace('.', ',')} %</td>
+      <td><select data-fin-pay aria-label="Pagamento de ${esc(r.p.name)}">${Object.entries(PAY).map(([k, v]) => `<option value="${k}" ${r.p.pay_status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>${r.p.pay_status === 'pago' ? `<br><span class="note">em ${fmt(r.p.paid_at)}</span>` : ''}</td>
+      <td><input data-fin-ref value="${esc(r.p.invoice_ref)}" placeholder="Nº da fatura" maxlength="60" size="12" aria-label="Fatura de ${esc(r.p.name)}">${r.p.moloni_export ? `<br><span class="note">Orçamento Moloni ${esc(r.p.moloni_export.number)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="9">Nenhum projeto.</td></tr>'}</tbody>
+    ${shown.length ? `<tfoot><tr><th colspan="3">Total (${shown.length})</th><th class="n">${eur(sum(shown, 'total'))}</th><th class="n">${eur(sum(shown, 'cost'))}</th><th class="n">${eur(sum(shown, 'profit'))}</th><th colspan="3"></th></tr></tfoot>` : ''}</table></div>
+    <p class="note">Escolha "Pago" quando o cliente liquidar; a data de hoje fica registada. Lucro dos projetos = faturação sem IVA menos custos de material externo, colaboradores, deslocações e despesas.</p></div>
+  <div class="card"><h2>Por mês (projetos confirmados e efetuados pela data de início; compras pela data da compra)</h2>${Object.keys(months).length ? `<div class="scroll"><table><thead><tr><th>Mês</th><th class="n">Projetos</th><th class="n">Faturação s/ IVA</th><th class="n">Custos</th><th class="n">Lucro projetos</th><th class="n">Compras</th><th class="n">Lucro líquido</th></tr></thead><tbody>
+    ${Object.keys(months).sort().reverse().map(m => `<tr><td>${mname(m).replace(/^./, c => c.toUpperCase())}</td><td class="n">${months[m].n}</td><td class="n">${eur(months[m].base)}</td><td class="n">${eur(months[m].cost)}</td><td class="n">${eur(months[m].profit)}</td><td class="n">${eur(months[m].buy)}</td><td class="n"><b>${eur(months[m].profit - months[m].buy)}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem projetos confirmados ou compras.</p>'}</div>`;
+}
+const STATUSES_UI = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
+
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.id === 'fin-status') { S.fFilter.status = el.value; return render(); }
+  if (el.id === 'fin-pay') { S.fFilter.pay = el.value; return render(); }
+  if (el.id === 'fin-year') { S.fFilter.year = el.value; return render(); }
+  const tr = el.closest?.('tr[data-fin]');
+  if (tr && (el.matches('[data-fin-pay]') || el.matches('[data-fin-ref]'))) {
+    return act(() => api('PUT', `/api/finance/projects/${tr.dataset.fin}`, { pay_status: tr.querySelector('[data-fin-pay]').value, invoice_ref: tr.querySelector('[data-fin-ref]').value }));
+  }
+});
+document.addEventListener('click', e => {
+  if (e.target.closest?.('[data-fact2=csv]')) {
+    const f = S.fFilter, q = v => `"${String(v ?? '').replace(/"/g, '""')}"`, n = c => (c / 100).toFixed(2).replace('.', ',');
+    const rows = S.projects.filter(p => p.status !== 'Cancelado' && (!f.status || p.status === f.status) && (!f.pay || p.pay_status === f.pay) && (!f.year || p.start.startsWith(f.year)));
+    const csv = ['Projeto;Cliente;Início;Fim;Estado;Base s/ IVA;Total c/ IVA;Custos;Lucro;Pagamento;Fatura;Pago em']
+      .concat(rows.map(p => [q(p.name), q(p.client), p.start, p.end, q(p.status), n(p.totals.base), n(p.totals.total), n(p.totals.base - p.totals.profit), n(p.totals.profit), q(PAY[p.pay_status]), q(p.invoice_ref), p.paid_at || ''].join(';'))).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' })); a.download = 'financeiro.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+});
+
+/* ---------- Compras ---------- */
+const pBlank = () => ({ supplier_id: '', item_id: '', new_name: '', category_id: '', price: '', qty: '1', unit: '', bought_on: todayIso(), invoice_ref: '', notes: '', warehouse_id: '' });
+function viewPurchases() {
+  const F = S.pForm || (S.pForm = pBlank()), list = S.purchases || [], tot = list.reduce((s, b) => s + b.qty * b.unit_cents, 0);
+  const ints = S.warehouses.filter(w => !w.external), sup = S.warehouses.filter(w => w.external);
+  const simple = S.items.filter(i => i.kind === 'simple');
+  const cats = [...new Set(S.categories.map(c => c))];
+  return `<div class="head"><div><h1>Compras</h1><p>Material comprado a fornecedores. Entra automaticamente no inventário e o custo reduz o lucro no Financeiro.</p></div><button class="btn" data-pact="new">Registar compra</button></div>
+  <div class="tiles"><div class="tile"><b>${list.length}</b><span>Compras</span></div><div class="tile"><b>${eur(tot)}</b><span>Total gasto (s/ IVA)</span></div><div class="tile"><b>${eur(Math.round(tot * 1.23))}</b><span>Total (c/ IVA 23 %)</span></div></div>
+  ${S.pNew ? `<div class="card"><h2>Nova compra</h2><div class="grid2">
+    <label>Fornecedor<select id="p-supplier"><option value="">— Sem fornecedor —</option>${sup.map(w => `<option value="${w.id}" ${+F.supplier_id === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+    <label>Data da compra<input id="p-date" type="date" value="${esc(F.bought_on)}"></label>
+    <label class="span2">Artigo<select id="p-item"><option value="">➕ Novo artigo no inventário</option>${simple.map(i => `<option value="${i.id}" ${+F.item_id === i.id ? 'selected' : ''}>${esc(i.cat)} · ${esc(i.name)}</option>`).join('')}</select></label>
+    ${F.item_id ? '' : `<label>Nome do novo artigo<input id="p-name" value="${esc(F.new_name)}" maxlength="120"></label>
+    <label>Categoria<select id="p-cat"><option value="">— Escolha —</option>${S.categories.map(c => `<option value="${c.id}" ${+F.category_id === c.id ? 'selected' : ''}>${esc(c.path || c.name)}</option>`).join('')}</select></label>
+    <label>Preço de aluguer por dia (s/ IVA) €<input id="p-price" type="number" min="0" step="0.01" value="${esc(F.price)}"></label>`}
+    <label>Quantidade<input id="p-qty" type="number" min="1" step="1" value="${esc(F.qty)}"></label>
+    <label>Preço unitário de compra (s/ IVA) €<input id="p-unit" type="number" min="0" step="0.01" value="${esc(F.unit)}"></label>
+    <label>Armazém de destino<select id="p-wh">${ints.map(w => `<option value="${w.id}" ${+F.warehouse_id === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+    <label>Nº da fatura<input id="p-ref" value="${esc(F.invoice_ref)}" maxlength="60"></label>
+    <label class="span2">Notas<input id="p-notes" value="${esc(F.notes)}" maxlength="500"></label></div>
+    <p class="note">Total: <b>${eur(Math.round((parseFloat(String(F.qty).replace(',', '.')) || 0) * (parseFloat(String(F.unit).replace(',', '.')) || 0) * 100))}</b> sem IVA.</p>
+    <div class="row"><button class="btn" data-pact="add">Registar e adicionar ao inventário</button><button class="btn ghost" data-pact="cancel">Cancelar</button></div></div>` : ''}
+  <div class="card"><h2>Histórico de compras</h2>${list.length ? `<div class="scroll"><table><thead><tr><th>Data</th><th>Artigo</th><th>Fornecedor</th><th>Fatura</th><th class="n">Qtd.</th><th class="n">Unitário</th><th class="n">Total s/ IVA</th><th></th></tr></thead><tbody>
+    ${list.map(b => `<tr><td>${fmt(b.bought_on)}</td><td><b>${esc(b.item_name)}</b>${b.notes ? `<br><span class="note">${esc(b.notes)}</span>` : ''}</td><td>${esc(b.supplier || '—')}</td><td>${esc(b.invoice_ref) || '—'}</td><td class="n">${b.qty}</td><td class="n">${eur(b.unit_cents)}</td><td class="n"><b>${eur(b.qty * b.unit_cents)}</b></td><td><button class="btn ghost small danger" data-pact="del" data-id="${b.id}">Anular</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há compras registadas.</p>'}</div>`;
+}
+const pVal = v => Math.round(parseFloat(String(v).replace(',', '.')) * 100);
+document.addEventListener('input', e => {
+  const m = { 'p-name': 'new_name', 'p-price': 'price', 'p-qty': 'qty', 'p-unit': 'unit', 'p-ref': 'invoice_ref', 'p-notes': 'notes', 'p-date': 'bought_on' }[e.target.id];
+  if (m && S.pForm) S.pForm[m] = e.target.value;
+});
+document.addEventListener('change', e => {
+  const m = { 'p-supplier': 'supplier_id', 'p-item': 'item_id', 'p-cat': 'category_id', 'p-wh': 'warehouse_id' }[e.target.id];
+  if (m && S.pForm) { S.pForm[m] = e.target.value; render(); }
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('[data-pact]'); if (!b) return;
+  const a = b.dataset.pact, F = S.pForm || (S.pForm = pBlank());
+  if (a === 'new') { S.pNew = true; S.pForm = pBlank(); S.pForm.warehouse_id = String((S.warehouses.find(w => !w.external) || {}).id || ''); render(); }
+  else if (a === 'cancel') { S.pNew = false; render(); }
+  else if (a === 'add') act(async () => {
+    const body = { supplier_id: +F.supplier_id || null, bought_on: F.bought_on, qty: Math.round(parseFloat(String(F.qty).replace(',', '.'))), unit_cents: pVal(F.unit), warehouse_id: +F.warehouse_id, invoice_ref: F.invoice_ref, notes: F.notes };
+    if (F.item_id) body.item_id = +F.item_id; else { body.new_name = F.new_name; body.category_id = +F.category_id; body.price_cents = F.price === '' ? 0 : pVal(F.price); }
+    await api('POST', '/api/purchases', body); S.pNew = false; S.pForm = null; toast('Compra registada e stock atualizado.');
+  });
+  else if (a === 'del') { if (confirm('Anular esta compra? O stock comprado será retirado do inventário.')) act(async () => { await api('DELETE', '/api/purchases/' + b.dataset.id); toast('Compra anulada.'); }); }
+});

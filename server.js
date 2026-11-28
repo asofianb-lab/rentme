@@ -299,9 +299,13 @@ function initSchema2() {
     }
     db.prepare("INSERT INTO settings(key,value) VALUES('partners_to_suppliers','1')").run();
   }
+  /* Financeiro: estado do pagamento do cliente (por faturar, faturado, pago), referência da fatura e data de pagamento. */
+  for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
+    if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_files(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL,
     size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', visible_crew INTEGER NOT NULL DEFAULT 1, share_token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS project_files_project ON project_files(project_id);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL, item_name TEXT NOT NULL, warehouse_id INTEGER, qty INTEGER NOT NULL CHECK(qty>0), unit_cents INTEGER NOT NULL CHECK(unit_cents>=0), bought_on TEXT NOT NULL, invoice_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -2012,6 +2016,64 @@ async function api(req, res, url) {
       return send(res, 200, fullProject(getProject(id)));
     }
     if (method === 'DELETE') { db.prepare('DELETE FROM projects WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+  }
+  if (parts[0] === 'purchases') {
+    admin();
+    const id = +parts[1];
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT p.*, w.name AS supplier FROM purchases p LEFT JOIN warehouses w ON w.id=p.supplier_id ORDER BY p.bought_on DESC, p.id DESC').all());
+    if (method === 'POST') {
+      need(int(body.qty, 1, 1000000) && int(body.unit_cents, 0, 100000000), 'Indique a quantidade e o preço unitário.');
+      need(isDate(body.bought_on), 'Data inválida.');
+      const ref = body.invoice_ref ?? '', notes = body.notes ?? '';
+      need(typeof ref === 'string' && ref.length <= 60 && typeof notes === 'string' && notes.length <= 500, 'Texto demasiado longo.');
+      if (body.supplier_id) need(db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=1').get(body.supplier_id), 'Fornecedor inválido.');
+      const ints = internalIds(), wid = body.warehouse_id ?? ints[0];
+      need(ints.includes(wid), 'Armazém inválido.');
+      return send(res, 201, { id: mutate(0, () => {
+        let itemId = body.item_id, name;
+        if (itemId) {
+          const it = db.prepare('SELECT * FROM items WHERE id=?').get(itemId);
+          need(it && it.kind === 'simple', 'Só é possível comprar artigos simples.');
+          name = it.name;
+        } else {
+          need(str(body.new_name, 120) && int(body.category_id, 1) && db.prepare('SELECT 1 FROM categories WHERE id=?').get(body.category_id), 'Escolha um artigo existente ou indique nome e categoria do novo artigo.');
+          need(int(body.price_cents ?? 0, 0, 100000000), 'Preço de aluguer inválido.');
+          name = body.new_name.trim();
+          itemId = Number(db.prepare("INSERT INTO items(name,cat,category_id,qty,price_cents,kind,cost_cents,day_rule,day_extra) VALUES(?,?,?,0,?,'simple',?,'',1)").run(name, '', body.category_id, body.price_cents ?? 0, body.unit_cents).lastInsertRowid);
+        }
+        db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(itemId, wid, body.qty);
+        db.prepare('UPDATE items SET qty=qty+? WHERE id=?').run(body.qty, itemId);
+        return Number(db.prepare('INSERT INTO purchases(supplier_id,item_id,item_name,warehouse_id,qty,unit_cents,bought_on,invoice_ref,notes) VALUES(?,?,?,?,?,?,?,?,?)').run(body.supplier_id || null, itemId, name, wid, body.qty, body.unit_cents, body.bought_on, ref.trim(), notes.trim()).lastInsertRowid);
+      }) });
+    }
+    if (method === 'DELETE' && id) {
+      const pu = db.prepare('SELECT * FROM purchases WHERE id=?').get(id);
+      if (!pu) throw new HttpError(404, 'Compra não encontrada.');
+      mutate(0, () => {   // reverte a entrada em stock, se o artigo ainda existir e houver unidades livres
+        if (pu.item_id && db.prepare('SELECT 1 FROM items WHERE id=?').get(pu.item_id)) {
+          const cur = stockIn(pu.item_id, pu.warehouse_id);
+          if (cur < pu.qty) throw new HttpError(409, 'O stock deste artigo já foi reduzido; não é possível anular a compra.');
+          if (cur === pu.qty) db.prepare('DELETE FROM item_stock WHERE item_id=? AND warehouse_id=?').run(pu.item_id, pu.warehouse_id);
+          else db.prepare('UPDATE item_stock SET qty=qty-? WHERE item_id=? AND warehouse_id=?').run(pu.qty, pu.item_id, pu.warehouse_id);
+          db.prepare('UPDATE items SET qty=qty-? WHERE id=?').run(pu.qty, pu.item_id);
+          const it = db.prepare('SELECT * FROM items WHERE id=?').get(pu.item_id);
+          if (usableIn(it, pu.warehouse_id) < 0) throw new HttpError(409, 'Há unidades deste artigo em caixas; não é possível anular a compra.');
+          for (const p of db.prepare("SELECT * FROM projects WHERE status IN ('Confirmado','Efetuado')").all()) { const c = conflictsOf({ ...p }); if (c.length) throw new HttpError(409, `Anular a compra deixaria o projeto "${p.name}" sem material.`); }
+        }
+        db.prepare('DELETE FROM purchases WHERE id=?').run(id);
+      });
+      return send(res, 200, { ok: true });
+    }
+  }
+  if (parts[0] === 'finance' && parts[1] === 'projects' && parts[2] && method === 'PUT') {   // estado do pagamento do cliente (só administradores)
+    admin();
+    const id = +parts[2], p = getProject(id); if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+    const st = body.pay_status ?? p.pay_status, ref = body.invoice_ref ?? p.invoice_ref;
+    need(['por faturar', 'faturado', 'pago'].includes(st) && typeof ref === 'string' && ref.length <= 60, 'Estado de pagamento inválido.');
+    let paid = body.paid_at === undefined ? p.paid_at : body.paid_at;
+    if (st === 'pago') { paid = paid || new Date().toISOString().slice(0, 10); need(isDate(paid), 'Data de pagamento inválida.'); } else paid = null;
+    db.prepare('UPDATE projects SET pay_status=?, invoice_ref=?, paid_at=? WHERE id=?').run(st, ref.trim(), paid, id);
+    return send(res, 200, { ok: true });
   }
 
   if (parts[0] === 'users') {

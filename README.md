@@ -159,3 +159,8 @@ O menu **Fornecedores** lista as empresas externas (subaluguer e trabalhos feito
 ## Google Maps
 
 No projeto, o **Local do serviço** mostra o mapa incorporado e as ligações "Abrir no Google Maps" e "Como chegar" (também para os colaboradores). Não precisa de chave. Para escrever o local com sugestões do Google (Places), defina no Railway a variável `GOOGLE_MAPS_KEY` com uma chave da Google Maps Platform (Maps JavaScript API + Places API ativas, restrita ao seu domínio); aparece então o campo "Procurar no Google Maps" no projeto.
+
+## Financeiro e Compras (só administradores)
+
+- **Financeiro**: faturação confirmada/efetuada, pipeline, por faturar, a receber e recebido; custos, lucro e margem por projeto; estado de pagamento (por faturar / faturado / pago), nº da fatura e data de pagamento; resumo mensal; pendentes (despesas e recibos); exportação CSV. As somas de valores já não aparecem em Projetos.
+- **Compras**: registo de material comprado a fornecedores (existente ou novo artigo). Entra automaticamente no stock do armazém escolhido e o custo (s/ IVA) é deduzido do lucro no Financeiro ("Lucro líquido"). Anular uma compra retira o stock, se ainda estiver livre.

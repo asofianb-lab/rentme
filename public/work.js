@@ -7,6 +7,7 @@ S.expenses = []; S.receipts = []; S.myWork = { linked: false, rows: [] }; S.myPr
 async function loadWork() {
   const [ex, rc] = await Promise.all([api('GET', '/api/expenses'), api('GET', '/api/receipts')]);
   S.expenses = ex; S.receipts = rc;
+  S.purchases = S.me.role === 'admin' ? await api('GET', '/api/purchases') : [];
   if (S.me.role === 'funcionario') { S.myProjects = await api('GET', '/api/my-projects'); S.myWork = await api('GET', '/api/my-work'); }
 }
 const pendingWork = () => S.me.role === 'admin' ? S.expenses.filter(x => x.status === 'pendente').length + S.receipts.filter(r => r.status === 'enviado').length : 0;
