@@ -751,7 +751,11 @@ function portalBlock(p) {
   const url = p.portal_token ? `${location.origin}/c/${S.me.slug}/${p.portal_token}` : '';
   return `<div class="card"><h2>Portal do cliente</h2><p class="note">Ligação para o cliente ver o orçamento, aprovar online e acompanhar o estado do pagamento, sem iniciar sessão.</p>
     ${p.approved_at ? `<div class="ok">✔ Aprovado online por ${esc(p.approved_by)} em ${fmt(p.approved_at.slice(0, 10))}</div>` : ''}
-    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="portal" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="portal" data-on="1">Criar ligação do portal</button>'}</div>`;
+    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="portal" data-on="0">Revogar</button></div>
+      <div class="grid2" style="margin-top:10px"><label>Email do cliente<input id="pt-email" type="email" value="${esc(S.ptEmail ?? p.client_info?.email ?? '')}" maxlength="200" placeholder="cliente@empresa.pt"></label>
+      <label>Telemóvel / WhatsApp<input id="pt-phone" type="tel" value="${esc(S.ptPhone ?? p.client_info?.phone ?? '')}" maxlength="40" placeholder="912 345 678"></label></div>
+      <div class="row" style="margin-top:8px"><button class="btn small" data-act="portalMail" ${S.mail.configured ? '' : 'disabled title="O envio de email não está configurado no servidor"'}>Enviar por email</button><button class="btn ghost small" data-act="portalWa">Enviar por WhatsApp</button></div>
+      <p class="note">O email sai do servidor com a ligação. O WhatsApp abre a conversa com a mensagem pronta; basta carregar em enviar.</p>` : '<button class="btn" data-act="portal" data-on="1">Criar ligação do portal</button>'}</div>`;
 }
 function viewUsers() {
   const C = S.co || {};
@@ -1038,6 +1042,14 @@ document.addEventListener('click', e => {
   if (t.dataset.deluser) { if (confirm('Apagar este utilizador?')) act(() => api('DELETE', `/api/users/${t.dataset.deluser}`)); return; }
   ({
     portal: () => act(async () => { await api('POST', `/api/projects/${S.sel}/portal`, { enable: t.dataset.on === '1' }); }),
+    portalMail: () => { const to = (document.getElementById('pt-email')?.value || '').trim(); S.ptEmail = to; return act(async () => { await api('POST', `/api/projects/${S.sel}/portal-send`, { to, origin: location.origin }); toast('Ligação enviada para ' + to + '.'); }); },
+    portalWa: () => {
+      const p = S.projects.find(x => x.id === S.sel) || {}, raw = (document.getElementById('pt-phone')?.value || '').trim(); S.ptPhone = raw;
+      let d = raw.replace(/[^\d+]/g, ''); if (d.startsWith('+')) d = d.slice(1); else if (d.startsWith('00')) d = d.slice(2); else if (d.length === 9) d = '351' + d;
+      if (d.length < 10) return toast('Indique um número de telemóvel válido (ex.: 912 345 678).');
+      const url = `${location.origin}/c/${S.me.slug}/${p.portal_token}`;
+      window.open(`https://wa.me/${d}?text=${encodeURIComponent(`Olá! Pode ver o orçamento "${p.name}" e aprová-lo online aqui: ${url}`)}`, '_blank', 'noopener');
+    },
     copyPortal: () => { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); },
     ical: () => act(async () => { S.ical = (await api('POST', '/api/ical', { enable: t.dataset.on === '1' })).token; }),
     importCsv: () => act(async () => {

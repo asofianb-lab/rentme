@@ -171,6 +171,9 @@ Na ficha de cada artista há "Ficheiros do artista" (contratos, riders, fotos, p
 
 ## Portal do cliente, IBAN e condições
 
+
+Envio da ligação: no bloco "Portal do cliente" do projeto, o email e o telemóvel do cliente vêm preenchidos da ficha. "Enviar por email" envia a ligação pelo SMTP do servidor (ver "Email"); "Enviar por WhatsApp" abre o WhatsApp (wa.me) com a mensagem pronta, sem necessidade de API ou conta Business.
+
 - Em Administração defina IBAN e condições: aparecem no fim do orçamento em PDF.
 - Em cada projeto, "Portal do cliente" cria uma ligação pública (`/c/<empresa>/<código>`) onde o cliente vê datas, valores, o PDF do orçamento e o estado do pagamento, e pode aprovar online com o nome. Um orçamento enviado passa a "Pendente" e a aprovação fica registada (também no PDF e no registo de alterações). A ligação pode ser revogada.
 

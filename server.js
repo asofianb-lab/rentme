@@ -2077,6 +2077,20 @@ async function api(req, res, url) {
       db.prepare('UPDATE projects SET portal_token=? WHERE id=?').run(body.enable === false ? '' : (p.portal_token || crypto.randomBytes(18).toString('base64url')), id);
       return send(res, 200, fullProject(getProject(id)));
     }
+    if (parts[2] === 'portal-send' && method === 'POST') {   // envia a ligação do portal ao cliente por email
+      staff();
+      const c = mailConfig();
+      if (!c.configured) throw new HttpError(409, 'O envio de email não está configurado no servidor (SMTP_HOST e MAIL_FROM).');
+      need(p.portal_token, 'Crie primeiro a ligação do portal.');
+      need(typeof body.to === 'string' && EMAIL_RE.test(body.to.trim()), 'Indique um email válido.');
+      need(typeof body.origin === 'string' && /^https?:\/\/[A-Za-z0-9.:-]{1,100}$/.test(body.origin), 'Origem inválida.');
+      const to = body.to.trim(), co = companyName(), link = `${body.origin}/c/${als.getStore().slug}/${p.portal_token}`;
+      const text = `Olá,\n\nPode consultar o orçamento "${p.name}" e aprová-lo online através desta ligação:\n${link}\n\nQualquer dúvida, responda a este email.\n\n${co}`;
+      const raw = [`From: "${encWord(hdr(c.fromName))}" <${c.from}>`, `To: <${to}>`, `Subject: ${encWord(hdr(`Orçamento ${p.name} - ${co}`))}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
+      try { await smtpSend(c, to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+      return send(res, 200, { ok: true });
+    }
     if (parts[2] === 'quote.pdf' && method === 'GET') {
       const pdf = await quotePdf(p);
       const fname = 'orcamento-' + p.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() + '.pdf';
