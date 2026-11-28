@@ -312,6 +312,7 @@ function initSchema2() {
   db.exec(`CREATE TABLE IF NOT EXISTS artist_files(id INTEGER PRIMARY KEY, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, uploader TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS artist_files_artist ON artist_files(artist_id);`);
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -1251,7 +1252,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -1637,6 +1638,26 @@ async function api(req, res, url) {
     const f = db.prepare('SELECT * FROM artist_files WHERE id=?').get(+parts[1]);
     if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');
     return sendFile(res, f);
+  }
+  if (parts[0] === 'checks' && parts[1]) {   // saída e devolução de material de um projeto (staff ou colaborador da equipa)
+    const pid = +parts[1], pr = db.prepare("SELECT id, name, status FROM projects WHERE id=? AND status<>'Cancelado'").get(pid);
+    if (!pr) throw new HttpError(404, 'Projeto não encontrado.');
+    if (me.role === 'funcionario') need(onCrew(pid), 'Não está na equipa deste projeto.');
+    const rows = () => db.prepare(`SELECT l.item_id, i.name, SUM(l.qty) qty, COALESCE(c.out_qty,0) out_qty, COALESCE(c.in_qty,0) in_qty, c.out_by, c.out_at, c.in_by, c.in_at FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id AND w.external=0 LEFT JOIN project_checks c ON c.project_id=l.project_id AND c.item_id=l.item_id WHERE l.project_id=? GROUP BY l.item_id ORDER BY i.name`).all(pid).map(r => ({ ...r }));
+    if (method === 'GET') return send(res, 200, { project: pr, rows: rows() });
+    if (method === 'POST') {
+      const row = rows().find(r => r.item_id === body.item_id);
+      need(row, 'Este material não faz parte do projeto.');
+      need(['out', 'in'].includes(body.mode), 'Modo inválido.');
+      const cur = body.mode === 'out' ? row.out_qty : row.in_qty, want = body.delta !== undefined ? cur + body.delta : body.qty;
+      need(Number.isInteger(want) && want >= 0, 'Quantidade inválida.');
+      need(body.mode === 'out' ? want <= row.qty : want <= row.out_qty, body.mode === 'out' ? `Só estão reservadas ${row.qty} unidades.` : `Só saíram ${row.out_qty} unidades.`);
+      const now = new Date().toISOString();
+      db.prepare('INSERT OR IGNORE INTO project_checks(project_id,item_id) VALUES(?,?)').run(pid, row.item_id);
+      if (body.mode === 'out') db.prepare('UPDATE project_checks SET out_qty=?, out_by=?, out_at=? WHERE project_id=? AND item_id=?').run(want, me.name, now, pid, row.item_id);
+      else db.prepare('UPDATE project_checks SET in_qty=?, in_by=?, in_at=? WHERE project_id=? AND item_id=?').run(want, me.name, now, pid, row.item_id);
+      return send(res, 200, { project: pr, rows: rows() });
+    }
   }
   if (parts[0] === 'files' && parts[1] && method === 'GET') {
     const f = db.prepare('SELECT * FROM project_files WHERE id=?').get(+parts[1]);
