@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { me: null, categories: [], items: [], projects: [], users: [], employees: [], eSearch: '', eForm: { name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cForm: { name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -42,13 +42,13 @@ async function load() {
   if (!S.me) return;
   if (S.me.role === 'funcionario') {
     const [categories, items, warehouses, faults] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/warehouses'), api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''))]);
-    S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
+    S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.clients = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
     if (!['inventario', 'avarias'].includes(S.view)) S.view = 'inventario';
     applyScan(); return;
   }
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
-  const [categories, items, projects, artists, employees] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees')]);
-  S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees;
+  const [categories, items, projects, artists, employees, clients] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients')]);
+  S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients;
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
@@ -63,9 +63,9 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const tabs = S.me.role === 'funcionario' ? [['inventario', 'Material'], ['avarias', 'Avarias']]
-    : [['projetos', 'Projetos'], ['inventario', 'Inventário'], ['disponibilidade', 'Disponibilidade'], ['avarias', 'Avarias'], ['artistas', 'Artistas'], ['funcionarios', 'Funcionários']];
+    : [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['inventario', 'Inventário'], ['disponibilidade', 'Disponibilidade'], ['avarias', 'Avarias'], ['artistas', 'Artistas'], ['funcionarios', 'Funcionários']];
   if (S.me.role === 'admin') tabs.push(['utilizadores', 'Administração']);
-  const view = { projetos: viewProjects, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
+  const view = { projetos: viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${tabs.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}>${l}${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')}
@@ -106,7 +106,9 @@ function projectDetail(p) {
   return `<div class="card" data-pid="${p.id}">
     <div class="grid2">
       <label>Nome<input id="f-name" value="${esc(p.name)}" maxlength="200"></label>
-      <label>Cliente<input id="f-client" value="${esc(p.client)}" maxlength="200"></label>
+      <label>Cliente<select id="f-clientsel" aria-label="Cliente registado"><option value="">Outro (escrever o nome)</option>${S.clients.map(c => `<option value="${c.id}" ${p.client_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+        ${p.client_id ? `<span class="note">${esc([p.client_info?.vat && 'NIF ' + p.client_info.vat, p.client_info?.address].filter(Boolean).join(' · '))}</span>`
+          : `<input id="f-client" value="${esc(p.client)}" maxlength="200" placeholder="Nome do cliente" aria-label="Nome do cliente" style="margin-top:6px">`}</label>
       <label>Início<input type="date" id="f-start" value="${p.start}"></label>
       <label>Fim<input type="date" id="f-end" value="${p.end}"></label>
       <label class="span2">Local do serviço<textarea id="f-location" rows="3" maxlength="1000" placeholder="Morada e pontos de encontro">${esc(p.location)}</textarea></label>
@@ -378,6 +380,25 @@ const commText = a => a.commission_type === 'percent' ? `${(a.commission_value /
 const commInput = a => a.commission_type === 'percent' ? (a.commission_value / 100) : (a.commission_value / 100).toFixed(2);
 const commPayload = (type, v) => Math.round(parseFloat(String(v).replace(',', '.')) * 100) || 0;
 
+function viewClients() {
+  const F = S.cForm, q = S.cSearch.toLowerCase();
+  const list = S.clients.filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
+  return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div></div>
+  <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente"></div>
+  <div class="scroll"><table><thead><tr><th>Cliente</th><th>Morada</th><th>Contacto</th><th class="n">Projetos</th><th></th></tr></thead><tbody>
+  ${list.map(c => `<tr data-client="${c.id}"><td><input data-c="name" value="${esc(c.name)}" aria-label="Nome" maxlength="200"><br><input data-c="vat" value="${esc(c.vat)}" placeholder="NIF" size="12" aria-label="NIF" maxlength="30"></td>
+    <td><textarea data-c="address" rows="2" aria-label="Morada" maxlength="200">${esc(c.address)}</textarea></td>
+    <td><input data-c="contact" value="${esc(c.contact)}" placeholder="Pessoa de contacto" aria-label="Contacto"><br><input data-c="email" value="${esc(c.email)}" placeholder="Email" size="14" aria-label="Email"> <input data-c="phone" value="${esc(c.phone)}" placeholder="Telefone" size="12" aria-label="Telefone"></td>
+    <td class="n">${c.projects}</td><td><button class="btn ghost small danger" data-delclient="${c.id}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="5">Nenhum cliente.</td></tr>'}</tbody></table></div>
+  <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente</h2><div class="grid2">
+    <label>Nome<input id="c-name" value="${esc(F.name)}" maxlength="200"></label><label>NIF<input id="c-vat" value="${esc(F.vat)}" maxlength="30"></label>
+    <label class="span2">Morada<input id="c-address" value="${esc(F.address)}" maxlength="200"></label>
+    <label>Pessoa de contacto<input id="c-contact" value="${esc(F.contact)}" maxlength="200"></label><label>Telefone<input id="c-phone" value="${esc(F.phone)}" maxlength="40"></label>
+    <label class="span2">Email<input id="c-email" type="email" value="${esc(F.email)}" maxlength="200"></label>
+    <label class="span2">Notas<textarea id="c-notes" rows="2" maxlength="1000">${esc(F.notes)}</textarea></label></div>
+    <button class="btn" data-act="addClient">Adicionar cliente</button></div></div>`;
+}
+
 function viewArtists() {
   const admin = S.me.role === 'admin', F = S.aForm, q = S.aSearch.toLowerCase();
   const list = S.artists.filter(a => (a.name + ' ' + a.genre).toLowerCase().includes(q));
@@ -560,7 +581,7 @@ const whOpts = sel => S.warehouses.map(w => `<option value="${w.id}" ${w.id === 
 const intWh = () => S.warehouses.filter(w => !w.external), extWh = () => S.warehouses.filter(w => w.external);
 const kmFmt = c => (c / 100).toFixed(3).replace(/0$/, '');
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
+  const t = e.target.closest('[data-nav],[data-proj],[data-act],[data-rm],[data-delitem],[data-deluser],[data-rmcontent],[data-delartist],[data-delclient],[data-rmart],[data-delemp],[data-rmcrew],[data-rmtrip],[data-delwh],[data-xrm],[data-catadd],[data-catitem],[data-catdel],[data-img],[data-ns],[data-qr],[data-fault],[data-fstatus],[data-fdel],[data-fall]');
   if (!t) return;
   const pid = S.sel;
   if (t.dataset.nav) { S.view = t.dataset.nav; return act(async () => { }); }
@@ -586,6 +607,7 @@ document.addEventListener('click', e => {
   if (t.dataset.rmtrip) return act(() => api('DELETE', `/api/projects/${pid}/trips/${t.dataset.rmtrip}`));
   if (t.dataset.rmcrew) return act(() => api('DELETE', `/api/projects/${pid}/employees/${t.dataset.rmcrew}`));
   if (t.dataset.delemp) { if (confirm('Apagar este funcionário?')) act(() => api('DELETE', `/api/employees/${t.dataset.delemp}`)); return; }
+  if (t.dataset.delclient) { if (confirm('Apagar este cliente? Os projetos mantêm o nome como texto.')) act(() => api('DELETE', `/api/clients/${t.dataset.delclient}`)); return; }
   if (t.dataset.delartist) { if (confirm('Apagar este artista?')) act(() => api('DELETE', `/api/artists/${t.dataset.delartist}`)); return; }
   if (t.dataset.rmcontent) { S.form.content.splice(+t.dataset.rmcontent, 1); return render(); }
   if (t.dataset.rm) return act(() => api('PUT', `/api/projects/${pid}/lines/${t.dataset.rm}`, { qty: 0, warehouse_id: +t.dataset.wh }));
@@ -602,6 +624,10 @@ document.addEventListener('click', e => {
       if (item(id).kind === 'kit') return api('POST', `/api/projects/${pid}/add-kit`, { item_id: id, n, warehouse_id: +$('#add-wh').value });
       const wid = +$('#add-wh').value, have = S.projects.find(x => x.id === pid).lines.find(l => l.item_id === id && l.warehouse_id === wid)?.qty || 0;
       return api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: have + n, warehouse_id: wid });
+    }),
+    addClient: () => act(async () => {
+      await api('POST', '/api/clients', S.cForm);
+      S.cForm = { name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' };
     }),
     addArtist: () => act(async () => {
       const F = S.aForm;
@@ -665,6 +691,8 @@ document.addEventListener('change', e => {
     if (el.dataset.line) { const id = +el.dataset.line, n = Math.max(0, parseInt(el.value) || 0); return act(() => api('PUT', `/api/projects/${pid}/lines/${id}`, { qty: n, warehouse_id: +el.dataset.wh })); }
     if (el.dataset.cc) return act(() => api('PUT', `/api/projects/${pid}/company-costs/${el.dataset.cc}`, { cost_cents: euros(el.value) || 0 }));
     if (el.dataset.linewh) return act(() => api('PUT', `/api/projects/${pid}/lines/${el.dataset.linewh}`, { warehouse_id: +el.dataset.wh, move_to: +el.value }));
+    if (el.id === 'f-clientsel') return act(() => api('PUT', `/api/projects/${pid}`, el.value ? { client_id: +el.value } : { client_id: null }));
+    if (el.id === 'f-client') return act(() => api('PUT', `/api/projects/${pid}`, { client: el.value, client_id: null }));
     if (el.id === 'sub-company') return act(() => api('PUT', `/api/projects/${pid}`, { sub_company_id: el.value ? +el.value : null }));
     if (el.id === 'sub-cost') return act(() => api('PUT', `/api/projects/${pid}`, { sub_cost_cents: euros(el.value) || 0 }));
     if (el.id === 'sub-scope') return act(() => api('PUT', `/api/projects/${pid}`, { sub_scope: el.value }));
@@ -682,6 +710,11 @@ document.addEventListener('change', e => {
   if (erow) {
     const g = k => erow.querySelector(`[data-e=${k}]`).value;
     return act(() => api('PUT', `/api/employees/${erow.dataset.emp}`, { name: g('name'), role: g('role'), phone: g('phone'), email: g('email'), cost_day_cents: euros(g('cost')) || 0, rate_day_cents: euros(g('rate')) || 0 }));
+  }
+  const clrow = el.closest('tr[data-client]');
+  if (clrow) {
+    const g = k => clrow.querySelector(`[data-c=${k}]`).value;
+    return act(() => api('PUT', `/api/clients/${clrow.dataset.client}`, { name: g('name'), vat: g('vat'), address: g('address'), contact: g('contact'), email: g('email'), phone: g('phone'), notes: S.clients.find(c => c.id === +clrow.dataset.client)?.notes || '' }));
   }
   const arow = el.closest('tr[data-artist]');
   if (arow) {
@@ -710,6 +743,9 @@ document.addEventListener('input', e => {
   const ef = { 'e-name': 'name', 'e-role': 'role', 'e-phone': 'phone', 'e-email': 'email', 'e-cost': 'cost', 'e-rate': 'rate' }[e.target.id];
   if (ef) { S.eForm[ef] = e.target.value; return; }
   if (e.target.id === 'e-search') { S.eSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#e-search'); x.focus(); x.setSelectionRange(p, p); return; }
+  const cf = { 'c-name': 'name', 'c-vat': 'vat', 'c-address': 'address', 'c-contact': 'contact', 'c-email': 'email', 'c-phone': 'phone', 'c-notes': 'notes' }[e.target.id];
+  if (cf) { S.cForm[cf] = e.target.value; return; }
+  if (e.target.id === 'c-search') { S.cSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#c-search'); x.focus(); x.setSelectionRange(p, p); return; }
   const af = { 'a-name': 'name', 'a-genre': 'genre', 'a-contact': 'contact', 'a-email': 'email', 'a-phone': 'phone', 'a-fee': 'fee', 'a-value': 'value' }[e.target.id];
   if (af) { S.aForm[af] = e.target.value; return; }
   if (e.target.id === 'a-search') { S.aSearch = e.target.value; const p = e.target.selectionStart; render(); const x = $('#a-search'); x.focus(); x.setSelectionRange(p, p); return; }

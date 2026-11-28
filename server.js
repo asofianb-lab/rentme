@@ -79,9 +79,12 @@ if (!db.prepare('PRAGMA table_info(lines)').all().some(c => c.name === 'warehous
 /* Material de empresas externas: sem custo por dia; em cada projeto indica-se só o valor final pago a cada empresa (sem IVA). */
 db.exec(`CREATE TABLE IF NOT EXISTS project_company_costs(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
   cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,warehouse_id));`);
+/* Clientes: ficha com dados fiscais e de contacto. O projeto guarda client_id e o nome em projects.client (compatível com projetos antigos de texto livre). */
+db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NOT NULL, vat TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', contact TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
    internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
-for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0']])
+for (const [c, d] of [['sub_company_id', 'INTEGER'], ['sub_cost_cents', 'INTEGER NOT NULL DEFAULT 0'], ['sub_scope', "TEXT NOT NULL DEFAULT ''"], ['sub_show_client', 'INTEGER NOT NULL DEFAULT 0'], ['client_id', 'INTEGER']])
   if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
 /* Convites de agenda por email. Quando um projeto fica Confirmado, cada funcionário e empresa externa com email recebe um convite de calendário
    (o Gmail mostra os botões Sim/Não e o evento entra no Google Agenda). Se o projeto deixa de estar confirmado, recebem o cancelamento.
@@ -437,7 +440,8 @@ function fullProject(p) {
   const companyCosts = db.prepare('SELECT c.warehouse_id, w.name, c.cost_cents FROM project_company_costs c JOIN warehouses w ON w.id=c.warehouse_id WHERE c.project_id=? ORDER BY w.name').all(p.id).map(r => ({ ...r }))
     .filter(c => c.warehouse_id !== p.sub_company_id);   // a empresa subcontratada é paga pelo valor da subcontratação
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
-  return { ...p, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
+  const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, contact, email, phone FROM clients WHERE id=?').get(p.client_id) : null;
+  return { ...p, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
@@ -511,6 +515,11 @@ async function quotePdf(p) {
   text('Orçamento', M, 24, bold); y -= 28;
   text(p.name, M, 13, bold); y -= 18;
   text(`Cliente: ${p.client || '-'}`, M); y -= 14;
+  if (full.client_info) {
+    const ci = full.client_info, extra = [ci.vat && `NIF ${ci.vat}`, ci.address, ci.contact && `A/C ${ci.contact}`].filter(Boolean);
+    for (const s of extra) { text(s, M, 9, font, grey); y -= 12; }
+    if (extra.length) y -= 2;
+  }
   text(`Período: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${t.days} dia${t.days > 1 ? 's' : ''})`, M); y -= 14;
   text(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}  ·  Válido por 30 dias`, M, 9, font, grey); y -= 30;
   header();
@@ -1301,6 +1310,30 @@ async function api(req, res, url) {
     }
   }
 
+  if (parts[0] === 'clients') {
+    const id = +parts[1];
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT c.*, (SELECT COUNT(*) FROM projects p WHERE p.client_id=c.id) AS projects FROM clients c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
+    const clean = () => {
+      need(str(body.name) && String(body.name).length <= 200, 'Indique o nome do cliente.');
+      const o = (f, n = 200) => String(body[f] ?? '').trim().slice(0, n);
+      need(!o('email') || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o('email')), 'Email inválido.');
+      return [body.name.trim(), o('vat', 30), o('address'), o('contact'), o('email'), o('phone', 40), o('notes', 1000)];
+    };
+    const cols = 'name,vat,address,contact,email,phone,notes';
+    if (method === 'POST') return send(res, 201, { id: Number(db.prepare(`INSERT INTO clients(${cols}) VALUES(?,?,?,?,?,?,?)`).run(...clean()).lastInsertRowid) });
+    if (method === 'PUT') {
+      const v = clean();
+      const r = db.prepare(`UPDATE clients SET ${cols.split(',').map(c => c + '=?').join(',')} WHERE id=?`).run(...v, id);
+      if (!r.changes) throw new HttpError(404, 'Cliente não encontrado.');
+      db.prepare('UPDATE projects SET client=? WHERE client_id=?').run(v[0].slice(0, 200), id);   // o nome nos projetos acompanha a ficha
+      return send(res, 200, { ok: true });
+    }
+    if (method === 'DELETE') {
+      db.prepare('UPDATE projects SET client_id=NULL WHERE client_id=?').run(id);   // os projetos mantêm o nome como texto
+      db.prepare('DELETE FROM clients WHERE id=?').run(id); return send(res, 200, { ok: true });
+    }
+  }
+
   if (parts[0] === 'artists') {
     const id = +parts[1];
     if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM artists ORDER BY name').all().map(a => fullArtist({ ...a })));
@@ -1514,7 +1547,13 @@ async function api(req, res, url) {
     }
     if (method === 'GET') return send(res, 200, fullProject(p));
     if (method === 'PUT') {
-      const n = { name: body.name ?? p.name, client: body.client ?? p.client, start: body.start ?? p.start, end: body.end ?? p.end,
+      let clientId = body.client_id === undefined ? p.client_id : body.client_id, clientName = body.client ?? p.client;
+      if (clientId !== null && clientId !== undefined) {
+        need(int(clientId, 1), 'Cliente inválido.');
+        const c = db.prepare('SELECT name FROM clients WHERE id=?').get(clientId); need(c, 'Cliente não encontrado.');
+        clientName = c.name.slice(0, 200);
+      } else clientId = null;
+      const n = { name: body.name ?? p.name, client: clientName, start: body.start ?? p.start, end: body.end ?? p.end,
         status: body.status ?? p.status, discount: body.discount ?? p.discount,
         location: body.location ?? p.location, lodging: body.lodging ?? p.lodging, meals: body.meals ?? p.meals,
         sub_company_id: body.sub_company_id === undefined ? p.sub_company_id : body.sub_company_id, sub_cost_cents: body.sub_cost_cents ?? p.sub_cost_cents,
@@ -1524,8 +1563,8 @@ async function api(req, res, url) {
       need(str(n.name) && typeof n.client === 'string' && n.client.length <= 200 && isDate(n.start) && isDate(n.end) && n.start <= n.end
         && STATUSES.includes(n.status) && int(n.discount, 0, 100)
         && typeof n.location === 'string' && n.location.length <= 1000 && typeof n.lodging === 'string' && n.lodging.length <= 1000 && typeof n.meals === 'string' && n.meals.length <= 1000);
-      mutate(id, () => db.prepare('UPDATE projects SET name=?,client=?,start=?,end=?,status=?,discount=?,location=?,lodging=?,meals=?,sub_company_id=?,sub_cost_cents=?,sub_scope=?,sub_show_client=? WHERE id=?')
-        .run(n.name.trim(), n.client, n.start, n.end, n.status, n.discount, n.location, n.lodging, n.meals, n.sub_company_id, n.sub_cost_cents, n.sub_scope, n.sub_show_client, id));
+      mutate(id, () => db.prepare('UPDATE projects SET client_id=?,name=?,client=?,start=?,end=?,status=?,discount=?,location=?,lodging=?,meals=?,sub_company_id=?,sub_cost_cents=?,sub_scope=?,sub_show_client=? WHERE id=?')
+        .run(clientId, n.name.trim(), n.client, n.start, n.end, n.status, n.discount, n.location, n.lodging, n.meals, n.sub_company_id, n.sub_cost_cents, n.sub_scope, n.sub_show_client, id));
       /* ao confirmar (ou deixar de estar confirmado) segue o convite (ou o cancelamento), em segundo plano */
       if (FIRM.includes(n.status) !== FIRM.includes(p.status) && mailConfig().configured) syncInvites(id).catch(e => console.error('Convites:', e.message));
       return send(res, 200, fullProject(getProject(id)));

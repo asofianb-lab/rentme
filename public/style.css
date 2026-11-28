@@ -184,3 +184,6 @@ body.loginmode{background:#0b1226}
 body.loginmode .login{position:relative;z-index:1;background:rgba(255,255,255,.96);border:0;box-shadow:0 20px 60px rgba(0,0,0,.45);backdrop-filter:blur(6px)}
 @media (prefers-color-scheme:dark){body.loginmode .login{background:rgba(26,35,64,.94);border:1px solid #3a4a7d}}
 .colo{max-height:64px;max-width:220px;object-fit:contain;border:1px solid var(--line);border-radius:8px;padding:6px;background:#fff}
+tr[data-client] input,tr[data-client] textarea{width:100%;min-width:130px;box-sizing:border-box}
+tr[data-client] td{min-width:150px}
+tr[data-client] textarea[data-c=address]{min-width:220px;min-height:84px}

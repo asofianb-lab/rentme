@@ -126,3 +126,6 @@ Ao escrever o nome de um artigo novo (e sair do campo), a app pesquisa imagens n
 
 ## A minha empresa (nome e logótipo)
 Em **Administração → A minha empresa** o administrador altera o nome da empresa, a morada, NIF, telefone e email, e carrega o logótipo (PNG/JPG, reduzido automaticamente). Aparecem no topo dos orçamentos, folhas de processo, pedidos de material e ordens de serviço.
+
+## Clientes
+O menu **Clientes** guarda nome, NIF, morada, pessoa de contacto, email, telefone e notas. No projeto escolhe-se o cliente numa lista (ou escreve-se um nome livre, como antes). O orçamento passa a mostrar o NIF, a morada e o contacto do cliente. Renomear um cliente atualiza os seus projetos; apagar um cliente mantém o nome nos projetos como texto. Funcionários (perfil limitado) não veem clientes.
