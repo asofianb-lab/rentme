@@ -205,3 +205,6 @@ Qualquer utilizador pode mudar a sua palavra-passe em **Alterar palavra-passe** 
 ## Dados de exemplo da empresa demo
 
 Com `DEMO_COMPANY=1`, a empresa demo recebe (uma única vez, também se já existia) exemplos das funcionalidades recentes: fornecedores de equipamento e compras (pagas, por pagar, em atraso, com amortização), projetos pagos/faturados/em atraso, orçamento aprovado online, conferência de material com devolução incompleta, saídas avulsas (empréstimos e alugueres com valor), credenciais de colaborador na ficha e um ficheiro de artista.
+
+
+Recibos na ficha do colaborador: a ficha de cada colaborador (administrador) tem um cartão "Recibos" com os recibos que enviou, o valor acordado, o estado e as ações marcar como pago, recusar e reabrir. O menu "Recibos" continua a mostrar todos, e o colaborador continua a enviar os seus no menu Recibos.

@@ -680,6 +680,16 @@ document.addEventListener('change', async ev => {
   const id = ev.target.dataset.eid, f = ev.target.files[0];
   act(async () => { await api('PUT', `/api/employees/${id}/photo`, { data: await photoData(f) }); S.photoV++; toast('Foto guardada.'); });
 });
+function empReceipts(e) {
+  const rs = (S.receipts || []).filter(r => r.employee_id === e.id), pend = rs.filter(r => r.status === 'enviado'), paid = rs.filter(r => r.status === 'pago');
+  const rows = rs.map(r => `<tr><td><b>${esc(r.project)}</b><br><span class="note">${dmy(r.created_at)}</span></td><td class="n">${r.days}</td><td class="n">${eur(r.due_cents)}</td>
+    <td class="n">${eur(r.declared_cents)}${r.declared_cents !== r.due_cents ? '<br><span class="pill warn">difere</span>' : ''}</td>
+    <td><a href="/api/receipts/${r.id}/file" target="_blank" rel="noopener">Ver recibo</a></td>
+    <td>${xPill(r.status)}${r.status === 'pago' ? `<br><span class="note">${dmy(r.paid_at)}</span>` : ''}${r.note ? `<br><span class="note">${esc(r.note)}</span>` : ''}</td>
+    <td><div class="row">${r.status === 'enviado' ? `<button class="btn small" data-xact="rpay" data-id="${r.id}">Marcar como pago</button><button class="btn ghost small danger" data-xact="rno" data-id="${r.id}">Recusar</button>` : `<button class="btn ghost small" data-xact="rreopen" data-id="${r.id}">Reabrir</button>`}</div></td></tr>`).join('');
+  return `<div class="card"><h2>Recibos</h2><p class="note">Recibos que ${esc(e.name)} enviou para receber os dias de trabalho nos projetos. ${pend.length} por pagar (${eur(pend.reduce((s, r) => s + r.declared_cents, 0))}) · ${paid.length} pagos (${eur(paid.reduce((s, r) => s + r.declared_cents, 0))}).</p>
+    ${rs.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th class="n">Dias</th><th class="n">Acordado</th><th class="n">Recibo</th><th>Ficheiro</th><th>Estado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="note">Ainda não enviou recibos.</p>'}</div>`;
+}
 function viewEmployeeDetail(e, admin) {
   const ps = S.projects.filter(p => (p.crew || []).some(c => c.employee_id === e.id)), cat = S.empCats.find(c => c.id === e.category_id);
   const row = (label, view, editor) => `<tr><th>${label}</th><td>${S.eEdit && admin ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
@@ -698,6 +708,7 @@ function viewEmployeeDetail(e, admin) {
     <div class="row" style="margin-top:10px"><button class="btn" data-eact="printsheet">Imprimir ficha com credenciais</button><button class="btn ghost" data-eact="reset">Repor palavra-passe</button><button class="btn ghost danger" data-eact="revoke">Retirar acesso</button></div>`
     : `<p class="note">Cria um acesso para este colaborador entrar na app, com perfil de colaborador (sem valores nem preços).</p><div class="row"><input id="acc-email" type="email" value="${esc(e.email)}" placeholder="Email de acesso" aria-label="Email de acesso"><button class="btn" data-eact="access">Criar acesso</button></div>`}
     <p class="note">A palavra-passe fica guardada na ficha (visível só a administradores) para poder ser impressa; é apagada ao retirar o acesso ou substituída ao repor.</p></div>` : ''}
+  ${admin ? empReceipts(e) : ''}
   <div class="card"><h2>Projetos com este colaborador</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Cliente</th><th>Datas</th><th>Estado</th></tr></thead><tbody>
     ${ps.map(p => `<tr class="click" data-eproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${esc(p.client)}</td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não está em nenhum projeto.</p>'}</div>`;
 }

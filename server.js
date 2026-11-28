@@ -1078,11 +1078,32 @@ function seedShowcaseExtras0() {
   }
   set.run('demo_v2', '1');
 }
+/* Recibos de exemplo nas fichas dos colaboradores (marcador demo_v3). */
+function tinyPdf(text) {
+  const stream = `BT /F1 16 Tf 30 130 Td (${text.replace(/[()\\]/g, '')}) Tj ET`;
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let pdf = '%PDF-1.4\n'; const off = [];
+  objs.forEach((o, i) => { off.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xr = pdf.length; pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + off.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`;
+  return Buffer.from(pdf, 'latin1');
+}
+function seedShowcaseExtras3() {
+  if (db.prepare("SELECT 1 FROM settings WHERE key='demo_v3'").get()) return;
+  const rows = db.prepare("SELECT pe.project_id, pe.employee_id, pe.days, pe.cost_cents, e.name AS en, p.name AS pn FROM project_employees pe JOIN projects p ON p.id=pe.project_id JOIN employees e ON e.id=pe.employee_id WHERE p.status='Efetuado' AND pe.days>0 ORDER BY pe.employee_id, p.id LIMIT 4").all();
+  const ins = db.prepare('INSERT INTO payment_receipts(project_id,employee_id,user_id,reporter,days,due_cents,declared_cents,file,file_type,file_name,status,note,decided_by,paid_at,created_at) VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?)');
+  rows.forEach((r, i) => {
+    const due = r.days * r.cost_cents; if (!(due > 0)) return;
+    const paid = i % 2 === 1, diff = i === 2;
+    ins.run(r.project_id, r.employee_id, r.en, r.days, due, diff ? due + 2500 : due, tinyPdf(`Recibo ${r.en} - ${r.pn}`), 'application/pdf', `recibo-${i + 1}.pdf`, paid ? 'pago' : 'enviado', '', paid ? 'Administrador Demo' : '', paid ? new Date(Date.now() - 2 * 864e5).toISOString() : null, new Date(Date.now() - (5 - i) * 864e5).toISOString());
+  });
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('demo_v3','1')").run();
+}
 function ensureDemoCompany() {
   let row = master.prepare('SELECT * FROM companies WHERE slug=?').get(DEMO_SLUG);
-  if (row) { try { als.run(openCompany(row), () => { if (db.prepare('SELECT 1 FROM employees WHERE name=?').get('Miguel Santos')) seedShowcaseExtras(); }); } catch (e) { console.error('Exemplos da demo falharam:', e.message); } return { row, created: false }; }
+  if (row) { try { als.run(openCompany(row), () => { if (db.prepare('SELECT 1 FROM employees WHERE name=?').get('Miguel Santos')) { seedShowcaseExtras(); seedShowcaseExtras3(); } }); } catch (e) { console.error('Exemplos da demo falharam:', e.message); } return { row, created: false }; }
   row = createCompany({ name: 'Som & Luz Eventos (demo)', slug: DEMO_SLUG, file: path.join(CO_DIR, DEMO_SLUG + '.db') });
-  als.run(openCompany(row), () => { seedAdmin('demo@rentme.pt', 'Administrador Demo', DEMO_PW()); seedShowcase(); seedShowcaseExtras(); });
+  als.run(openCompany(row), () => { seedAdmin('demo@rentme.pt', 'Administrador Demo', DEMO_PW()); seedShowcase(); seedShowcaseExtras(); seedShowcaseExtras3(); });
   return { row, created: true };
 }
 if (process.env.DEMO_COMPANY === '1') { const r = ensureDemoCompany(); if (r.created) console.log(`\n>>> Empresa demo criada: demo@rentme.pt  palavra-passe: ${DEMO_PW()}\n`); }
