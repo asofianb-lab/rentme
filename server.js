@@ -314,6 +314,8 @@ function initSchema2() {
   for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por pagar'"], ['paid_at', 'TEXT'], ['due_on', 'TEXT'], ['amortize_months', 'INTEGER NOT NULL DEFAULT 0'], ['file_name', "TEXT NOT NULL DEFAULT ''"], ['file_data', 'BLOB']])
     if (!db.prepare('PRAGMA table_info(purchases)').all().some(x => x.name === c)) db.exec(`ALTER TABLE purchases ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL, unit TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL CHECK(qty>0), returned_qty INTEGER NOT NULL DEFAULT 0, client_id INTEGER, client_name TEXT NOT NULL, due_on TEXT, notes TEXT NOT NULL DEFAULT '', out_at TEXT NOT NULL, out_by TEXT NOT NULL DEFAULT '', returned_at TEXT, returned_by TEXT NOT NULL DEFAULT '')`);
+  for (const [c, d] of [['price_cents', 'INTEGER NOT NULL DEFAULT 0'], ['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
+    if (!db.prepare('PRAGMA table_info(loans)').all().some(x => x.name === c)) db.exec(`ALTER TABLE loans ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -1272,7 +1274,8 @@ async function api(req, res, url) {
   if (parts[0] === 'loans') {   // empréstimos de material sem projeto (cliente + material, normalmente a partir do QR)
     const today = new Date().toISOString().slice(0, 10), id = +parts[1];
     const rows = all => db.prepare(`SELECT l.*, i.name AS item_name, i.kind FROM loans l JOIN items i ON i.id=l.item_id ${all ? '' : 'WHERE l.returned_qty<l.qty'} ORDER BY (l.returned_qty>=l.qty), l.out_at DESC LIMIT 500`).all().map(r => ({ ...r }));
-    if (method === 'GET') return send(res, 200, { loans: rows(url.searchParams.get('all') === '1'), clients: db.prepare('SELECT id, name FROM clients ORDER BY name').all().map(r => ({ ...r })) });
+    const hide = me.role === 'funcionario' ? r => ({ ...r, price_cents: 0, pay_status: '', invoice_ref: '', paid_at: null }) : r => r;
+    if (method === 'GET') return send(res, 200, { loans: rows(url.searchParams.get('all') === '1').map(hide), clients: db.prepare('SELECT id, name FROM clients ORDER BY name').all().map(r => ({ ...r })) });
     if (method === 'POST' && !parts[1]) {
       const it = db.prepare('SELECT * FROM items WHERE id=?').get(body.item_id);
       need(it && it.kind !== 'kit', 'Escolha o material (artigos simples ou caixas).');
@@ -1283,11 +1286,12 @@ async function api(req, res, url) {
       need(cname, 'Indique com que cliente fica o material.');
       need(!body.due_on || (isDate(body.due_on) && body.due_on >= today), 'Data de devolução inválida.');
       const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+      const price = me.role === 'funcionario' ? 0 : (body.price_cents ?? 0); need(int(price, 0, 100000000), 'Valor inválido.');
       const wid = internalIds().find(w => usableIn(it, w) > 0) ?? internalIds()[0];
       if (unit) need(!db.prepare("SELECT 1 FROM loans WHERE item_id=? AND unit=? AND returned_qty<qty").get(it.id, unit), `A ${unit} deste artigo já está emprestada.`);
       const free = usableIn(it, wid) - usedByOthers(it.id, wid, { id: 0, start: today, end: body.due_on || today });
       need(body.qty <= free, `Só há ${Math.max(free, 0)} unidades livres.`);
-      const r = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,client_id,client_name,due_on,notes,out_at,out_by) VALUES(?,?,?,?,?,?,?,?,?,?)').run(it.id, wid, unit, body.qty, cid, cname, body.due_on || null, notes, new Date().toISOString(), me.name);
+      const r = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,client_id,client_name,due_on,notes,out_at,out_by,price_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(it.id, wid, unit, body.qty, cid, cname, body.due_on || null, notes, new Date().toISOString(), me.name, price);
       return send(res, 201, { id: Number(r.lastInsertRowid) });
     }
     const ln = db.prepare('SELECT * FROM loans WHERE id=?').get(id);
@@ -2247,7 +2251,17 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true });
     }
   }
-  if (parts[0] === 'finance' && parts[1] === 'projects' && parts[2] && method === 'PUT') {   // estado do pagamento do cliente (só administradores)
+  if (parts[0] === 'finance' && parts[1] === 'loans' && parts[2] && method === 'PUT') {   // estado de pagamento de uma saída avulsa com valor
+      admin();
+      const id = +parts[2], l = db.prepare('SELECT * FROM loans WHERE id=?').get(id); if (!l) throw new HttpError(404, 'Registo não encontrado.');
+      const st = body.pay_status ?? l.pay_status, ref = body.invoice_ref ?? l.invoice_ref;
+      need(['por faturar', 'faturado', 'pago'].includes(st) && typeof ref === 'string' && ref.length <= 60, 'Estado de pagamento inválido.');
+      const paid = st === 'pago' ? (l.paid_at || new Date().toISOString().slice(0, 10)) : null;
+      if (body.price_cents !== undefined) { need(int(body.price_cents, 0, 100000000), 'Valor inválido.'); db.prepare('UPDATE loans SET price_cents=? WHERE id=?').run(body.price_cents, id); }
+      db.prepare('UPDATE loans SET pay_status=?, invoice_ref=?, paid_at=? WHERE id=?').run(st, ref.trim(), paid, id);
+      return send(res, 200, { ok: true });
+    }
+    if (parts[0] === 'finance' && parts[1] === 'projects' && parts[2] && method === 'PUT') {   // estado do pagamento do cliente (só administradores)
     admin();
     const id = +parts[2], p = getProject(id); if (!p) throw new HttpError(404, 'Projeto não encontrado.');
     const st = body.pay_status ?? p.pay_status, ref = body.invoice_ref ?? p.invoice_ref;
@@ -2309,7 +2323,7 @@ function alertsOf(role) {
     if (rc) out.push({ level: 'info', view: 'recibos', text: `${rc} recibo(s) por pagar.` });
   }
   const lo = db.prepare('SELECT COUNT(*) n FROM loans WHERE returned_qty<qty AND due_on IS NOT NULL AND due_on<?').get(today).n;
-  if (lo) out.push({ level: 'warn', view: 'emprestimos', text: `${lo} empréstimo(s) com devolução em atraso.` });
+  if (lo) out.push({ level: 'warn', view: 'emprestimos', text: `${lo} saída(s) avulsa(s) com devolução em atraso.` });
   const fa = db.prepare("SELECT COUNT(*) n FROM faults WHERE status<>'resolvida' AND severity='alta'").get().n;
   if (fa) out.push({ level: 'warn', view: 'avarias', text: `${fa} avaria(s) graves por resolver.` });
   return out;

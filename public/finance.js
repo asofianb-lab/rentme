@@ -22,9 +22,11 @@ function viewFinance() {
   const exPend = S.expenses.filter(x => x.status === 'pendente'), exToPay = S.expenses.filter(x => x.status === 'aprovada' && !x.reimbursed);
   const rcPend = S.receipts.filter(r => r.status === 'enviado');
   const allocs = (S.purchases || []).flatMap(b => Object.entries(buyAlloc(b))).filter(([m]) => !f.year || m.startsWith(f.year)), buyTotal = allocs.reduce((s, [, c]) => s + c, 0);
+  const lns = (S.loans?.loans || []).filter(l => l.price_cents > 0 && (!f.year || l.out_at.startsWith(f.year))), loanBase = lns.reduce((s, l) => s + l.price_cents, 0);
   const owed = (S.purchases || []).filter(b => b.pay_status === 'por pagar').reduce((s, b) => s + b.qty * b.unit_cents, 0);
   const months = {};
   firm.forEach(r => { const m = r.p.start.slice(0, 7); (months[m] ||= { base: 0, cost: 0, profit: 0, n: 0, buy: 0 }); months[m].base += r.base; months[m].cost += r.cost; months[m].profit += r.profit; months[m].n++; });
+  lns.forEach(l => { const m = l.out_at.slice(0, 7); (months[m] ||= { base: 0, cost: 0, profit: 0, n: 0, buy: 0, avul: 0 }); months[m].avul = (months[m].avul || 0) + l.price_cents; });
   allocs.forEach(([m, c]) => { (months[m] ||= { base: 0, cost: 0, profit: 0, n: 0, buy: 0 }); months[m].buy += c; });
   const mname = m => new Date(m + '-01T00:00:00Z').toLocaleDateString('pt-PT', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   return `<div class="head"><div><h1>Financeiro</h1><p>Faturação, custos, lucro e pagamentos. Valores com IVA, exceto custos e lucro (sem IVA).</p></div><button class="btn ghost" data-fact2="csv">Exportar CSV</button></div>
@@ -35,9 +37,10 @@ function viewFinance() {
     <div class="tile"><b>${eur(sum(billed, 'total'))}</b><span>A receber, faturado (${billed.length})</span></div>
     <div class="tile"><b>${eur(sum(paid, 'total'))}</b><span>Recebido (${paid.length})</span></div>
     <div class="tile"><b>${eur(sum(firm, 'profit'))}</b><span>Lucro dos projetos (s/ IVA)</span></div>
+    <div class="tile click" data-nav="emprestimos"><b>${eur(loanBase)}</b><span>Saídas avulsas com valor (s/ IVA, ${lns.length})</span></div>
     <div class="tile"><b>${eur(buyTotal)}</b><span>Compras de material no período (s/ IVA)</span></div>
     <div class="tile click" data-nav="compras"><b>${eur(owed)}</b><span>A pagar a fornecedores (s/ IVA)</span></div>
-    <div class="tile"><b class="${sum(firm, 'profit') - buyTotal < 0 ? 'bad' : ''}">${eur(sum(firm, 'profit') - buyTotal)}</b><span>Lucro líquido (após compras)</span></div></div>
+    <div class="tile"><b class="${sum(firm, 'profit') + loanBase - buyTotal < 0 ? 'bad' : ''}">${eur(sum(firm, 'profit') + loanBase - buyTotal)}</b><span>Lucro líquido (após compras)</span></div></div>
   <div class="card"><h2>A tratar</h2><div class="tiles">
     <button class="tile click" data-nav="despesas"><b>${exPend.length}</b><span>Despesas por aprovar (${eur(exPend.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
     <button class="tile click" data-nav="despesas"><b>${exToPay.length}</b><span>Despesas aprovadas por reembolsar (${eur(exToPay.reduce((s, x) => s + x.amount_cents, 0))})</span></button>
@@ -53,8 +56,8 @@ function viewFinance() {
       <td><input data-fin-ref value="${esc(r.p.invoice_ref)}" placeholder="Nº da fatura" maxlength="60" size="12" aria-label="Fatura de ${esc(r.p.name)}">${r.p.moloni_export ? `<br><span class="note">Orçamento Moloni ${esc(r.p.moloni_export.number)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="9">Nenhum projeto.</td></tr>'}</tbody>
     ${shown.length ? `<tfoot><tr><th colspan="3">Total (${shown.length})</th><th class="n">${eur(sum(shown, 'total'))}</th><th class="n">${eur(sum(shown, 'cost'))}</th><th class="n">${eur(sum(shown, 'profit'))}</th><th colspan="3"></th></tr></tfoot>` : ''}</table></div>
     <p class="note">Escolha "Pago" quando o cliente liquidar; a data de hoje fica registada. Lucro dos projetos = faturação sem IVA menos custos de material externo, colaboradores, deslocações e despesas.</p></div>
-  <div class="card"><h2>Por mês (projetos confirmados e efetuados pela data de início; compras repartidas pelos meses de amortização)</h2>${Object.keys(months).length ? `<div class="scroll"><table><thead><tr><th>Mês</th><th class="n">Projetos</th><th class="n">Faturação s/ IVA</th><th class="n">Custos</th><th class="n">Lucro projetos</th><th class="n">Compras</th><th class="n">Lucro líquido</th></tr></thead><tbody>
-    ${Object.keys(months).sort().reverse().map(m => `<tr><td>${mname(m).replace(/^./, c => c.toUpperCase())}</td><td class="n">${months[m].n}</td><td class="n">${eur(months[m].base)}</td><td class="n">${eur(months[m].cost)}</td><td class="n">${eur(months[m].profit)}</td><td class="n">${eur(months[m].buy)}</td><td class="n"><b>${eur(months[m].profit - months[m].buy)}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem projetos confirmados ou compras.</p>'}</div>`;
+  <div class="card"><h2>Por mês (projetos confirmados e efetuados pela data de início; compras repartidas pelos meses de amortização)</h2>${Object.keys(months).length ? `<div class="scroll"><table><thead><tr><th>Mês</th><th class="n">Projetos</th><th class="n">Faturação s/ IVA</th><th class="n">Custos</th><th class="n">Lucro projetos</th><th class="n">Avulsas</th><th class="n">Compras</th><th class="n">Lucro líquido</th></tr></thead><tbody>
+    ${Object.keys(months).sort().reverse().map(m => `<tr><td>${mname(m).replace(/^./, c => c.toUpperCase())}</td><td class="n">${months[m].n}</td><td class="n">${eur(months[m].base)}</td><td class="n">${eur(months[m].cost)}</td><td class="n">${eur(months[m].profit)}</td><td class="n">${eur(months[m].avul || 0)}</td><td class="n">${eur(months[m].buy)}</td><td class="n"><b>${eur(months[m].profit + (months[m].avul || 0) - months[m].buy)}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem projetos confirmados ou compras.</p>'}</div>`;
 }
 const STATUSES_UI = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 
