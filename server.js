@@ -85,6 +85,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NO
   email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');`);
 /* Tipo: 'final' (cliente final) ou 'parceira' (empresa parceira que nos aluga material). */
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'kind')) db.exec("ALTER TABLE clients ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'");
+/* Despesas lançadas pelos funcionários num projeto (com foto do talão). O administrador aprova; aprovadas entram no custo do projeto
+   e, se tiverem valor a faturar (bill_cents), seguem para o orçamento do cliente. */
+db.exec(`CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  reporter TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', amount_cents INTEGER NOT NULL CHECK(amount_cents>0), spent_on TEXT NOT NULL,
+  receipt BLOB, receipt_type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pendente', decided_by TEXT NOT NULL DEFAULT '', decided_at TEXT, note TEXT NOT NULL DEFAULT '',
+  bill_cents INTEGER NOT NULL DEFAULT 0, reimbursed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS expenses_project ON expenses(project_id);`);
 /* Categorias de funcionários (ex.: Técnico de som, Motorista). */
 db.exec("CREATE TABLE IF NOT EXISTS employee_categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
 if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'category_id')) db.exec('ALTER TABLE employees ADD COLUMN category_id INTEGER');
@@ -269,6 +276,14 @@ function initSchema2() {
       CREATE TABLE users_new(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','comercial','funcionario')), pw TEXT NOT NULL);
       INSERT INTO users_new SELECT id,email,name,role,pw FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
   }
+  /* ligação do utilizador funcionário à sua ficha de funcionário (para ver os seus projetos e dias, e enviar recibos) */
+  if (!db.prepare('PRAGMA table_info(users)').all().some(x => x.name === 'employee_id')) db.exec('ALTER TABLE users ADD COLUMN employee_id INTEGER');
+  /* Recibos enviados pelos funcionários para receberem os dias de trabalho de um projeto. */
+  db.exec(`CREATE TABLE IF NOT EXISTS payment_receipts(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter TEXT NOT NULL DEFAULT '', days INTEGER NOT NULL, due_cents INTEGER NOT NULL, declared_cents INTEGER NOT NULL CHECK(declared_cents>0),
+    file BLOB NOT NULL, file_type TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'enviado', note TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '', paid_at TEXT, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS payment_receipts_pe ON payment_receipts(project_id, employee_id);`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS faults(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'media' CHECK(severity IN('baixa','media','alta')), status TEXT NOT NULL DEFAULT 'aberta' CHECK(status IN('aberta','em reparação','resolvida')),
@@ -278,6 +293,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NO
 CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
   km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
 }
+const EXPENSE_KINDS = ['Combustível', 'Portagens', 'Refeição', 'Alojamento', 'Material', 'Outro'];
 const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
 const settingsOf = () => ({ km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
   moloni_connected: !!(db.prepare("SELECT value FROM settings WHERE key='moloni_refresh_token'").get()?.value && db.prepare("SELECT value FROM settings WHERE key='moloni_company_id'").get()?.value) });
@@ -422,7 +438,7 @@ function factorOf(it, days) {
   if (!r.length) return days;
   return days <= r.length ? r[days - 1] : r[r.length - 1] + (days - r.length) * it.day_extra;
 }
-function totalsOf(p, lines, arts, crew, trips = [], companyCosts = []) {
+function totalsOf(p, lines, arts, crew, trips = [], companyCosts = [], exp = { rev: 0, cost: 0 }) {
   const d = daysOf(p);
   const sub = lines.reduce((s, l) => s + l.line_total, 0);
   const disc = Math.round(sub * p.discount / 100), eqBase = sub - disc;
@@ -430,11 +446,11 @@ function totalsOf(p, lines, arts, crew, trips = [], companyCosts = []) {
   const artFee = arts.reduce((s, a) => s + a.fee_cents, 0), commission = arts.reduce((s, a) => s + a.commission_cents, 0);
   const crewRev = crew.reduce((s, c) => s + c.days * c.rate_cents, 0), crewCost = crew.reduce((s, c) => s + c.days * c.cost_cents, 0);
   const tripRev = trips.reduce((s, x) => s + x.rev, 0), tripCost = trips.reduce((s, x) => s + x.cost, 0);
-  const base = eqBase + artFee + crewRev + tripRev, vat = Math.round(base * VAT_RATE);
+  const base = eqBase + artFee + crewRev + tripRev + exp.rev, vat = Math.round(base * VAT_RATE);
   /* O que a empresa ganha: margem do equipamento + comissões dos artistas + (cobrado - pago) à equipa. O desconto só incide sobre o equipamento. */
-  const eqProfit = eqBase - eqCost - extCost, crewProfit = crewRev - crewCost, tripProfit = tripRev - tripCost, profit = p.sub_company_id ? base - p.sub_cost_cents : eqProfit + commission + crewProfit + tripProfit;
+  const eqProfit = eqBase - eqCost - extCost, crewProfit = crewRev - crewCost, tripProfit = tripRev - tripCost, profit = (p.sub_company_id ? base - p.sub_cost_cents : eqProfit + commission + crewProfit + tripProfit + exp.rev) - exp.cost;
   return { days: d, sub, disc, eq_base: eqBase, art_fee: artFee, crew_rev: crewRev, base, vat, total: base + vat,
-    eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
+    eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, exp_rev: exp.rev, exp_cost: exp.cost, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
     margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
 }
 function fullProject(p) {
@@ -456,8 +472,9 @@ function fullProject(p) {
     .filter(c => c.warehouse_id !== p.sub_company_id);   // a empresa subcontratada é paga pelo valor da subcontratação
   const subName = p.sub_company_id ? db.prepare('SELECT name FROM warehouses WHERE id=?').get(p.sub_company_id)?.name ?? '' : '';
   const clientInfo = p.client_id ? db.prepare('SELECT id, name, vat, address, zip, city, contact, email, phone, discount FROM clients WHERE id=?').get(p.client_id) : null;
+  const expenses = db.prepare("SELECT id, reporter, kind, description, amount_cents, spent_on, bill_cents, reimbursed FROM expenses WHERE project_id=? AND status='aprovada' ORDER BY spent_on, id").all(p.id).map(r => ({ ...r }));
   const exp = db.prepare('SELECT doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
-  return { ...p, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, totals: totalsOf(p, lines, artists, crew, trips, companyCosts), conflicts: conflictsOf(p) };
+  return { ...p, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c }; };
@@ -524,6 +541,7 @@ function billingLines(full) {
   for (const a of full.artists) out.push({ kind: 'artist', section: 'Artistas', name: a.name, summary: 'Espetáculo', qty: 1, unit_cents: a.fee_cents, discount: 0 });
   for (const c of full.crew) out.push({ kind: 'crew', section: 'Equipa', name: c.role || c.name, summary: `${d(c.days)} a ${eur(c.rate_cents)}/dia`, qty: c.days, unit_cents: c.rate_cents, discount: 0 });
   for (const x of full.trips.filter(x => x.rev > 0)) out.push({ kind: 'trip', section: 'Deslocações', name: x.description || 'Deslocação', summary: `${x.km_total} km${x.round_trip ? ' (ida e volta)' : ''} x ${eur(x.rate_cents)}/km`, qty: 1, unit_cents: x.rev, discount: 0 });
+  for (const x of full.expenses.filter(x => x.bill_cents > 0)) out.push({ kind: 'expense', section: 'Despesas', name: `${x.kind}${x.description ? ': ' + x.description : ''}`.slice(0, 120), summary: fmtDate(x.spent_on), qty: 1, unit_cents: x.bill_cents, discount: 0 });
   return out.filter(l => l.qty > 0);
 }
 const csvCell = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -588,14 +606,21 @@ async function quotePdf(p) {
     const km = `${x.km_total.toLocaleString('pt-PT')} km${x.round_trip ? ' (ida e volta)' : ''} x ${eur(x.rate_cents)}/km`;
     text(fit((x.description || 'Deslocação') + ' - ' + km, 330, 10), M); right(1, cols.qty); right(eur(x.rev), cols.price); right('-', cols.days); right(eur(x.rev), cols.sub); y -= 18;
   }
+  const billExp = full.expenses.filter(x => x.bill_cents > 0);
+  if (billExp.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('DESPESAS', M, 9, bold, grey); y -= 15; }
+  for (const x of billExp) {
+    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    text(fit(`${x.kind}${x.description ? ' - ' + x.description : ''}`, 330, 10), M); right(1, cols.qty); right(eur(x.bill_cents), cols.price); right('-', cols.days); right(eur(x.bill_cents), cols.sub); y -= 18;
+  }
   if (y < 170) { page = pdf.addPage([W, H]); y = H - M; }
   y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 20;
   const row = (label, val, f = font, size = 10) => { text(label, 330, size, f); right(val, cols.sub, size, f); y -= 16; };
-  row(t.art_fee || t.crew_rev || t.trip_rev ? 'Subtotal equipamento' : 'Subtotal', eur(t.sub));
+  row(t.art_fee || t.crew_rev || t.trip_rev || t.exp_rev ? 'Subtotal equipamento' : 'Subtotal', eur(t.sub));
   if (p.discount) row(`Desconto ${p.discount}%`, '- ' + eur(t.disc));
   if (t.art_fee) row('Artistas', eur(t.art_fee));
   if (t.crew_rev) row('Equipa', eur(t.crew_rev));
   if (t.trip_rev) row('Deslocações', eur(t.trip_rev));
+  if (t.exp_rev) row('Despesas', eur(t.exp_rev));
   row('Base tributável', eur(t.base)); row('IVA 23%', eur(t.vat));
   y -= 4; row('Total', eur(t.total), bold, 13);
   return Buffer.from(await pdf.save());
@@ -951,7 +976,7 @@ async function api(req, res, url) {
     const o = req.headers.origin;
     if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
   }
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, url.pathname === '/api/company/logo' ? 1.6e6 : 100e3);
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : 100e3);
 
   /* ----- Super-administrador: gere as empresas ----- */
   if (parts[0] === 'super') {
@@ -1055,7 +1080,8 @@ async function api(req, res, url) {
   /* O perfil "funcionario" só vê material (sem preços) e trabalha com avarias. */
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
-      || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1]);
+      || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
+      || (['my-projects', 'my-work'].includes(parts[0]) && method === 'GET') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -1413,6 +1439,132 @@ async function api(req, res, url) {
     if (method === 'DELETE') { db.prepare('DELETE FROM artists WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
 
+  if (parts[0] === 'my-projects' && method === 'GET') {   // lista mínima, sem valores, para escolher o projeto de uma despesa
+    const emp = db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id;
+    const mine = me.role === 'funcionario' && emp;   // com ficha ligada, só os projetos em que está na equipa
+    return send(res, 200, db.prepare(`SELECT id, name, start, end, status FROM projects WHERE status IN ('Pendente','Confirmado','Efetuado') ${mine ? 'AND id IN (SELECT project_id FROM project_employees WHERE employee_id=?)' : ''} ORDER BY start DESC LIMIT 100`).all(...(mine ? [emp] : [])).map(r => ({ ...r })));
+  }
+  const myEmployee = () => db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id || null;
+  if (parts[0] === 'my-work' && method === 'GET') {   // dias de trabalho do funcionário e valor a receber (sem valores cobrados ao cliente)
+    const emp = myEmployee();
+    if (!emp) return send(res, 200, { linked: false, rows: [] });
+    const rows = db.prepare(`SELECT p.id AS project_id, p.name, p.start, p.end, p.status, pe.days, pe.cost_cents, COALESCE(NULLIF(pe.role,''), e.role) AS role FROM project_employees pe
+      JOIN projects p ON p.id=pe.project_id JOIN employees e ON e.id=pe.employee_id WHERE pe.employee_id=? AND p.status<>'Cancelado' ORDER BY p.start DESC`).all(emp);
+    const rec = db.prepare('SELECT id, project_id, status, declared_cents, note, paid_at FROM payment_receipts WHERE employee_id=? ORDER BY id DESC').all(emp);
+    const today = new Date().toISOString().slice(0, 10);
+    return send(res, 200, { linked: true, rows: rows.map(r => ({ project_id: r.project_id, name: r.name, start: r.start, end: r.end, status: r.status, role: r.role, days: r.days, due_cents: r.days * r.cost_cents,
+      can_submit: r.status === 'Efetuado' || r.end <= today, receipt: rec.find(x => x.project_id === r.project_id) || null })) });
+  }
+  if (parts[0] === 'receipts') {
+    const id = +parts[1], isAdmin = me.role === 'admin';
+    const cols = 'r.id, r.project_id, p.name AS project, r.employee_id, e.name AS employee, r.user_id, r.days, r.due_cents, r.declared_cents, r.file_type, r.file_name, r.status, r.note, r.decided_by, r.paid_at, r.created_at';
+    if (method === 'GET' && !parts[1]) {
+      const rows = me.role === 'funcionario'
+        ? db.prepare(`SELECT ${cols} FROM payment_receipts r JOIN projects p ON p.id=r.project_id JOIN employees e ON e.id=r.employee_id WHERE r.user_id=? ORDER BY r.id DESC`).all(me.id)
+        : db.prepare(`SELECT ${cols} FROM payment_receipts r JOIN projects p ON p.id=r.project_id JOIN employees e ON e.id=r.employee_id ORDER BY (r.status='enviado') DESC, r.id DESC LIMIT 500`).all();
+      return send(res, 200, rows.map(r => ({ ...r })));
+    }
+    if (method === 'GET' && parts[2] === 'file') {
+      const r = db.prepare('SELECT user_id, file, file_type, file_name FROM payment_receipts WHERE id=?').get(id);
+      if (!r) throw new HttpError(404, 'Recibo não encontrado.');
+      if (me.role === 'funcionario' && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
+      return send(res, 200, Buffer.from(r.file), { 'Content-Type': r.file_type, 'Content-Disposition': `inline; filename="${String(r.file_name || 'recibo').replace(/[^\w.\-]+/g, '_')}"`, 'Cache-Control': 'private, no-store' });
+    }
+    if (method === 'POST' && !parts[1]) {
+      const emp = myEmployee();
+      need(emp, 'A sua conta ainda não está ligada à sua ficha de funcionário. Peça ao administrador.');
+      need(int(body.project_id, 1), 'Escolha o projeto.');
+      const pe = db.prepare('SELECT pe.days, pe.cost_cents, p.status, p."end" AS pend FROM project_employees pe JOIN projects p ON p.id=pe.project_id WHERE pe.project_id=? AND pe.employee_id=?').get(body.project_id, emp);
+      need(pe, 'Não está na equipa deste projeto.');
+      need(pe.status !== 'Cancelado' && (pe.status === 'Efetuado' || pe.pend <= new Date().toISOString().slice(0, 10)), 'Só pode enviar o recibo depois de o projeto terminar.');
+      need(!db.prepare("SELECT 1 FROM payment_receipts WHERE project_id=? AND employee_id=? AND status IN ('enviado','pago')").get(body.project_id, emp), 'Já enviou o recibo deste projeto.');
+      need(int(body.declared_cents, 1) && body.declared_cents <= 10000000, 'Indique o valor do recibo.');
+      const m = /^data:(application\/pdf|image\/png|image\/jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(body.file || '');
+      need(m, 'Envie o recibo em PDF, PNG ou JPG.');
+      const buf = Buffer.from(m[2], 'base64'), type = m[1];
+      need(buf.length > 100 && buf.length <= 1.7e6, 'O ficheiro é demasiado grande (máximo 1,7 MB).');
+      need((type === 'application/pdf' && buf.slice(0, 4).toString() === '%PDF') || (type === 'image/png' && buf[0] === 0x89 && buf[1] === 0x50) || (type === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8), 'Ficheiro inválido.');
+      const name = typeof body.file_name === 'string' ? body.file_name.slice(0, 100) : '';
+      const r = db.prepare('INSERT INTO payment_receipts(project_id,employee_id,user_id,reporter,days,due_cents,declared_cents,file,file_type,file_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .run(body.project_id, emp, me.id, me.name, pe.days, pe.days * pe.cost_cents, body.declared_cents, buf, type, name, new Date().toISOString());
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+    if (method === 'DELETE' && parts[1]) {
+      const r = db.prepare('SELECT user_id, status FROM payment_receipts WHERE id=?').get(id);
+      if (!r) throw new HttpError(404, 'Recibo não encontrado.');
+      if (!isAdmin) need(r.user_id === me.id && r.status !== 'pago', 'Não pode apagar este recibo.');
+      db.prepare('DELETE FROM payment_receipts WHERE id=?').run(id); return send(res, 200, { ok: true });
+    }
+    if (method === 'PUT' && parts[1]) {
+      admin();
+      need(['enviado', 'pago', 'recusado'].includes(body.status), 'Estado inválido.');
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '';
+      const r = db.prepare('UPDATE payment_receipts SET status=?, note=?, decided_by=?, paid_at=? WHERE id=?')
+        .run(body.status, note, body.status === 'enviado' ? '' : me.name, body.status === 'pago' ? new Date().toISOString() : null, id);
+      if (!r.changes) throw new HttpError(404, 'Recibo não encontrado.');
+      return send(res, 200, { ok: true });
+    }
+  }
+  if (parts[0] === 'expenses') {
+    const id = +parts[1], isAdmin = me.role === 'admin';
+    const cols = 'e.id, e.project_id, p.name AS project, e.user_id, e.reporter, e.kind, e.description, e.amount_cents, e.spent_on, (e.receipt IS NOT NULL) AS has_receipt, e.status, e.decided_by, e.note, e.bill_cents, e.reimbursed, e.created_at';
+    if (method === 'GET' && !parts[1]) {
+      const rows = me.role === 'funcionario' ? db.prepare(`SELECT ${cols} FROM expenses e JOIN projects p ON p.id=e.project_id WHERE e.user_id=? ORDER BY e.id DESC LIMIT 300`).all(me.id)
+        : db.prepare(`SELECT ${cols} FROM expenses e JOIN projects p ON p.id=e.project_id ORDER BY (e.status='pendente') DESC, e.id DESC LIMIT 500`).all();
+      return send(res, 200, rows.map(r => ({ ...r, has_receipt: !!r.has_receipt })));
+    }
+    if (method === 'GET' && parts[2] === 'receipt') {
+      const r = db.prepare('SELECT user_id, receipt, receipt_type FROM expenses WHERE id=?').get(id);
+      if (!r || !r.receipt) throw new HttpError(404, 'Sem foto.');
+      if (me.role === 'funcionario' && r.user_id !== me.id) throw new HttpError(403, 'Sem acesso.');
+      return send(res, 200, Buffer.from(r.receipt), { 'Content-Type': r.receipt_type, 'Cache-Control': 'private, no-store' });
+    }
+    if (method === 'POST' && !parts[1]) {
+      need(int(body.project_id, 1) && db.prepare("SELECT 1 FROM projects WHERE id=? AND status<>'Cancelado'").get(body.project_id), 'Escolha o projeto.');
+      need(EXPENSE_KINDS.includes(body.kind), 'Escolha o tipo de despesa.');
+      need(int(body.amount_cents, 1) && body.amount_cents <= 10000000, 'Indique o valor da despesa.');
+      need(isDate(body.spent_on), 'Indique a data da despesa.');
+      const desc = typeof body.description === 'string' ? body.description.trim().slice(0, 300) : '';
+      let buf = null, type = '';
+      if (body.receipt) {
+        const m = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(body.receipt);
+        need(m, 'A foto tem de ser PNG ou JPG.');
+        buf = Buffer.from(m[2], 'base64'); type = m[1];
+        need(buf.length > 100 && buf.length <= 1.2e6, 'A foto é demasiado grande.');
+        need((type === 'image/png' && buf[0] === 0x89 && buf[1] === 0x50) || (type === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8), 'Ficheiro de imagem inválido.');
+      }
+      const r = db.prepare('INSERT INTO expenses(project_id,user_id,reporter,kind,description,amount_cents,spent_on,receipt,receipt_type,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(body.project_id, me.id, me.name, body.kind, desc, body.amount_cents, body.spent_on, buf, type, new Date().toISOString());
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+    if (method === 'DELETE' && parts[1]) {   // o autor apaga enquanto está pendente; o administrador apaga sempre
+      const r = db.prepare('SELECT user_id, status FROM expenses WHERE id=?').get(id);
+      if (!r) throw new HttpError(404, 'Despesa não encontrada.');
+      if (!isAdmin) { need(r.user_id === me.id && r.status === 'pendente', 'Só pode apagar as suas despesas pendentes.'); }
+      db.prepare('DELETE FROM expenses WHERE id=?').run(id); return send(res, 200, { ok: true });
+    }
+    if (method === 'PUT' && parts[1]) {
+      admin();
+      const r = db.prepare('SELECT * FROM expenses WHERE id=?').get(id);
+      if (!r) throw new HttpError(404, 'Despesa não encontrada.');
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : r.note;
+      if (body.status !== undefined) {
+        need(['aprovada', 'recusada', 'pendente'].includes(body.status), 'Estado inválido.');
+        const bill = body.status === 'aprovada' ? (body.bill_cents ?? 0) : 0;
+        need(int(bill, 0) && bill <= 10000000, 'Valor a faturar inválido.');
+        db.prepare('UPDATE expenses SET status=?, note=?, bill_cents=?, decided_by=?, decided_at=?, reimbursed=? WHERE id=?')
+          .run(body.status, note, bill, body.status === 'pendente' ? '' : me.name, body.status === 'pendente' ? null : new Date().toISOString(), body.status === 'aprovada' ? r.reimbursed : 0, id);
+      } else if (body.reimbursed !== undefined) {
+        need(r.status === 'aprovada', 'Só se reembolsam despesas aprovadas.');
+        db.prepare('UPDATE expenses SET reimbursed=? WHERE id=?').run(body.reimbursed ? 1 : 0, id);
+      } else if (body.bill_cents !== undefined) {
+        need(r.status === 'aprovada' && int(body.bill_cents, 0) && body.bill_cents <= 10000000, 'Valor a faturar inválido.');
+        db.prepare('UPDATE expenses SET bill_cents=? WHERE id=?').run(body.bill_cents, id);
+      }
+      return send(res, 200, { ok: true });
+    }
+  }
+
   if (parts[0] === 'employee-categories') {
     const id = +parts[1];
     if (method === 'GET') return send(res, 200, db.prepare('SELECT c.id, c.name, (SELECT COUNT(*) FROM employees e WHERE e.category_id=c.id) AS employees FROM employee_categories c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
@@ -1686,13 +1838,22 @@ async function api(req, res, url) {
 
   if (parts[0] === 'users') {
     admin();
-    if (method === 'GET') return send(res, 200, db.prepare('SELECT id,email,name,role FROM users ORDER BY name').all());
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT id,email,name,role,employee_id FROM users ORDER BY name').all());
     if (method === 'POST') {
       need(str(body.email) && /^\S+@\S+\.\S+$/.test(body.email) && str(body.name) && ['admin', 'comercial', 'funcionario'].includes(body.role)
         && typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 200, 'Verifique o email, nome, perfil e uma palavra-passe com 8 ou mais caracteres.');
-      try { db.prepare('INSERT INTO users(email,name,role,pw) VALUES(?,?,?,?)').run(body.email.trim().toLowerCase(), body.name.trim(), body.role, hashPw(body.password)); }
+      const empId = body.employee_id ?? null;
+      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Funcionário inválido.');
+      try { db.prepare('INSERT INTO users(email,name,role,pw,employee_id) VALUES(?,?,?,?,?)').run(body.email.trim().toLowerCase(), body.name.trim(), body.role, hashPw(body.password), empId); }
       catch { throw new HttpError(409, 'Já existe um utilizador com esse email.'); }
       return send(res, 201, { ok: true });
+    }
+    if (method === 'PUT' && parts[1]) {   // ligar o utilizador a uma ficha de funcionário
+      const empId = body.employee_id ?? null;
+      need(empId === null || (int(empId, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(empId)), 'Funcionário inválido.');
+      const r = db.prepare('UPDATE users SET employee_id=? WHERE id=?').run(empId, +parts[1]);
+      if (!r.changes) throw new HttpError(404, 'Utilizador não encontrado.');
+      return send(res, 200, { ok: true });
     }
     if (method === 'DELETE' && parts[1]) {
       if (+parts[1] === me.id) throw new HttpError(400, 'Não pode apagar a sua própria conta.');

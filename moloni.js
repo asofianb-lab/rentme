@@ -3,7 +3,7 @@
    O endereço da API pode ser trocado com MOLONI_API_BASE (útil para testes). */
 const BASE = () => (process.env.MOLONI_API_BASE || 'https://api.moloni.pt/v1').replace(/\/+$/, '');
 const KEYS = ['moloni_client_id', 'moloni_client_secret', 'moloni_access_token', 'moloni_token_exp', 'moloni_refresh_token', 'moloni_company_id', 'moloni_company_name',
-  'moloni_set_id', 'moloni_set_name', 'moloni_tax_id', 'moloni_tax_value', 'moloni_unit_id', 'moloni_cat_id', 'moloni_prod_equip', 'moloni_prod_artist', 'moloni_prod_crew', 'moloni_prod_trip'];
+  'moloni_set_id', 'moloni_set_name', 'moloni_tax_id', 'moloni_tax_value', 'moloni_unit_id', 'moloni_cat_id', 'moloni_prod_equip', 'moloni_prod_artist', 'moloni_prod_crew', 'moloni_prod_trip', 'moloni_prod_expense'];
 
 class MoloniError extends Error {}
 
@@ -87,10 +87,10 @@ function moloni({ sget, sset }) {
     let cat = (Array.isArray(cats) ? cats : []).find(c => c.name === 'RentMe');
     if (!cat) { const r = await call('productCategories/insert', { company_id, parent_id: 0, name: 'RentMe', description: 'Criada pela RentMe', pos: 0 }); cat = { category_id: r.category_id }; }
     sset('moloni_cat_id', String(cat.category_id));
-    for (const k of ['equip', 'artist', 'crew', 'trip']) sset('moloni_prod_' + k, '');
+    for (const k of ['equip', 'artist', 'crew', 'trip', 'expense']) sset('moloni_prod_' + k, '');
   }
 
-  const PRODUCTS = { equip: ['RENTME-EQUIP', 'Aluguer de equipamento'], artist: ['RENTME-ARTISTA', 'Artistas'], crew: ['RENTME-EQUIPA', 'Equipa técnica'], trip: ['RENTME-DESLOC', 'Deslocações'] };
+  const PRODUCTS = { equip: ['RENTME-EQUIP', 'Aluguer de equipamento'], artist: ['RENTME-ARTISTA', 'Artistas'], crew: ['RENTME-EQUIPA', 'Equipa técnica'], trip: ['RENTME-DESLOC', 'Deslocações'], expense: ['RENTME-DESPESAS', 'Despesas'] };
   async function productId(kind) {
     if (get('moloni_prod_' + kind)) return Number(get('moloni_prod_' + kind));
     const company_id = Number(get('moloni_company_id')), [reference, name] = PRODUCTS[kind];

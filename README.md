@@ -139,5 +139,7 @@ Em **Administração → Faturação: Moloni** o administrador liga a RentMe ao 
 Em cada projeto, **Exportar para o Moloni** cria um **orçamento em rascunho** com o cliente (procurado pelo NIF e criado se não existir; sem NIF usa 999999990) e as linhas do orçamento; o desconto do projeto vai nas linhas de equipamento. Se o total no Moloni diferir do da RentMe, a app avisa. O projeto mostra quando foi exportado e pede confirmação antes de exportar outra vez. Também há **Orçamento em CSV** para importar noutros programas.
 Variável opcional `MOLONI_API_BASE` (por defeito `https://api.moloni.pt/v1`).
 
-## Categorias de funcionários
-Em **Funcionários → Categorias** (administrador) criam-se categorias (técnico de som, luz, motorista…), atribuem-se a cada funcionário e filtra-se a lista. Ao escolher a equipa de um projeto, os funcionários aparecem agrupados por categoria. Apagar uma categoria deixa os funcionários sem categoria.
+## Despesas e recibos dos funcionários
+- **Ligar utilizador a funcionário:** em Administração → Utilizadores, o utilizador de perfil *funcionário* liga-se à sua ficha de funcionário (assim vê só os seus projetos e dias).
+- **Despesas:** o funcionário lança tipo, valor, data e foto do talão num projeto; o administrador aprova (e pode indicar um valor a faturar ao cliente, que passa a linha "Despesas" no orçamento e no Moloni) ou recusa, e marca como reembolsada. As despesas aprovadas entram no custo do projeto.
+- **Recibos:** depois de o projeto terminar, o funcionário envia o recibo (PDF ou foto) com o valor; o administrador vê o valor acordado (dias × pago/dia), marca como pago ou recusa com motivo.

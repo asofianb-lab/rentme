@@ -43,12 +43,14 @@ async function load() {
   if (S.me.role === 'funcionario') {
     const [categories, items, warehouses, faults] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/warehouses'), api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''))]);
     S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.clients = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
-    if (!['inventario', 'avarias'].includes(S.view)) S.view = 'inventario';
+    await loadWork();
+    if (!['inventario', 'avarias', 'despesas', 'recibos'].includes(S.view)) S.view = 'inventario';
     applyScan(); return;
   }
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists'), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
+  await loadWork();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'disponibilidade' && S.calItem) S.cal = await api('GET', `/api/availability?item=${S.calItem}&from=${S.calFrom}&days=28${S.calWh ? '&warehouse=' + S.calWh : ''}`);
@@ -65,24 +67,27 @@ const ICONS = {
   avarias: '<path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.5"/>',
   artistas: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   funcionarios: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.5-1.7 1.8-2.5 3-2.5s2.5.8 3 2.5M14 10h4M14 14h3"/>',
+  despesas: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6"/>',
+  recibos: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 9.5v.01M17.5 14.5v.01"/>',
   utilizadores: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
 };
 let THEME = 'dark';
 try { THEME = localStorage.getItem('rm-theme') === 'light' ? 'light' : 'dark'; } catch {}
 function applyTheme() { document.documentElement.dataset.theme = THEME; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = THEME === 'light' ? '#14213d' : '#090c10'; }
 applyTheme();
+const pendingBy = k => k === 'despesas' ? S.expenses.filter(x => x.status === 'pendente').length : S.receipts.filter(r => r.status === 'enviado').length;
 function render() {
   if (!S.me) return renderLogin();
   document.body.classList.remove('loginmode');
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
-  const groups = S.me.role === 'funcionario' ? [['Material', [['inventario', 'Material'], ['avarias', 'Avarias']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Disponibilidade']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Funcionários']]]];
+  const groups = S.me.role === 'funcionario' ? [['Material', [['inventario', 'Material'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['disponibilidade', 'Disponibilidade']]], ['Material', [['inventario', 'Inventário'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Funcionários'], ['despesas', 'Despesas'], ['recibos', 'Recibos']]]];
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  const view = { projetos: viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults }[S.view]();
+  const view = { projetos: viewProjects, clientes: viewClients, inventario: viewInventory, disponibilidade: viewAvailability, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal">
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>RentMe<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
-    ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}</button>`).join('')).join('')}
+    ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
     <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
 }
@@ -191,6 +196,7 @@ function projectDetail(p) {
       ${t.art_fee ? `<span>Artistas</span><span>${eur(t.art_fee)}</span>` : ''}
       ${t.crew_rev ? `<span>Equipa</span><span>${eur(t.crew_rev)}</span>` : ''}
       ${t.trip_rev ? `<span>Deslocações</span><span>${eur(t.trip_rev)}</span>` : ''}
+      ${t.exp_rev ? `<span>Despesas</span><span>${eur(t.exp_rev)}</span>` : ''}
       <span>Base tributável</span><span>${eur(t.base)}</span><span>IVA 23%</span><span>${eur(t.vat)}</span>
       <span class="tot">Total ao cliente</span><span class="tot">${eur(t.total)}</span></div>
     <div class="internal"><h2>Resumo interno</h2><p class="note">Só para a empresa. Não aparece no PDF do cliente.</p>
@@ -207,6 +213,7 @@ function projectDetail(p) {
         ${p.trips.length ? `<span>Deslocações: cobrado ao cliente</span><span>${eur(t.trip_rev)}</span>
         <span>Deslocações: custo</span><span>− ${eur(t.trip_cost)}</span>
         <span>Margem das deslocações</span><span>${eur(t.trip_profit)}</span>` : ''}`}
+        ${t.exp_cost || t.exp_rev ? `<span>Despesas aprovadas: custo</span><span>− ${eur(t.exp_cost)}</span>${t.exp_rev ? `<span>Despesas: faturado ao cliente</span><span>${eur(t.exp_rev)}</span>` : ''}` : ''}
         <span class="tot">Ganho estimado</span><span class="tot">${eur(t.profit)} (${t.margin_pct.toLocaleString('pt-PT')} %)</span></div>
       <p class="note">Percentagem sobre a base tributável, sem IVA. O custo vem do campo "Custo/dia" de cada artigo no inventário.</p></div>
     ${inviteBlock(p)}
@@ -533,13 +540,15 @@ function viewUsers() {
       <label>Contacto<input id="w-contact"></label><label>Email<input id="w-email" type="email"></label><label>Telefone<input id="w-phone"></label></div>
     <button class="btn" data-act="addWh">Criar armazém</button></div>
   <div class="head" style="margin-top:20px"><div><h2>Utilizadores</h2><p>Administradores gerem tudo. Comerciais gerem projetos e orçamentos. Funcionários só veem o material (sem preços) e reportam avarias.</p></div></div>
-  <div class="card"><div class="scroll"><table><thead><tr><th>Nome</th><th>Email</th><th>Perfil</th><th></th></tr></thead><tbody>
+  <div class="card"><div class="scroll"><table><thead><tr><th>Nome</th><th>Email</th><th>Perfil</th><th>Ficha de funcionário</th><th></th></tr></thead><tbody>
     ${S.users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td><span class="pill muted">${esc(u.role)}</span></td>
+      <td>${u.role === 'funcionario' ? `<select data-ulink="${u.id}" aria-label="Ficha de funcionário de ${esc(u.name)}"><option value="">Sem ligação</option>${S.employees.map(e => `<option value="${e.id}" ${u.employee_id === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>` : ''}</td>
       <td>${u.id === S.me.id ? '' : `<button class="btn ghost small danger" data-deluser="${u.id}">Apagar</button>`}</td></tr>`).join('')}</tbody></table></div>
     <div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo utilizador</h2><div class="grid2">
       <label>Nome<input id="u-name"></label><label>Email<input id="u-email" type="email"></label>
       <label>Perfil<select id="u-role"><option value="comercial">comercial</option><option value="funcionario">funcionário</option><option value="admin">admin</option></select></label>
-      <label>Palavra-passe (mín. 8)<input id="u-pw" type="password" autocomplete="new-password"></label></div>
+      <label>Palavra-passe (mín. 8)<input id="u-pw" type="password" autocomplete="new-password"></label>
+      <label class="span2">Ficha de funcionário (só para o perfil funcionário: permite ver os seus projetos e enviar recibos)<select id="u-emp"><option value="">Sem ligação</option>${S.employees.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select></label></div>
       <button class="btn" data-act="addUser">Criar utilizador</button></div></div>`;
 }
 
@@ -746,7 +755,7 @@ document.addEventListener('click', e => {
       if (r) toast(r.warning || `Orçamento criado no Moloni (nº ${r.number || r.doc_id}).`);
     }),
     saveSettings: () => act(() => api('PUT', '/api/settings', { km_rate_cents: perKm($('#s-rate').value), km_cost_cents: perKm($('#s-cost').value) })),
-    addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value })),
+    addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value, employee_id: $('#u-emp').value ? +$('#u-emp').value : null })),
   })[t.dataset.act]?.();
 });
 document.addEventListener('keydown', e => {
