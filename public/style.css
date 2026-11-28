@@ -177,3 +177,9 @@ tr.sel td{background:var(--accent-bg)}
 .loginlogo{display:block;max-width:100%;height:auto;margin:0 auto 12px}
 @media (prefers-color-scheme:dark){.loginlogo{background:#fff;border-radius:14px;padding:8px 12px}}
 [hidden]{display:none!important}
+
+/* Página de entrada com fundo interativo */
+body.loginmode{background:#0b1226}
+#loginbg{position:fixed;inset:0;z-index:0;display:block}
+body.loginmode .login{position:relative;z-index:1;background:rgba(255,255,255,.96);border:0;box-shadow:0 20px 60px rgba(0,0,0,.45);backdrop-filter:blur(6px)}
+@media (prefers-color-scheme:dark){body.loginmode .login{background:rgba(26,35,64,.94);border:1px solid #3a4a7d}}

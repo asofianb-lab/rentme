@@ -59,6 +59,7 @@ async function load() {
 /* ---------- Vistas ---------- */
 function render() {
   if (!S.me) return renderLogin();
+  document.body.classList.remove('loginmode');
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const tabs = S.me.role === 'funcionario' ? [['inventario', 'Material'], ['avarias', 'Avarias']]
@@ -455,8 +456,56 @@ function viewUsers() {
       <button class="btn" data-act="addUser">Criar utilizador</button></div></div>`;
 }
 
+/* Fundo interativo da página de entrada: focos de luz de palco que seguem o rato (ou o dedo) */
+function startLoginBg() {
+  const cv = $('#loginbg'); if (!cv) return;
+  const ctx = cv.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let W = 0, H = 0, dpr = 1, ptr = null, t0 = performance.now();
+  const beams = [[.14, '255,140,26', 0], [.38, '120,170,255', 1.7], [.62, '255,255,255', 3.1], [.86, '255,140,26', 4.6]].map(([x, c, ph]) => ({ x, c, ph, ang: 0 }));
+  const dust = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), r: .6 + Math.random() * 1.6, s: .02 + Math.random() * .05, p: Math.random() * 6.28 }));
+  const size = () => { dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+  size();
+  const move = e => { const p = e.touches ? e.touches[0] : e; ptr = { x: p.clientX, y: p.clientY, at: performance.now() }; };
+  const click = e => { const p = e.touches ? e.touches[0] : e; flashes.push({ x: p.clientX, y: p.clientY, at: performance.now() }); };
+  const flashes = [];
+  addEventListener('resize', size); addEventListener('mousemove', move); addEventListener('touchmove', move, { passive: true }); addEventListener('pointerdown', click);
+  const stop = () => { removeEventListener('resize', size); removeEventListener('mousemove', move); removeEventListener('touchmove', move); removeEventListener('pointerdown', click); };
+  function frame(now) {
+    if (!cv.isConnected) return stop();
+    const t = (now - t0) / 1000;
+    ctx.clearRect(0, 0, W, H);
+    const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0b1226'); g.addColorStop(1, '#1b2b52'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const live = ptr && now - ptr.at < 4000;
+    for (const b of beams) {
+      const sx = b.x * W, sway = Math.sin(t * .5 + b.ph) * .32;
+      const want = live ? Math.atan2(ptr.x - sx, Math.max(ptr.y, 80)) : sway;
+      b.ang += (want - b.ang) * (live ? .06 : .02);
+      const len = H * 1.15, spread = .09 + .03 * Math.sin(t + b.ph);
+      const ex = sx + Math.sin(b.ang) * len, ey = Math.cos(b.ang) * len;
+      const nx = Math.cos(b.ang), ny = -Math.sin(b.ang), half = len * spread;
+      const gr = ctx.createLinearGradient(sx, 0, ex, ey); gr.addColorStop(0, `rgba(${b.c},.30)`); gr.addColorStop(1, `rgba(${b.c},0)`);
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(sx - 6, -10); ctx.lineTo(sx + 6, -10); ctx.lineTo(ex + nx * half, ey + ny * half); ctx.lineTo(ex - nx * half, ey - ny * half); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = `rgba(${b.c},.9)`; ctx.beginPath(); ctx.arc(sx, 4, 4, 0, 6.28); ctx.fill();
+    }
+    for (const d of dust) {
+      const x = ((d.x + Math.sin(t * d.s + d.p) * .03) % 1) * W, y = ((d.y - t * d.s * .15) % 1 + 1) % 1 * H;
+      ctx.fillStyle = `rgba(255,255,255,${.12 + .12 * Math.sin(t * 1.3 + d.p)})`; ctx.beginPath(); ctx.arc(x, y, d.r, 0, 6.28); ctx.fill();
+    }
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i], a = (now - f.at) / 900; if (a >= 1) { flashes.splice(i, 1); continue; }
+      ctx.strokeStyle = `rgba(255,140,26,${.55 * (1 - a)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(f.x, f.y, 10 + a * 120, 0, 6.28); ctx.stroke();
+    }
+    if (live) { const r = ctx.createRadialGradient(ptr.x, ptr.y, 0, ptr.x, ptr.y, 140); r.addColorStop(0, 'rgba(255,140,26,.22)'); r.addColorStop(1, 'rgba(255,140,26,0)'); ctx.fillStyle = r; ctx.fillRect(ptr.x - 140, ptr.y - 140, 280, 280); }
+    ctx.globalCompositeOperation = 'source-over';
+    if (!still) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
 function renderLogin() {
-  $('#root').innerHTML = `<div class="login"><img class="loginlogo" src="/logo.svg" alt="RentMe" width="230"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
+  document.body.classList.add('loginmode');
+  $('#root').innerHTML = `<canvas id="loginbg" aria-hidden="true"></canvas><div class="login"><img class="loginlogo" src="/logo.svg" alt="RentMe" width="230"><p class="note">Entre com a sua conta.</p><form id="login"><label>Email<input id="l-email" type="email" autocomplete="username" required></label>
     <label>Palavra-passe<input id="l-pw" type="password" autocomplete="current-password" required></label>
     <label id="l-co-wrap" ${S.needCo ? '' : 'hidden'}>Código da empresa<input id="l-co" autocomplete="organization" autocapitalize="none" value="${esc(S.coCode || '')}"></label>
     <div class="err" id="l-err" role="alert">${esc(S.showErr)}</div><button class="btn" type="submit">Entrar</button></form></div>`;
@@ -465,6 +514,7 @@ function renderLogin() {
     try { S.me = await api('POST', '/api/login', { email: $('#l-email').value, password: $('#l-pw').value, company: $('#l-co').value }); S.showErr = ''; S.needCo = false; await load(); render(); }
     catch (err) { S.showErr = err.message; $('#l-err').textContent = err.message; if (err.data?.need_company) { S.needCo = true; $('#l-co-wrap').hidden = false; $('#l-co').focus(); } }
   };
+  startLoginBg();
 }
 
 /* ----- Avarias ----- */
