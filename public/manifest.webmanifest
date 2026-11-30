@@ -2,7 +2,7 @@
   "name": "Rentcase",
   "short_name": "Rentcase",
   "lang": "pt-PT",
-  "start_url": "/",
+  "start_url": "/entrar",
   "display": "standalone",
   "background_color": "#14213d",
   "theme_color": "#14213d",

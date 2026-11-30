@@ -262,3 +262,6 @@ Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores
 - **Lembretes automáticos por email** ao cliente (email da ficha do cliente; precisa de SMTP): 3 dias antes de vencer e em atraso, no máximo um por semana, desligável em Administração. Há também o botão "Lembrar" por pagamento.
 - **Margem real vs estimada:** no resumo interno do projeto e no Financeiro: lucro previsto (orçamento) vs lucro real (depois de despesas aprovadas e prémios) e o desvio.
 - **Previsão de tesouraria** (Financeiro): próximos 6 meses com entradas (pagamentos por receber; projetos confirmados sem plano na data do evento + prazo), saídas (salários e prémios, compras por pagar, recibos e despesas pendentes, custos variáveis dos projetos confirmados) e saldo, a partir do "saldo atual em conta" que se indica. Os orçamentos ainda não confirmados aparecem como "possível" e não entram no saldo.
+
+## Domínio e página de venda
+O endereço principal (`/`) mostra a página pública de venda (apresentação, vídeos, preços e registo). A app fica em `/entrar`; links com `?c=`, `?i=` ou `?u=` (etiquetas QR, acessos das empresas) continuam a abrir a app diretamente. A app instalada no telemóvel abre sempre em `/entrar`. Defina `PUBLIC_URL` com o domínio (por exemplo `https://rentcase.pt`).

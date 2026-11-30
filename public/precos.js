@@ -88,6 +88,7 @@ async function waitSignup(token) {
   root.innerHTML = `<div class="pdone"><h1>Pagamento recebido</h1><p>A conta ainda está a ser criada. Vai receber o acesso por email dentro de instantes.</p></div>`;
 }
 (async () => {
+  if (matchMedia('(display-mode: standalone)').matches && !location.search) return location.replace('/entrar');
   const q = new URLSearchParams(location.search);
   if (q.get('ok') && q.get('s')) return waitSignup(q.get('s'));
   try { const d = await j('GET', '/api/public/plans'); P.plans = d.plans; P.payments = d.payments; P.trial = d.trial_days; P.plan = (d.plans.find(p => p.popular) || d.plans[0]).id; } catch { P.err = 'Não foi possível carregar os planos.'; }

@@ -1127,7 +1127,7 @@ async function provisionSignup(sg, stripeIds = {}) {
   master.prepare("UPDATE signups SET status='ativa', slug=?, temp_pw=? WHERE id=?").run(slug, pw, cur.id);
   const cfg = mailConfig();
   if (cfg.configured) {
-    const base = (process.env.PUBLIC_URL || '').replace(/\/+$/, ''), text = `Olá ${cur.admin_name},\n\nA subscrição do plano ${plan.name} foi confirmada e a conta da ${cur.company_name} já está pronta.\n\nEndereço: ${base ? base + '/' : ''}?c=${slug}\nEmail: ${cur.admin_email}\nPalavra-passe temporária: ${pw}\n\nAltere a palavra-passe depois de entrar.\n\nRentcase`;
+    const base = (process.env.PUBLIC_URL || '').replace(/\/+$/, ''), text = `Olá ${cur.admin_name},\n\nA subscrição do plano ${plan.name} foi confirmada e a conta da ${cur.company_name} já está pronta.\n\nEndereço: ${base}/entrar?c=${slug}\nEmail: ${cur.admin_email}\nPalavra-passe temporária: ${pw}\n\nAltere a palavra-passe depois de entrar.\n\nRentcase`;
     const raw = [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${cur.admin_email}>`, `Subject: ${encWord('A sua conta Rentcase está pronta')}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
     try { await smtpSend(cfg, cur.admin_email, raw); } catch (e) { console.error('Email de boas-vindas:', e.message); }
   }
@@ -1904,7 +1904,7 @@ async function api(req, res, url) {
     if (method === 'POST' && parts[1] === 'portal') {
       need(co.stripe_customer, 'Esta conta não tem subscrição associada.');
       const origin = (process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`).replace(/\/+$/, '');
-      const r = await stripeCall('/v1/billing_portal/sessions', { customer: co.stripe_customer, return_url: origin + '/' });
+      const r = await stripeCall('/v1/billing_portal/sessions', { customer: co.stripe_customer, return_url: origin + '/entrar' });
       return send(res, 200, { url: r.url });
     }
   }
@@ -3227,7 +3227,8 @@ http.createServer(async (req, res) => {
         return send(res, 200, portalHtml(db.prepare('SELECT * FROM projects WHERE id=?').get(pr.id), here, url.searchParams.get('e')), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       });
     }
-    const name = url.pathname === '/' ? 'index.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
+    const isApp = url.pathname === '/entrar' || (url.pathname === '/' && ['c', 'i', 'u'].some(k => url.searchParams.has(k)));
+    const name = isApp ? 'index.html' : url.pathname === '/' ? 'precos.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
     const f = files.get(name);
     if (!f) return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' });
     return send(res, 200, f, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': /\.(js|css|html|webmanifest)$/.test(name) ? 'no-cache' : 'public, max-age=300' });
