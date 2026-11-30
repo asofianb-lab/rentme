@@ -3227,7 +3227,8 @@ http.createServer(async (req, res) => {
         return send(res, 200, portalHtml(db.prepare('SELECT * FROM projects WHERE id=?').get(pr.id), here, url.searchParams.get('e')), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       });
     }
-    const isApp = url.pathname === '/entrar' || (url.pathname === '/' && ['c', 'i', 'u'].some(k => url.searchParams.has(k)));
+    const appHost = /^app\./i.test(req.headers.host || '');
+    const isApp = url.pathname === '/entrar' || (url.pathname === '/' && (appHost || ['c', 'i', 'u'].some(k => url.searchParams.has(k))));
     const name = isApp ? 'index.html' : url.pathname === '/' ? 'precos.html' : url.pathname === '/super' ? 'super.html' : url.pathname.slice(1);
     const f = files.get(name);
     if (!f) return send(res, 404, 'Não encontrado', { 'Content-Type': 'text/plain; charset=utf-8' });

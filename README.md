@@ -264,4 +264,6 @@ Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores
 - **Previsão de tesouraria** (Financeiro): próximos 6 meses com entradas (pagamentos por receber; projetos confirmados sem plano na data do evento + prazo), saídas (salários e prémios, compras por pagar, recibos e despesas pendentes, custos variáveis dos projetos confirmados) e saldo, a partir do "saldo atual em conta" que se indica. Os orçamentos ainda não confirmados aparecem como "possível" e não entram no saldo.
 
 ## Domínio e página de venda
-O endereço principal (`/`) mostra a página pública de venda (apresentação, vídeos, preços e registo). A app fica em `/entrar`; links com `?c=`, `?i=` ou `?u=` (etiquetas QR, acessos das empresas) continuam a abrir a app diretamente. A app instalada no telemóvel abre sempre em `/entrar`. Defina `PUBLIC_URL` com o domínio (por exemplo `https://rentcase.pt`).
+Num domínio principal (por exemplo `rentcase.pt`), `/` mostra a página pública de venda (apresentação, vídeos, preços e registo). A app fica em `/entrar`; links com `?c=`, `?i=` ou `?u=` (etiquetas QR, acessos das empresas) continuam a abrir a app diretamente. A app instalada no telemóvel abre sempre em `/entrar`. Defina `PUBLIC_URL` com o domínio (por exemplo `https://rentcase.pt`).
+
+Num endereço que começa por `app.` (por exemplo `app.rentcase.pt`), `/` abre a própria app; a página de venda fica em `/precos.html`.
