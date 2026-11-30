@@ -30,7 +30,7 @@ async function openScanner() {
       const codes = await det.detect(v); if (!codes.length) return;
       const t = codes[0].rawValue, now = Date.now();
       if (t === last && now - lastAt < 3000) return; last = t; lastAt = now;
-      if (!handleQr(t)) toast('Este QR não é de uma etiqueta RentMe.');
+      if (!handleQr(t)) toast('Este QR não é de uma etiqueta Rentcase.');
     } catch { }
   }, 250);
 }

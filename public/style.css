@@ -1,4 +1,4 @@
-/* RentMe: tema escuro profissional por defeito, tema claro opcional (html[data-theme=light]) */
+/* Rentcase: tema escuro profissional por defeito, tema claro opcional (html[data-theme=light]) */
 :root{
   --bg:#0c0f14; --surface:#141922; --surface2:#1b222d; --line:#232b37; --line2:#2f3948;
   --ink:#e9edf3; --muted:#8f9bad; --accent:#ff8c1a; --accent-hover:#ffa03d; --accent-ink:#1d1204; --accent-bg:rgba(255,140,26,.13);

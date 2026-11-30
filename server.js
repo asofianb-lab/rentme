@@ -1,6 +1,6 @@
 'use strict';
 /*
- * RentMe – servidor web.
+ * Rentcase – servidor web.
  * Node >= 22.13 (SQLite incluído). Única dependência: pdf-lib (orçamentos em PDF).
  */
 const http = require('node:http');
@@ -219,7 +219,7 @@ function inviteContent(cfg, kind, ent, p, seq, cancel) {
     `SUMMARY:${icsEsc(p.name)}`, ...(p.location && !cancel ? [`LOCATION:${icsEsc(p.location.split(/\r?\n/)[0])}`] : []), ...(desc.length ? [`DESCRIPTION:${icsEsc(desc.join('\n'))}`] : []),
     `ORGANIZER;CN=${icsEsc(cfg.fromName)}:mailto:${cfg.from}`, `ATTENDEE;CN=${icsEsc(ent.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=${cancel ? 'FALSE' : 'TRUE'}:mailto:${ent.email}`,
     `STATUS:${cancel ? 'CANCELLED' : 'CONFIRMED'}`, 'TRANSP:OPAQUE', 'END:VEVENT'];
-  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RentMe//PT', 'CALSCALE:GREGORIAN', `METHOD:${method}`, ...ev, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Rentcase//PT', 'CALSCALE:GREGORIAN', `METHOD:${method}`, ...ev, 'END:VCALENDAR'].map(icsFold).join('\r\n') + '\r\n';
   const when = `${fmtPt(p.start)} a ${fmtPt(p.end)}`;
   const text = cancel ? `Olá ${ent.name},\n\nO projeto "${p.name}" (${when}) foi cancelado ou deixou de estar confirmado. O evento foi removido da sua agenda.\n\n${cfg.fromName}`
     : `Olá ${ent.name},\n\nO projeto "${p.name}" está confirmado para ${when}.\n\n${desc.join('\n')}\n\nAceite o convite em anexo para o juntar à sua agenda.${seq ? ' (Atualização: substitui o convite anterior.)' : ''}\n\n${cfg.fromName}`;
@@ -1077,7 +1077,7 @@ function ensurePartnerRecords(slug, name) {
   if (!w) {
     const same = db.prepare("SELECT id, external, partner_slug FROM warehouses WHERE name=?").get(name);
     if (same && same.external && !same.partner_slug) { db.prepare('UPDATE warehouses SET partner_slug=? WHERE id=?').run(slug, same.id); w = same; }
-    else { const nm = same ? name + ' (RentMe)' : name; w = { id: Number(db.prepare("INSERT INTO warehouses(name,external,partner_slug) VALUES(?,1,?)").run(nm, slug).lastInsertRowid) }; }
+    else { const nm = same ? name + ' (Rentcase)' : name; w = { id: Number(db.prepare("INSERT INTO warehouses(name,external,partner_slug) VALUES(?,1,?)").run(nm, slug).lastInsertRowid) }; }
   }
   let c = db.prepare('SELECT id FROM clients WHERE name=? COLLATE NOCASE').get(name);
   if (!c) c = { id: Number(db.prepare("INSERT INTO clients(name,kind) VALUES(?,'parceira')").run(name).lastInsertRowid) };
@@ -1093,7 +1093,7 @@ const PLANS = (() => {
   try { if (process.env.PLANS_JSON) { const p = JSON.parse(process.env.PLANS_JSON); if (Array.isArray(p) && p.length) return p; } } catch { console.error('PLANS_JSON inválido; a usar os planos por omissão.'); }
   return [
     { id: 'essencial', name: 'Essencial', month: 2900, year: 29000, users: 3, features: ['Projetos, orçamentos e PDF', 'Inventário com QR e etiquetas', 'Calendário de disponibilidade', 'Até 3 utilizadores'] },
-    { id: 'profissional', name: 'Profissional', month: 5900, year: 59000, users: 10, popular: true, features: ['Tudo do Essencial', 'Colaboradores, artistas e recibos', 'Portal do cliente e financeiro', 'Parceiros RentMe', 'Até 10 utilizadores'] },
+    { id: 'profissional', name: 'Profissional', month: 5900, year: 59000, users: 10, popular: true, features: ['Tudo do Essencial', 'Colaboradores, artistas e recibos', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Até 10 utilizadores'] },
     { id: 'empresa', name: 'Empresa', month: 9900, year: 99000, users: 50, features: ['Tudo do Profissional', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
 })();
 const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
@@ -1127,8 +1127,8 @@ async function provisionSignup(sg, stripeIds = {}) {
   master.prepare("UPDATE signups SET status='ativa', slug=?, temp_pw=? WHERE id=?").run(slug, pw, cur.id);
   const cfg = mailConfig();
   if (cfg.configured) {
-    const base = (process.env.PUBLIC_URL || '').replace(/\/+$/, ''), text = `Olá ${cur.admin_name},\n\nA subscrição do plano ${plan.name} foi confirmada e a conta da ${cur.company_name} já está pronta.\n\nEndereço: ${base ? base + '/' : ''}?c=${slug}\nEmail: ${cur.admin_email}\nPalavra-passe temporária: ${pw}\n\nAltere a palavra-passe depois de entrar.\n\nRentMe`;
-    const raw = [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${cur.admin_email}>`, `Subject: ${encWord('A sua conta RentMe está pronta')}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
+    const base = (process.env.PUBLIC_URL || '').replace(/\/+$/, ''), text = `Olá ${cur.admin_name},\n\nA subscrição do plano ${plan.name} foi confirmada e a conta da ${cur.company_name} já está pronta.\n\nEndereço: ${base ? base + '/' : ''}?c=${slug}\nEmail: ${cur.admin_email}\nPalavra-passe temporária: ${pw}\n\nAltere a palavra-passe depois de entrar.\n\nRentcase`;
+    const raw = [`From: "${encWord(hdr(cfg.fromName))}" <${cfg.from}>`, `To: <${cur.admin_email}>`, `Subject: ${encWord('A sua conta Rentcase está pronta')}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
     try { await smtpSend(cfg, cur.admin_email, raw); } catch (e) { console.error('Email de boas-vindas:', e.message); }
   }
 }
@@ -1400,7 +1400,7 @@ const str = (v, max = 200) => typeof v === 'string' && v.trim().length > 0 && v.
 /* ---------- Imagens dos artigos: pesquisa na internet (Openverse e Wikimedia Commons) ---------- */
 const IMG_HOSTS = h => h === 'openverse.org' || h.endsWith('.openverse.org') || h === 'wikimedia.org' || h.endsWith('.wikimedia.org');
 async function getJson(u) {
-  const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'RentMe/1.0', Accept: 'application/json' } });
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'Rentcase/1.0', Accept: 'application/json' } });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
@@ -1427,7 +1427,7 @@ async function fetchImage(u) {
   for (let hop = 0; hop < 4; hop++) {
     let p; try { p = new URL(u); } catch { throw new HttpError(400, 'Endereço de imagem inválido.'); }
     if (p.protocol !== 'https:' || !IMG_HOSTS(p.hostname)) throw new HttpError(400, 'Origem de imagem não permitida.');
-    const r = await fetch(p, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'RentMe/1.0' } });
+    const r = await fetch(p, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Rentcase/1.0' } });
     if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = new URL(r.headers.get('location'), p).href; continue; }
     if (!r.ok) throw new HttpError(502, 'Não foi possível descarregar a imagem.');
     const buf = Buffer.from(await r.arrayBuffer());
@@ -1540,7 +1540,7 @@ async function api(req, res, url) {
         mode: 'subscription', locale: 'pt', customer_email: email, client_reference_id: String(sid), allow_promotion_codes: 'true', billing_address_collection: 'required', tax_id_collection: { enabled: 'true' },
         success_url: `${origin}/precos.html?ok=1&s=${token}`, cancel_url: `${origin}/precos.html?cancelado=1`, metadata: { signup: String(sid) },
         subscription_data: { metadata: { signup: String(sid) }, ...(trial ? { trial_period_days: trial } : {}) },
-        line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: plan[body.interval], recurring: { interval: body.interval }, product_data: { name: `RentMe ${plan.name} (${body.interval === 'year' ? 'anual' : 'mensal'})` } } }] });
+        line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: plan[body.interval], recurring: { interval: body.interval }, product_data: { name: `Rentcase ${plan.name} (${body.interval === 'year' ? 'anual' : 'mensal'})` } } }] });
       return send(res, 200, { url: sess.url });
     }
     if (parts[1] === 'signup' && method === 'GET') {
@@ -2811,7 +2811,7 @@ async function api(req, res, url) {
         const theirs = doc.total !== undefined && doc.total !== '' && !isNaN(+doc.total) ? Math.round(+doc.total * 100) : null;
         db.prepare('INSERT INTO project_exports(project_id,provider,doc_id,number,total_cents,at) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET doc_id=excluded.doc_id, number=excluded.number, total_cents=excluded.total_cents, at=excluded.at')
           .run(id, 'moloni', doc.document_id, String(doc.number ?? ''), ours, new Date().toISOString());
-        const warning = theirs !== null && Math.abs(theirs - ours) > 1 ? `O total no Moloni (${eur(theirs)}) difere do da RentMe (${eur(ours)}). Confirme o orçamento no Moloni antes de o enviar.` : '';
+        const warning = theirs !== null && Math.abs(theirs - ours) > 1 ? `O total no Moloni (${eur(theirs)}) difere do da Rentcase (${eur(ours)}). Confirme o orçamento no Moloni antes de o enviar.` : '';
         return send(res, 200, { doc_id: doc.document_id, number: doc.number ?? '', warning, project: fullProject(getProject(id)) });
       } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
     }
@@ -3121,7 +3121,7 @@ function icalOf() {
   const d = s => s.replace(/-/g, ''), nextDay = s => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
   const ev = db.prepare("SELECT * FROM projects WHERE status<>'Cancelado' ORDER BY start").all().flatMap(p => ['BEGIN:VEVENT', `UID:proj-${p.id}@rentme`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, `DTSTART;VALUE=DATE:${d(p.start)}`, `DTEND;VALUE=DATE:${nextDay(p.end)}`,
     `SUMMARY:${icsEsc(p.name + (p.client ? ' (' + p.client + ')' : ''))}`, p.location ? `LOCATION:${icsEsc(p.location)}` : '', `STATUS:${FIRM.includes(p.status) ? 'CONFIRMED' : 'TENTATIVE'}`, `DESCRIPTION:${icsEsc('Estado: ' + p.status)}`, 'END:VEVENT'].filter(Boolean));
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RentMe//PT', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${icsEsc(companyName())}`, ...ev, 'END:VCALENDAR'].join('\r\n');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Rentcase//PT', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${icsEsc(companyName())}`, ...ev, 'END:VCALENDAR'].join('\r\n');
 }
 function readBodyRaw(req, max = 20e3) {
   return new Promise((resolve, reject) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else ch.push(c); }); req.on('end', () => resolve(Buffer.concat(ch))); });
@@ -3235,4 +3235,4 @@ http.createServer(async (req, res) => {
     if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.extra || {}) });
     console.error(e); send(res, 500, { error: 'Erro interno.' });
   }
-}).listen(PORT, () => console.log(`RentMe em http://localhost:${PORT}`));
+}).listen(PORT, () => console.log(`Rentcase em http://localhost:${PORT}`));

@@ -84,8 +84,8 @@ function moloni({ sget, sset }) {
     if (!unit) throw new MoloniError('Não encontrei unidades de medida no Moloni.');
     sset('moloni_unit_id', String(unit.unit_id));
     const cats = await call('productCategories/getAll', { company_id, parent_id: 0 });
-    let cat = (Array.isArray(cats) ? cats : []).find(c => c.name === 'RentMe');
-    if (!cat) { const r = await call('productCategories/insert', { company_id, parent_id: 0, name: 'RentMe', description: 'Criada pela RentMe', pos: 0 }); cat = { category_id: r.category_id }; }
+    let cat = (Array.isArray(cats) ? cats : []).find(c => ['Rentcase','Roadcase','RentMe'].includes(c.name));
+    if (!cat) { const r = await call('productCategories/insert', { company_id, parent_id: 0, name: 'Rentcase', description: 'Criada pela Rentcase', pos: 0 }); cat = { category_id: r.category_id }; }
     sset('moloni_cat_id', String(cat.category_id));
     for (const k of ['equip', 'artist', 'crew', 'trip', 'expense']) sset('moloni_prod_' + k, '');
   }
@@ -108,7 +108,7 @@ function moloni({ sget, sset }) {
     return Number(id);
   }
 
-  /* Devolve o customer_id do Moloni (procura por NIF; cria se não existir). `c` = ficha do cliente na RentMe. */
+  /* Devolve o customer_id do Moloni (procura por NIF; cria se não existir). `c` = ficha do cliente na Rentcase. */
   async function customerId(c) {
     const company_id = Number(get('moloni_company_id'));
     if (c.moloni_id) return { id: Number(c.moloni_id), created: false };

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       app_url:
-        description: 'Endereço https da RentMe (ex.: https://a-sua-app.up.railway.app)'
+        description: 'Endereço https da Rentcase (ex.: https://a-sua-app.up.railway.app)'
         required: true
 jobs:
   apk:
@@ -17,11 +17,11 @@ jobs:
       - name: Preparar projeto Android
         working-directory: mobile
         env:
-          RENTME_URL: ${{ inputs.app_url }}
+          RENTCASE_URL: ${{ inputs.app_url }}
         run: |
           npm install
           npx cap add android
-          # ícone da app a partir do ícone da RentMe
+          # ícone da app a partir do ícone da Rentcase
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do cp ../public/icon-512.png android/app/src/main/res/mipmap-$d/ic_launcher.png; cp ../public/icon-512.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png; cp ../public/icon-512.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png; done
           npx cap sync android
       - name: Compilar APK
@@ -29,5 +29,5 @@ jobs:
         run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: RentMe-android-apk
+          name: Rentcase-android-apk
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk

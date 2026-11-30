@@ -1,8 +1,8 @@
 {
-  "name": "rentme-mobile",
+  "name": "rentcase-mobile",
   "version": "1.0.0",
   "private": true,
-  "description": "Aplicação Android e iOS da RentMe (Capacitor) – abre a RentMe alojada no servidor",
+  "description": "Aplicação Android e iOS da Rentcase (Capacitor) – abre a Rentcase alojada no servidor",
   "scripts": {
     "sync": "cap sync",
     "android": "cap open android",
