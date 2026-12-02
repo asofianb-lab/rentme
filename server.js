@@ -1187,8 +1187,10 @@ if (!master.prepare('SELECT 1 FROM supers LIMIT 1').get()) {
 if (process.env.SUPER_PASSWORD) {
   const email = (process.env.SUPER_EMAIL || process.env.ADMIN_EMAIL || 'admin@exemplo.pt').toLowerCase();
   const row = master.prepare('SELECT pw FROM supers WHERE email=?').get(email);
-  if (!row) master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(process.env.SUPER_PASSWORD));
-  else if (!checkPw(process.env.SUPER_PASSWORD, row.pw)) master.prepare('UPDATE supers SET pw=? WHERE email=?').run(hashPw(process.env.SUPER_PASSWORD), email);
+  if (!row) {
+    if (master.prepare('SELECT COUNT(*) n FROM supers').get().n === 1) master.prepare('UPDATE supers SET email=?, pw=?').run(email, hashPw(process.env.SUPER_PASSWORD));
+    else master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(process.env.SUPER_PASSWORD));
+  } else if (!checkPw(process.env.SUPER_PASSWORD, row.pw)) master.prepare('UPDATE supers SET pw=? WHERE email=?').run(hashPw(process.env.SUPER_PASSWORD), email);
 }
 /* ---------- Empresa de demonstração (para mostrar a clientes) ----------
    Cria a empresa "demo" com artigos, clientes, projetos, equipa, despesas e avarias. As datas são relativas a hoje, por isso há sempre
