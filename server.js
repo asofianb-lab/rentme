@@ -855,6 +855,15 @@ async function contractPdf(p) {
   } else { y -= 13; put('Data: ____/____/________', x2, 9, font, grey); }
   return Buffer.from(await pdf.save());
 }
+/* Aviso por email à empresa quando o cliente aprova ou assina no portal (não bloqueia nem falha o pedido do cliente). */
+function notifyCompany(p, what, who) {
+  try {
+    const cfg = mailConfig(), to = coInfo().email;
+    if (!cfg.configured || !to || !EMAIL_RE.test(to)) return;
+    const subject = `${what === 'aprovou' ? 'Orçamento aprovado' : 'Contrato assinado'}: ${p.name}`, text = `${who} ${what === 'aprovou' ? 'aprovou o orçamento' : 'assinou o contrato'} do projeto "${p.name}"${p.client ? ' (' + p.client + ')' : ''} através do portal do cliente.\n\nAbra a app para ver os detalhes.\n\n${companyName()}`;
+    sendText(cfg, to, subject, text).catch(e => console.error('Aviso à empresa falhou:', e.message));
+  } catch (e) { console.error('Aviso à empresa falhou:', e.message); }
+}
 function signContract(p, { name, signature, ip, via }) {
   if (db.prepare('SELECT 1 FROM contract_signatures WHERE project_id=?').get(p.id)) throw new HttpError(409, 'Este contrato já está assinado.');
   need(typeof name === 'string' && name.trim().length >= 2 && name.length <= 100, 'Indique o nome de quem assina.');
@@ -865,6 +874,7 @@ function signContract(p, { name, signature, ip, via }) {
   const full = fullProject(p), clauses = contractClauses(full), now = new Date().toISOString();
   db.prepare('INSERT INTO contract_signatures(project_id,signed_by,signed_at,ip,via,clauses,hash,png) VALUES(?,?,?,?,?,?,?,?)').run(p.id, name.trim(), now, String(ip || '').slice(0, 60), via, clauses, ctrHash(p, full, clauses), png);
   db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, name.trim(), via === 'portal' ? 'cliente' : 'equipa', 'POST', `/projects/${p.id}/contrato-assinado`, 200);
+  if (via === 'portal') notifyCompany(p, 'assinou', name.trim());
 }
 
 /* Pagamentos em prestações (sinal + restante) e lembretes ao cliente */
@@ -3321,6 +3331,7 @@ http.createServer(async (req, res) => {
           if (['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at) {
             db.prepare("UPDATE projects SET approved_at=?, approved_by=?, status=CASE WHEN status='Orçamento enviado' THEN 'Pendente' ELSE status END WHERE id=?").run(new Date().toISOString(), nm, pr.id);
             db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(new Date().toISOString(), nm, 'cliente', 'POST', `/projects/${pr.id}/aprovado-pelo-cliente`, 200);
+            notifyCompany(pr, 'aprovou', nm);
           }
           return send(res, 303, '', { Location: here });
         }
