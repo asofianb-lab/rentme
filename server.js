@@ -1588,7 +1588,7 @@ async function api(req, res, url) {
       return send(res, 200, master.prepare('SELECT * FROM companies ORDER BY id').all().map(r => {
         const c = openCompany(r);
         const n = als.run(c, () => ({ users: db.prepare('SELECT COUNT(*) n FROM users').get().n, projects: db.prepare('SELECT COUNT(*) n FROM projects').get().n }));
-        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', ...n };
+        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', max_users: r.max_users || 0, ...n };
       }));
     }
     if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
@@ -1614,6 +1614,11 @@ async function api(req, res, url) {
       if (parts[3] === 'active' && method === 'PUT') {
         master.prepare('UPDATE companies SET active=? WHERE id=?').run(body.active ? 1 : 0, row.id);
         if (!body.active) opened.delete(row.id);
+        return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'max-users' && method === 'PUT') {   // limite de utilizadores à medida (0 = sem limite)
+        need(Number.isInteger(body.max_users) && body.max_users >= 0 && body.max_users <= 100000, 'Indique um número inteiro (0 = sem limite).');
+        master.prepare('UPDATE companies SET max_users=? WHERE id=?').run(body.max_users, row.id);
         return send(res, 200, { ok: true });
       }
       if (parts[3] === 'plan' && method === 'PUT') {   // muda o plano (ou tira o plano: sem limites)
