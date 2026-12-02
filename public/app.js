@@ -798,7 +798,7 @@ function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
   ${S.billing && S.billing.plan ? `<div class="card"><h2>Subscrição</h2><p>Plano <b>${esc(S.billing.plan)}</b> · ${({ active: 'ativa', trialing: 'em período de teste', past_due: 'pagamento em atraso', canceled: 'cancelada' })[S.billing.status] || esc(S.billing.status)}${S.billing.period_end ? ` · renova ou termina em ${fmt(S.billing.period_end)}` : ''}</p>
-    <p class="note">${S.billing.users} de ${S.billing.max_users || 'ilimitados'} utilizadores.</p>${S.billing.manage ? '<button class="btn ghost" data-act="billing">Gerir subscrição e faturas</button>' : ''}</div>` : ''}
+    <p class="note">${S.billing.users} de ${S.billing.max_users || 'ilimitados'} utilizadores.</p>${S.billing.extra ? `<div class="card" style="margin:12px 0;background:var(--bg)"><b>Utilizadores extra</b><p class="note">O plano inclui ${S.billing.extra.base} utilizadores. Cada utilizador extra custa ${eur(S.billing.extra.price_cents)} por mês (sem IVA), cobrado na subscrição.</p>${S.billing.extra.can_buy ? `<div class="row"><label>Extra<input id="ex-qty" type="number" min="0" step="1" value="${S.billing.extra.users}" style="width:90px"></label><button class="btn" data-act="extraUsers">Atualizar</button></div><p class="note">Com este valor: ${S.billing.extra.base + S.billing.extra.users} utilizadores no total.</p>` : '<p class="note">Disponível quando a subscrição estiver ativa.</p>'}</div>` : ''}${S.billing.manage ? '<button class="btn ghost" data-act="billing">Gerir subscrição e faturas</button>' : ''}</div>` : ''}
   <div class="card"><h2>A minha empresa</h2><p class="note">O nome, o logótipo e os dados aparecem no topo dos orçamentos e das folhas de processo.</p>
     <div class="grid2"><label class="span2">Nome da empresa<input id="co-name" value="${esc(C.name || '')}" maxlength="100"></label>
     <label class="span2">Morada<input id="co-address" value="${esc(C.address || '')}" maxlength="200"></label>
@@ -1090,6 +1090,7 @@ document.addEventListener('click', e => {
       const url = `${location.origin}/c/${S.me.slug}/${p.portal_token}`;
       window.open(`https://wa.me/${d}?text=${encodeURIComponent(`Olá! Pode ver o orçamento "${p.name}" e aprová-lo online aqui: ${url}`)}`, '_blank', 'noopener');
     },
+    extraUsers: () => act(async () => { const n = parseInt($('#ex-qty').value, 10); if (!(n >= 0)) throw new Error('Indique um número de utilizadores extra.'); const r = await api('POST', '/api/billing/extra-users', { qty: n }); toast(`Utilizadores extra: ${r.extra}. Total permitido: ${r.max_users}.`); }),
     billing: () => act(async () => { const r = await api('POST', '/api/billing/portal'); location.href = r.url; }),
     copyPortal: () => { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); },
     ical: () => act(async () => { S.ical = (await api('POST', '/api/ical', { enable: t.dataset.on === '1' })).token; }),

@@ -1084,7 +1084,7 @@ function ensurePartnerRecords(slug, name) {
   return { warehouse_id: w.id, client_id: c.id };
 }
 /* ---------- Subscrições: página de preços, registo automático depois do pagamento (Stripe Checkout) ---------- */
-for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', "TEXT NOT NULL DEFAULT ''"], ['stripe_sub', "TEXT NOT NULL DEFAULT ''"], ['sub_status', "TEXT NOT NULL DEFAULT ''"], ['period_end', "TEXT NOT NULL DEFAULT ''"], ['max_users', 'INTEGER NOT NULL DEFAULT 0']])
+for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', "TEXT NOT NULL DEFAULT ''"], ['stripe_sub', "TEXT NOT NULL DEFAULT ''"], ['sub_status', "TEXT NOT NULL DEFAULT ''"], ['period_end', "TEXT NOT NULL DEFAULT ''"], ['max_users', 'INTEGER NOT NULL DEFAULT 0'], ['extra_users', 'INTEGER NOT NULL DEFAULT 0'], ['stripe_extra_item', "TEXT NOT NULL DEFAULT ''"]])
   if (!master.prepare('PRAGMA table_info(companies)').all().some(x => x.name === c)) master.exec(`ALTER TABLE companies ADD COLUMN ${c} ${d}`);
 master.exec(`CREATE TABLE IF NOT EXISTS signups(id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, company_name TEXT NOT NULL, admin_name TEXT NOT NULL, admin_email TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pendente', slug TEXT NOT NULL DEFAULT '', temp_pw TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
@@ -1093,18 +1093,21 @@ const PLANS = (() => {
   try { if (process.env.PLANS_JSON) { const p = JSON.parse(process.env.PLANS_JSON); if (Array.isArray(p) && p.length) return p; } } catch { console.error('PLANS_JSON inválido; a usar os planos por omissão.'); }
   return [
     { id: 'essencial', name: 'Essencial', month: 1990, year: 19900, users: 1, features: ['Inventário com QR e etiquetas', 'Projetos', 'Valores da equipa nos projetos', '1 utilizador'] },
-    { id: 'profissional', name: 'Profissional', month: 2990, year: 29900, users: 10, popular: true, features: ['Tudo do Essencial', 'Despesas e recibos dos colaboradores', 'Até 10 utilizadores'] },
+    { id: 'profissional', name: 'Profissional', month: 2990, year: 29900, users: 10, popular: true, features: ['Tudo do Essencial', 'Despesas e recibos dos colaboradores', 'Até 10 utilizadores', 'Utilizadores extra a 2 € por mês cada'] },
     { id: 'empresa', name: 'Empresa', month: 4990, year: 49900, users: 50, features: ['Tudo do Profissional', 'Artistas, fornecedores e calendário', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
 })();
 const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
 const formEnc = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v === undefined || v === null ? [] : typeof v === 'object' ? formEnc(v, pre ? `${pre}[${k}]` : k) : [`${encodeURIComponent(pre ? `${pre}[${k}]` : k)}=${encodeURIComponent(v)}`]);
-async function stripeCall(pathname, params) {
+async function stripeCall(pathname, params, method = 'POST') {
   const c = STRIPE(); if (!c.key) throw new HttpError(503, 'Os pagamentos ainda não estão configurados.');
-  const r = await fetch(c.base + pathname, { method: 'POST', headers: { Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/x-www-form-urlencoded' }, body: formEnc(params).join('&'), signal: AbortSignal.timeout(15000) });
+  const enc = params ? formEnc(params).join('&') : '', url = c.base + pathname + (method !== 'POST' && enc ? '?' + enc : '');
+  const r = await fetch(url, { method, headers: { Authorization: 'Bearer ' + c.key, ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) }, body: method === 'POST' ? enc : undefined, signal: AbortSignal.timeout(15000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { console.error('Stripe:', r.status, j.error?.message); throw new HttpError(502, 'Não foi possível contactar o serviço de pagamentos. Tente novamente.'); }
   return j;
 }
+const EXTRA_USER_CENTS = () => +process.env.EXTRA_USER_CENTS || 200;   // utilizador extra do plano Profissional, por mês (anual = 10 meses)
+master.exec("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
 function stripeVerify(raw, header) {
   const c = STRIPE(); if (!c.whsec) return false;
   const parts = Object.fromEntries(String(header || '').split(',').map(x => x.split('=')));
@@ -1585,7 +1588,7 @@ async function api(req, res, url) {
       return send(res, 200, master.prepare('SELECT * FROM companies ORDER BY id').all().map(r => {
         const c = openCompany(r);
         const n = als.run(c, () => ({ users: db.prepare('SELECT COUNT(*) n FROM users').get().n, projects: db.prepare('SELECT COUNT(*) n FROM projects').get().n }));
-        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, ...n };
+        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', ...n };
       }));
     }
     if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
@@ -1596,9 +1599,10 @@ async function api(req, res, url) {
       if (master.prepare('SELECT 1 FROM companies WHERE slug=?').get(slug)) throw new HttpError(409, 'Já existe uma empresa com esse código.');
       const pw = crypto.randomBytes(9).toString('base64url');
       const row = createCompany({ name: body.name.trim(), slug, file: path.join(CO_DIR, slug + '.db') });
+      const pl = PLANS.find(p => p.id === body.plan); if (pl) master.prepare('UPDATE companies SET plan=?, max_users=? WHERE id=?').run(pl.id, pl.users || 0, row.id);
       const c = openCompany(row);
       als.run(c, () => seedAdmin(body.admin_email.trim().toLowerCase(), str(body.admin_name, 100) ? body.admin_name.trim() : 'Administrador', pw));
-      return send(res, 201, { id: row.id, slug, name: row.name, admin_email: body.admin_email.trim().toLowerCase(), password: pw });
+      return send(res, 201, { id: row.id, slug, name: row.name, plan: pl?.name || '', admin_email: body.admin_email.trim().toLowerCase(), password: pw });
     }
     if (parts[1] === 'demo' && method === 'POST') {   // cria a empresa de demonstração (idempotente)
       const r = ensureDemoCompany();
@@ -1610,6 +1614,11 @@ async function api(req, res, url) {
       if (parts[3] === 'active' && method === 'PUT') {
         master.prepare('UPDATE companies SET active=? WHERE id=?').run(body.active ? 1 : 0, row.id);
         if (!body.active) opened.delete(row.id);
+        return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'plan' && method === 'PUT') {   // muda o plano (ou tira o plano: sem limites)
+        const pl = PLANS.find(p => p.id === body.plan); need(pl || body.plan === '', 'Plano inválido.');
+        master.prepare('UPDATE companies SET plan=?, max_users=? WHERE id=?').run(pl ? pl.id : '', pl ? (pl.users || 0) + (pl.id === 'profissional' ? row.extra_users || 0 : 0) : 0, row.id);
         return send(res, 200, { ok: true });
       }
       if (parts[3] === 'rename' && method === 'PUT') {
@@ -1916,8 +1925,31 @@ async function api(req, res, url) {
   }
   if (parts[0] === 'billing') {   // subscrição da empresa
     admin();
-    const co = master.prepare('SELECT plan, stripe_customer, sub_status, period_end, max_users FROM companies WHERE slug=?').get(als.getStore().slug) || {};
-    if (method === 'GET') return send(res, 200, { plan: PLANS.find(p => p.id === co.plan)?.name || '', status: co.sub_status || '', period_end: co.period_end || '', max_users: co.max_users || 0, users: db.prepare('SELECT COUNT(*) n FROM users').get().n, manage: !!co.stripe_customer && !!STRIPE().key });
+    const co = master.prepare('SELECT plan, stripe_customer, stripe_sub, stripe_extra_item, extra_users, sub_status, period_end, max_users FROM companies WHERE slug=?').get(als.getStore().slug) || {};
+    if (method === 'GET') return send(res, 200, { plan: PLANS.find(p => p.id === co.plan)?.name || '', status: co.sub_status || '', period_end: co.period_end || '', max_users: co.max_users || 0, users: db.prepare('SELECT COUNT(*) n FROM users').get().n, manage: !!co.stripe_customer && !!STRIPE().key,
+      extra: co.plan === 'profissional' ? { users: co.extra_users || 0, base: PLANS.find(p => p.id === co.plan).users, price_cents: EXTRA_USER_CENTS(), can_buy: !!co.stripe_sub && !!STRIPE().key } : null });
+    if (method === 'POST' && parts[1] === 'extra-users') {   // comprar ou retirar utilizadores extra (plano Profissional); cobrado na subscrição
+      need(co.plan === 'profissional', 'Os utilizadores extra só existem no plano Profissional.');
+      need(co.stripe_sub && STRIPE().key, 'Esta conta não tem subscrição ativa para acrescentar utilizadores.');
+      const qty = Number.isInteger(body.qty) ? body.qty : NaN; need(qty >= 0 && qty <= 10000, 'Indique um número inteiro de utilizadores extra.');
+      const base = PLANS.find(p => p.id === co.plan).users, used = db.prepare('SELECT COUNT(*) n FROM users').get().n;
+      need(base + qty >= used, `Tem ${used} utilizadores. Retire primeiro alguns utilizadores antes de reduzir os extra.`);
+      let item = co.stripe_extra_item || '';
+      if (qty !== (co.extra_users || 0)) {
+        const sub = await stripeCall(`/v1/subscriptions/${co.stripe_sub}`, null, 'GET'), interval = sub.items?.data?.[0]?.price?.recurring?.interval === 'year' ? 'year' : 'month';
+        const pr = { proration_behavior: 'create_prorations' };
+        if (qty === 0) { if (item) await stripeCall(`/v1/subscription_items/${item}`, pr, 'DELETE'); item = ''; }
+        else if (item) await stripeCall(`/v1/subscription_items/${item}`, { quantity: qty, ...pr });
+        else {
+          const kk = 'extra_product:' + crypto.createHash('sha256').update(STRIPE().key).digest('hex').slice(0, 12);
+          let product = master.prepare('SELECT v FROM kv WHERE k=?').get(kk)?.v;
+          if (!product) { product = (await stripeCall('/v1/products', { name: 'Rentcase · utilizador extra' })).id; master.prepare('INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)').run(kk, product); }
+          item = (await stripeCall('/v1/subscription_items', { subscription: co.stripe_sub, quantity: qty, ...pr, price_data: { currency: 'eur', product, recurring: { interval }, unit_amount: EXTRA_USER_CENTS() * (interval === 'year' ? 10 : 1) } })).id;
+        }
+      }
+      master.prepare('UPDATE companies SET extra_users=?, stripe_extra_item=?, max_users=? WHERE slug=?').run(qty, item, base + qty, als.getStore().slug);
+      return send(res, 200, { ok: true, extra: qty, max_users: base + qty });
+    }
     if (method === 'POST' && parts[1] === 'portal') {
       need(co.stripe_customer, 'Esta conta não tem subscrição associada.');
       const origin = (process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`).replace(/\/+$/, '');
