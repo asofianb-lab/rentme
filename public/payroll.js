@@ -2,7 +2,7 @@
 async function loadPayroll() {
   if (S.me?.role !== 'admin') { S.bonuses = []; S.payroll = null; return; }
   S.payMonth ||= todayIso().slice(0, 7);
-  [S.bonuses, S.payroll, S.forecast] = await Promise.all([api('GET', '/api/bonuses'), api('GET', '/api/payroll?month=' + S.payMonth), api('GET', '/api/forecast').catch(() => null)]);
+  [S.bonuses, S.payroll, S.forecast] = await Promise.all([api('GET', '/api/bonuses').catch(() => []), api('GET', '/api/payroll?month=' + S.payMonth).catch(() => null), api('GET', '/api/forecast').catch(() => null)]);
 }
 const monthLabel = m => new Date(m + '-01T00:00:00Z').toLocaleDateString('pt-PT', { month: 'long', year: 'numeric', timeZone: 'UTC' }).replace(/^./, c => c.toUpperCase());
 

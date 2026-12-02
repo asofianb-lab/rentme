@@ -1657,6 +1657,9 @@ async function api(req, res, url) {
   const me = userFrom(req);
   if (!me) throw new HttpError(401, 'Sessão expirada.');
   const admin = () => { if (me.role !== 'admin') throw new HttpError(403, 'Apenas administradores.'); };
+  /* Plano Essencial: só inventário, projetos e valores da equipa; os outros módulos ficam fechados na API. */
+  if (['loans', 'partners', 'purchases', 'purchase-files', 'receipts', 'expenses', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'ical', 'import'].includes(parts[0]) &&
+    master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan === 'essencial') throw new HttpError(403, 'Este módulo não está incluído no plano Essencial.');
   if (method !== 'GET' && parts[0] !== 'logout') {   // registo de alterações: quem fez o quê (sem conteúdo dos pedidos)
     const co = als.getStore(), who = { n: me.name, r: me.role }, pth = '/' + parts.join('/');
     res.on('finish', () => { if (res.statusCode < 400) als.run(co, () => { try {
@@ -1793,7 +1796,7 @@ async function api(req, res, url) {
     if (u.employee_id) db.prepare("UPDATE employees SET access_pw='' WHERE id=?").run(u.employee_id);   // a palavra-passe impressa deixa de valer
     return send(res, 200, { ok: true });
   }
-  if (parts[0] === 'me') return send(res, 200, { ...me, company: companyName(), slug: als.getStore().slug });
+  if (parts[0] === 'me') return send(res, 200, { ...me, company: companyName(), slug: als.getStore().slug, plan: master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan || '' });
 
   /* O perfil "funcionario" só vê material (sem preços) e trabalha com avarias. */
   if (me.role === 'funcionario') {

@@ -5,9 +5,9 @@ const xBlank = () => ({ project_id: '', kind: 'Combustível', amount: '', spent_
 S.expenses = []; S.receipts = []; S.myWork = { linked: false, rows: [] }; S.myProjects = []; S.xForm = xBlank(); S.xFilter = ''; S.rFilter = '';
 
 async function loadWork() {
-  const [ex, rc] = await Promise.all([api('GET', '/api/expenses'), api('GET', '/api/receipts')]);
+  const [ex, rc] = await Promise.all([api('GET', '/api/expenses').catch(() => []), api('GET', '/api/receipts').catch(() => [])]);
   S.expenses = ex; S.receipts = rc;
-  S.purchases = S.me.role === 'admin' ? await api('GET', '/api/purchases') : [];
+  S.purchases = S.me.role === 'admin' ? await api('GET', '/api/purchases').catch(() => []) : [];
   if (S.me.role === 'funcionario') { S.myProjects = await api('GET', '/api/my-projects'); S.myWork = await api('GET', '/api/my-work'); }
 }
 const pendingWork = () => S.me.role === 'admin' ? S.expenses.filter(x => x.status === 'pendente').length + S.receipts.filter(r => r.status === 'enviado').length : 0;
