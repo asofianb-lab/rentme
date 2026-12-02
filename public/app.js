@@ -807,6 +807,8 @@ function viewUsers() {
     <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
     <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label>
     <label>Sinal por omissão (%)<input id="co-dep" type="number" min="1" max="100" value="${C.deposit_pct ?? 30}"></label><label>Prazo do restante (dias após o evento)<input id="co-bal" type="number" min="0" max="365" value="${C.balance_days ?? 30}"></label>
+    <label class="span2">Pagamentos online dos clientes: chave secreta do Stripe ${C.stripe_on ? '<b>(ativa)</b>' : ''}<input id="co-stripe" type="password" autocomplete="off" maxlength="200" placeholder="${C.stripe_on ? 'Deixe vazio para manter; escreva "remover" para desativar' : 'sk_live_… ou rk_live_…'}"></label>
+    <p class="note span2">Com a chave do <i>seu</i> Stripe, o cliente vê o botão "Pagar online" em cada prestação no portal e o dinheiro vai direto para a sua conta. O pagamento é registado automaticamente. Ative o MB WAY e o Multibanco no painel do Stripe para os oferecer. Recomendamos uma chave restrita (rk_) só com permissão de escrita em "Checkout Sessions".</p>
     <label class="span2"><span><input id="co-rem" type="checkbox" ${C.reminders === false ? '' : 'checked'}> Enviar lembretes de pagamento aos clientes por email (3 dias antes e em atraso, 1 por semana)</span></label>
     <label class="span2">Condições gerais do contrato de aluguer <button type="button" class="btn ghost small" data-act="contractDefault">Usar texto-modelo completo</button><textarea id="co-contract" rows="8" maxlength="8000" placeholder="Vazio = a app usa um texto-modelo que se adapta ao projeto (aluguer, serviços, artistas). Reveja-o com um advogado.">${esc(C.contract || '')}</textarea></label></div>
     <div class="row" style="margin:6px 0 12px">${C.has_logo ? `<img class="colo" src="/api/company/logo?v=${S.logoV || 0}" alt="Logótipo da empresa">` : '<span class="note">Sem logótipo.</span>'}
@@ -1162,7 +1164,7 @@ document.addEventListener('click', e => {
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
     saveCompany: () => act(async () => {
-      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked });
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked, ...($('#co-stripe').value.trim() ? { stripe_sk: $('#co-stripe').value.trim().toLowerCase() === 'remover' ? '' : $('#co-stripe').value.trim() } : {}) });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
     }),
     rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),
