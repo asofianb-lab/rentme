@@ -271,3 +271,7 @@ Num endereço que começa por `app.` (por exemplo `app.rentcase.pt`), `/` abre a
 ## Portal do cliente (todos os orçamentos)
 
 Na ficha do cliente, "Criar portal do cliente" gera uma ligação única (`/p/<empresa>/<código>`) onde o cliente vê todos os seus projetos já enviados (sem rascunhos nem cancelados), aprova orçamentos e assina contratos (cada cartão abre o portal do projeto). Pode ser enviada por email ou WhatsApp e revogada. Não há pagamento online: os clientes pagam por transferência (IBAN no orçamento) e a prestação é marcada como paga na app. Disponível no plano Empresa.
+
+## Lembretes ao cliente (aprovar / assinar)
+
+Quando a ligação do portal é enviada por email a partir da app, ficam agendados lembretes por email ao cliente: 3 dias depois, e a cada 3 dias, no máximo 3, enquanto faltar aprovar o orçamento ou assinar o contrato (param quando o evento termina, é cancelado ou o cliente trata de tudo). Usam a opção "enviar lembretes de pagamento" das Definições e o email do cliente na ficha. Envios por WhatsApp não geram lembretes.

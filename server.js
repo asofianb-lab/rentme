@@ -304,7 +304,7 @@ function initSchema2() {
   }
   if (!db.prepare('PRAGMA table_info(warehouses)').all().some(x => x.name === 'partner_slug')) db.exec("ALTER TABLE warehouses ADD COLUMN partner_slug TEXT NOT NULL DEFAULT ''");
   /* Financeiro: estado do pagamento do cliente (por faturar, faturado, pago), referência da fatura e data de pagamento. */
-  for (const [c, d] of [['portal_token', "TEXT NOT NULL DEFAULT ''"], ['approved_at', 'TEXT'], ['approved_by', "TEXT NOT NULL DEFAULT ''"]])
+  for (const [c, d] of [['portal_token', "TEXT NOT NULL DEFAULT ''"], ['approved_at', 'TEXT'], ['approved_by', "TEXT NOT NULL DEFAULT ''"], ['portal_sent_at', 'TEXT'], ['portal_reminded_at', 'TEXT'], ['portal_reminders', 'INTEGER NOT NULL DEFAULT 0']])
     if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
   for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
     if (!db.prepare('PRAGMA table_info(projects)').all().some(x => x.name === c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} ${d}`);
@@ -903,6 +903,30 @@ async function sendPaymentReminders(cfg) {   // por empresa: pagamentos por rece
     const pr = db.prepare('SELECT * FROM projects WHERE id=?').get(pay.project_id), to = clientEmailOf(pr); if (!to || !EMAIL_RE.test(to)) continue;
     const { subject, text } = payTextFor(pr, pay);
     try { await sendText(cfg, to, subject, text); db.prepare('UPDATE project_payments SET reminded_at=? WHERE id=?').run(new Date().toISOString(), pay.id); n++; } catch (e) { console.error('Lembrete falhou:', e.message); }
+  }
+  return n;
+}
+
+/* Lembretes ao cliente para aprovar o orçamento / assinar o contrato: começam 3 dias depois de a ligação ser enviada por email, a cada 3 dias, no máximo 3. */
+function markPortalSent(ids, origin) {
+  const now = new Date().toISOString();
+  for (const i of ids) db.prepare('UPDATE projects SET portal_sent_at=?, portal_reminded_at=NULL, portal_reminders=0 WHERE id=?').run(now, i);
+  db.prepare("INSERT INTO settings(key,value) VALUES('portal_origin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(origin || '').slice(0, 120));
+}
+async function sendPortalReminders(cfg) {
+  if (!coInfo().reminders) return 0;
+  const origin = (process.env.PUBLIC_URL || db.prepare("SELECT value FROM settings WHERE key='portal_origin'").get()?.value || '').replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(origin)) return 0;
+  const today = new Date().toISOString().slice(0, 10), cut = new Date(Date.now() - 3 * 864e5).toISOString(), slug = als.getStore().slug;
+  let n = 0;
+  for (const p of db.prepare("SELECT * FROM projects WHERE portal_token<>'' AND portal_sent_at IS NOT NULL AND portal_reminders<3 AND status NOT IN ('Cancelado','Rascunho','Efetuado') AND end>=? AND COALESCE(portal_reminded_at, portal_sent_at)<=?").all(today, cut)) {
+    const needApprove = ['Orçamento enviado', 'Pendente'].includes(p.status) && !p.approved_at, needSign = !db.prepare('SELECT 1 FROM contract_signatures WHERE project_id=?').get(p.id);
+    if (!needApprove && !needSign) continue;
+    const to = clientEmailOf(p); if (!to || !EMAIL_RE.test(to)) continue;
+    const ct = p.client_id && db.prepare('SELECT portal_token FROM clients WHERE id=?').get(p.client_id)?.portal_token, link = ct ? `${origin}/p/${slug}/${ct}` : `${origin}/c/${slug}/${p.portal_token}`;
+    const todo = [needApprove && 'aprovar o orçamento', needSign && 'assinar o contrato'].filter(Boolean).join(' e ');
+    const text = `Olá,\n\nAinda falta ${todo} do projeto "${p.name}" (${fmtDate(p.start)} a ${fmtDate(p.end)}). Pode fazê-lo em poucos segundos, sem iniciar sessão:\n${link}\n\nSe já tratou de tudo ou tiver alguma dúvida, responda a este email.\n\n${companyName()}`;
+    try { await sendText(cfg, to, `Lembrete: ${todo} - ${p.name} - ${companyName()}`, text); db.prepare('UPDATE projects SET portal_reminded_at=?, portal_reminders=portal_reminders+1 WHERE id=?').run(new Date().toISOString(), p.id); n++; } catch (e) { console.error('Lembrete do portal falhou:', e.message); }
   }
   return n;
 }
@@ -2304,6 +2328,7 @@ async function api(req, res, url) {
       const raw = [`From: "${encWord(hdr(mc.fromName))}" <${mc.from}>`, `To: <${to}>`, `Subject: ${encWord(hdr(`O seu portal - ${co}`))}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0',
         'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
       try { await smtpSend(mc, to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+      markPortalSent(db.prepare("SELECT id FROM projects WHERE client_id=? AND status NOT IN ('Rascunho','Cancelado')").all(id).map(r => r.id), body.origin);
       return send(res, 200, { ok: true });
     }
     const clean = () => {
@@ -2754,6 +2779,7 @@ async function api(req, res, url) {
       const raw = [`From: "${encWord(hdr(c.fromName))}" <${c.from}>`, `To: <${to}>`, `Subject: ${encWord(hdr(`Orçamento ${p.name} - ${co}`))}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0',
         'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
       try { await smtpSend(c, to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+      markPortalSent([id], body.origin);
       return send(res, 200, { ok: true });
     }
     if (parts[2] === 'quote.pdf' && method === 'GET') {
@@ -3189,6 +3215,7 @@ async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos ad
     const c = openCompany(r);
     await als.run(c, async () => {
       await sendPaymentReminders(cfg);
+      await sendPortalReminders(cfg);
       if (db.prepare("SELECT value FROM settings WHERE key='digest_day'").get()?.value === day) return;
       db.prepare("INSERT INTO settings(key,value) VALUES('digest_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(day);
       const al = alertsOf('admin'); if (!al.length) return;
@@ -3200,6 +3227,7 @@ async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos ad
     });
   }
 }
+if (process.env.DIGEST_AT_START === '1') setTimeout(() => dailyDigest().catch(e => console.error(e.message)), 3000);   // só para testes
 if (process.env.DIGEST !== '0') setInterval(() => dailyDigest().catch(e => console.error(e.message)), 36e5).unref();
 /* Feed iCal da empresa (Google/Apple Calendar): projetos não cancelados como eventos de dia inteiro */
 function icalOf() {
