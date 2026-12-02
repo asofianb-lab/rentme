@@ -1093,8 +1093,8 @@ const PLANS = (() => {
   try { if (process.env.PLANS_JSON) { const p = JSON.parse(process.env.PLANS_JSON); if (Array.isArray(p) && p.length) return p; } } catch { console.error('PLANS_JSON inválido; a usar os planos por omissão.'); }
   return [
     { id: 'essencial', name: 'Essencial', month: 1990, year: 19900, users: 1, features: ['Inventário com QR e etiquetas', 'Projetos', 'Valores da equipa nos projetos', '1 utilizador'] },
-    { id: 'profissional', name: 'Profissional', month: 5900, year: 59000, users: 10, popular: true, features: ['Tudo do Essencial', 'Colaboradores, artistas e recibos', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Até 10 utilizadores'] },
-    { id: 'empresa', name: 'Empresa', month: 9900, year: 99000, users: 50, features: ['Tudo do Profissional', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
+    { id: 'profissional', name: 'Profissional', month: 2990, year: 29900, users: 10, popular: true, features: ['Tudo do Essencial', 'Despesas e recibos dos colaboradores', 'Até 10 utilizadores'] },
+    { id: 'empresa', name: 'Empresa', month: 5990, year: 59900, users: 50, features: ['Tudo do Profissional', 'Artistas, fornecedores e calendário', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
 })();
 const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
 const formEnc = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v === undefined || v === null ? [] : typeof v === 'object' ? formEnc(v, pre ? `${pre}[${k}]` : k) : [`${encodeURIComponent(pre ? `${pre}[${k}]` : k)}=${encodeURIComponent(v)}`]);
@@ -1657,9 +1657,14 @@ async function api(req, res, url) {
   const me = userFrom(req);
   if (!me) throw new HttpError(401, 'Sessão expirada.');
   const admin = () => { if (me.role !== 'admin') throw new HttpError(403, 'Apenas administradores.'); };
-  /* Plano Essencial: só inventário, projetos e valores da equipa; os outros módulos ficam fechados na API. */
-  if (['loans', 'partners', 'purchases', 'purchase-files', 'receipts', 'expenses', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'ical', 'import'].includes(parts[0]) &&
-    master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan === 'essencial') throw new HttpError(403, 'Este módulo não está incluído no plano Essencial.');
+  /* Módulos por plano: Essencial = inventário e projetos; Profissional = + despesas e recibos; Empresa (ou sem plano) = tudo. */
+  {
+    const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan;
+    const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'ical', 'import'];
+    const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses'] : plan === 'profissional' ? base : [];
+    if (closed.includes(parts[0]) || (closed.length && parts[0] === 'projects' && (parts[2] === 'portal' || parts[2] === 'portal-send')))
+      throw new HttpError(403, `Este módulo não está incluído no plano ${plan === 'essencial' ? 'Essencial' : 'Profissional'}.`);
+  }
   if (method !== 'GET' && parts[0] !== 'logout') {   // registo de alterações: quem fez o quê (sem conteúdo dos pedidos)
     const co = als.getStore(), who = { n: me.name, r: me.role }, pth = '/' + parts.join('/');
     res.on('finish', () => { if (res.statusCode < 400) als.run(co, () => { try {

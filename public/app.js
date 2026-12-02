@@ -114,9 +114,9 @@ function render() {
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Projetos'], ['inventario', 'Material'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
     : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['parceiros', 'Parceiros Rentcase'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
-  /* Plano Essencial: só inventário, projetos e valores da equipa nos projetos (mais o que os projetos precisam: clientes e colaboradores). */
-  if (S.me.plan === 'essencial') {
-    const ok = ['projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'];
+  /* Planos Essencial e Profissional: menus limitados (ver a API); clientes e colaboradores ficam porque os projetos precisam deles. */
+  if (S.me.plan === 'essencial' || S.me.plan === 'profissional') {
+    const ok = ['projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'].concat(S.me.plan === 'profissional' ? ['despesas', 'recibos'] : []);
     for (const g of groups) g[1] = g[1].filter(([k]) => ok.includes(k));
     for (let k = groups.length - 1; k >= 0; k--) if (!groups[k][1].length) groups.splice(k, 1);
     if (!ok.includes(S.view)) S.view = 'projetos';
@@ -784,6 +784,7 @@ function moloniCard() {
 const AUD = { projects: 'projeto', items: 'artigo', clients: 'cliente', artists: 'artista', employees: 'colaborador', warehouses: 'fornecedor/armazém', categories: 'categoria', users: 'utilizador', expenses: 'despesa', receipts: 'recibo', faults: 'avaria', purchases: 'compra', finance: 'pagamento de projeto', settings: 'definições', company: 'dados da empresa', files: 'ficheiro', checkout: 'saída de material' };
 const auditText = r => { const p = r.path.split('/').filter(Boolean), v = { POST: 'Criou/executou', PUT: 'Alterou', DELETE: 'Apagou', PATCH: 'Alterou' }[r.method] || r.method; return `${v} ${esc(AUD[p[0]] || p[0])}${p[1] && /^\d+$/.test(p[1]) ? ' #' + p[1] : ''}${p[2] ? ` <span class="note">(${esc(p.slice(2).join('/'))})</span>` : ''}`; };
 function portalBlock(p) {
+  if (S.me.plan === 'essencial' || S.me.plan === 'profissional') return '';
   const url = p.portal_token ? `${location.origin}/c/${S.me.slug}/${p.portal_token}` : '';
   return `<div class="card"><h2>Portal do cliente</h2><p class="note">Ligação para o cliente ver o orçamento, aprovar online e acompanhar o estado do pagamento, sem iniciar sessão.</p>
     ${p.approved_at ? `<div class="ok">✔ Aprovado online por ${esc(p.approved_by)} em ${fmt(p.approved_at.slice(0, 10))}</div>` : ''}
