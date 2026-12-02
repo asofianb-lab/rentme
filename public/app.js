@@ -563,8 +563,17 @@ function viewClientDetail(c) {
         notes: `<textarea data-c="notes" rows="4" maxlength="1000">${esc(c.notes || '')}</textarea>`,
         email: `<input data-c="email" type="email" value="${esc(c.email)}" maxlength="200">`
       }[k] || `<input data-c="${k}" value="${view}" maxlength="200">`) : (view || '<span class="note">—</span>')}</td></tr>`).join('')}</tbody></table></div>
+  ${clientPortalBlock(c)}
   <div class="card"><h2>Projetos com este cliente</h2>${ps.length ? `<div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total (c/ IVA)</th></tr></thead><tbody>
     ${ps.map(p => `<tr class="click" data-cproj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b></td><td>${fmt(p.start)} – ${fmt(p.end)}</td><td><span class="pill muted">${esc(p.status)}</span></td><td class="n">${eur(p.totals.total)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há projetos com este cliente. Escolha-o num projeto, no campo "Cliente".</p>'}</div>`;
+}
+function clientPortalBlock(c) {
+  if (S.me.plan === 'essencial' || S.me.plan === 'profissional') return '';
+  const url = c.portal_token ? `${location.origin}/p/${S.me.slug}/${c.portal_token}` : '';
+  return `<div class="card"><h2>Portal do cliente</h2><p class="note">Uma só ligação onde o cliente vê todos os seus orçamentos, aprova e assina os contratos, sem iniciar sessão. Só aparecem projetos já enviados (não os rascunhos). O pagamento continua por transferência bancária (o IBAN aparece em cada orçamento).</p>
+    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal do cliente" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="cPortal" data-on="0">Revogar</button></div>
+      <div class="grid2" style="margin-top:10px"><label>Email<input id="cp-email" type="email" value="${esc(S.cpEmail ?? c.email ?? '')}" maxlength="200"></label><label>Telemóvel / WhatsApp<input id="cp-phone" type="tel" value="${esc(S.cpPhone ?? c.phone ?? '')}" maxlength="40" placeholder="912 345 678"></label></div>
+      <div class="row" style="margin-top:8px"><button class="btn small" data-act="cPortalMail" ${S.mail.configured ? '' : 'disabled title="O envio de email não está configurado no servidor"'}>Enviar por email</button><button class="btn ghost small" data-act="cPortalWa">Enviar por WhatsApp</button></div>` : '<button class="btn" data-act="cPortal" data-on="1">Criar portal do cliente</button>'}</div>`;
 }
 function viewClients() {
   const sel = S.cSel && S.clients.find(c => c.id === S.cSel); if (sel) return viewClientDetail(sel);
@@ -1083,6 +1092,14 @@ document.addEventListener('click', e => {
   ({
     portal: () => act(async () => { await api('POST', `/api/projects/${S.sel}/portal`, { enable: t.dataset.on === '1' }); }),
     portalMail: () => { const to = (document.getElementById('pt-email')?.value || '').trim(); S.ptEmail = to; return act(async () => { await api('POST', `/api/projects/${S.sel}/portal-send`, { to, origin: location.origin }); toast('Ligação enviada para ' + to + '.'); }); },
+    cPortal: () => act(async () => { await api('POST', `/api/clients/${S.cSel}/portal`, { enable: t.dataset.on === '1' }); S.clients = await api('GET', '/api/clients'); }),
+    cPortalMail: () => { const to = (document.getElementById('cp-email')?.value || '').trim(); S.cpEmail = to; return act(async () => { await api('POST', `/api/clients/${S.cSel}/portal-send`, { to, origin: location.origin }); toast('Ligação enviada para ' + to + '.'); }); },
+    cPortalWa: () => {
+      const c = S.clients.find(x => x.id === S.cSel) || {}, raw = (document.getElementById('cp-phone')?.value || '').trim(); S.cpPhone = raw;
+      let d = raw.replace(/[^\d+]/g, ''); if (d.startsWith('+')) d = d.slice(1); else if (d.startsWith('00')) d = d.slice(2); else if (d.length === 9) d = '351' + d;
+      if (d.length < 10) return toast('Indique um número de telemóvel válido (ex.: 912 345 678).');
+      window.open(`https://wa.me/${d}?text=${encodeURIComponent(`Olá! Pode ver os seus orçamentos, aprová-los e assinar os contratos aqui: ${location.origin}/p/${S.me.slug}/${c.portal_token}`)}`, '_blank', 'noopener');
+    },
     portalWa: () => {
       const p = S.projects.find(x => x.id === S.sel) || {}, raw = (document.getElementById('pt-phone')?.value || '').trim(); S.ptPhone = raw;
       let d = raw.replace(/[^\d+]/g, ''); if (d.startsWith('+')) d = d.slice(1); else if (d.startsWith('00')) d = d.slice(2); else if (d.length === 9) d = '351' + d;

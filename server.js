@@ -104,6 +104,7 @@ for (const [c, d] of [['zip', "TEXT NOT NULL DEFAULT ''"], ['city', "TEXT NOT NU
 db.exec(`CREATE TABLE IF NOT EXISTS project_exports(project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, provider TEXT NOT NULL DEFAULT 'moloni',
   doc_id INTEGER NOT NULL, number TEXT NOT NULL DEFAULT '', total_cents INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL);`);
 /* Desconto direto (%) do cliente: aplicado por defeito aos projetos a que o cliente é associado (continua editável em cada projeto). */
+if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'portal_token')) db.exec("ALTER TABLE clients ADD COLUMN portal_token TEXT NOT NULL DEFAULT ''");
 if (!db.prepare('PRAGMA table_info(clients)').all().some(x => x.name === 'discount')) db.exec('ALTER TABLE clients ADD COLUMN discount INTEGER NOT NULL DEFAULT 0');
 /* Subcontratação: projeto executado por outra empresa (um armazém externo) em nome da nossa. O orçamento do cliente não muda nem é mostrado à empresa;
    internamente o lucro é o que cobramos ao cliente (sem IVA) menos o que pagamos à empresa. */
@@ -1676,7 +1677,7 @@ async function api(req, res, url) {
     const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan;
     const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'ical', 'import'];
     const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses'] : plan === 'profissional' ? base : [];
-    if (closed.includes(parts[0]) || (closed.length && parts[0] === 'projects' && (parts[2] === 'portal' || parts[2] === 'portal-send')))
+    if (closed.includes(parts[0]) || (closed.length && ['projects', 'clients'].includes(parts[0]) && (parts[2] === 'portal' || parts[2] === 'portal-send')))
       throw new HttpError(403, `Este módulo não está incluído no plano ${plan === 'essencial' ? 'Essencial' : 'Profissional'}.`);
   }
   if (method !== 'GET' && parts[0] !== 'logout') {   // registo de alterações: quem fez o quê (sem conteúdo dos pedidos)
@@ -2275,6 +2276,26 @@ async function api(req, res, url) {
   if (parts[0] === 'clients') {
     const id = +parts[1];
     if (method === 'GET') return send(res, 200, db.prepare('SELECT c.*, (SELECT COUNT(*) FROM projects p WHERE p.client_id=c.id) AS projects FROM clients c ORDER BY c.name COLLATE NOCASE').all().map(r => ({ ...r })));
+    if (parts[2] === 'portal' && method === 'POST') {   // portal do cliente: todos os orçamentos dele numa só ligação
+      staff();
+      const c = db.prepare('SELECT * FROM clients WHERE id=?').get(id); if (!c) throw new HttpError(404, 'Cliente não encontrado.');
+      db.prepare('UPDATE clients SET portal_token=? WHERE id=?').run(body.enable === false ? '' : (c.portal_token || crypto.randomBytes(18).toString('base64url')), id);
+      return send(res, 200, { ok: true, portal_token: db.prepare('SELECT portal_token FROM clients WHERE id=?').get(id).portal_token });
+    }
+    if (parts[2] === 'portal-send' && method === 'POST') {
+      staff();
+      const mc = mailConfig(), c = db.prepare('SELECT * FROM clients WHERE id=?').get(id);
+      if (!mc.configured) throw new HttpError(409, 'O envio de email não está configurado no servidor (SMTP_HOST e MAIL_FROM).');
+      need(c && c.portal_token, 'Crie primeiro a ligação do portal.');
+      need(typeof body.to === 'string' && EMAIL_RE.test(body.to.trim()), 'Indique um email válido.');
+      need(typeof body.origin === 'string' && /^https?:\/\/[A-Za-z0-9.:-]{1,100}$/.test(body.origin), 'Origem inválida.');
+      const to = body.to.trim(), co = companyName(), link = `${body.origin}/p/${als.getStore().slug}/${c.portal_token}`;
+      const text = `Olá,\n\nNo seu portal pode ver os orçamentos e contratos, aprová-los e assiná-los online:\n${link}\n\nQualquer dúvida, responda a este email.\n\n${co}`;
+      const raw = [`From: "${encWord(hdr(mc.fromName))}" <${mc.from}>`, `To: <${to}>`, `Subject: ${encWord(hdr(`O seu portal - ${co}`))}`, `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64lines(text)].join('\r\n');
+      try { await smtpSend(mc, to, raw); } catch (e) { throw new HttpError(502, 'Não foi possível enviar: ' + e.message); }
+      return send(res, 200, { ok: true });
+    }
     const clean = () => {
       need(str(body.name) && String(body.name).length <= 200, 'Indique o nome do cliente.');
       const o = (f, n = 200) => String(body[f] ?? '').trim().slice(0, n);
@@ -3200,6 +3221,24 @@ ${pr.status === 'Cancelado' ? '' : `<div class="c"><h2>Contrato de aluguer</h2>$
 <div class="er" data-msg role="alert"></div><button class="b g" type="button" data-clear>Limpar</button> <button class="b" type="button" data-sign>Assinar contrato</button>
 <p class="n">Ao assinar, aceita as condições do contrato. Ficam registados o nome, a data e hora e o endereço de rede.</p></div><script src="/sign.js"></script>`}</div>`}</main></body></html>`;
 }
+
+function clientPortalHtml(c, slug) {
+  const E = n => (n / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' }), co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
+  const rows = db.prepare("SELECT * FROM projects WHERE client_id=? AND status NOT IN ('Rascunho','Cancelado') ORDER BY start DESC, id DESC").all(c.id).map(p => {
+    if (!p.portal_token) { p.portal_token = crypto.randomBytes(18).toString('base64url'); db.prepare('UPDATE projects SET portal_token=? WHERE id=?').run(p.portal_token, p.id); }
+    const f = fullProject(p), approved = !!p.approved_at, canApprove = ['Orçamento enviado', 'Pendente'].includes(p.status) && !approved, signed = !!f.contract;
+    return { p, f, approved, canApprove, signed, todo: canApprove || !signed };
+  });
+  const todo = rows.filter(r => r.todo).length;
+  const card = r => `<div class="c"><h2>${hx(r.p.name)}</h2><div class="n">${fmtDate(r.p.start)} – ${fmtDate(r.p.end)}${r.p.location ? ' · ' + hx(r.p.location) : ''}</div>
+<p><span class="tag ${r.approved ? 'ok' : r.canApprove ? 'w' : ''}">${r.approved ? '✔ Orçamento aprovado' : r.canApprove ? 'Orçamento por aprovar' : hx(r.p.status)}</span> <span class="tag ${r.signed ? 'ok' : 'w'}">${r.signed ? '✔ Contrato assinado' : 'Contrato por assinar'}</span></p>
+<p><b>${E(r.f.totals.total)}</b> <span class="n">com IVA</span></p><a class="b" href="/c/${slug}/${r.p.portal_token}">${r.canApprove || !r.signed ? 'Ver, aprovar e assinar' : 'Abrir'}</a></div>`;
+  return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(c.name)} · ${hx(companyName())}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:18px;margin:0 0 4px}.n{color:#667;font-size:14px}.b{display:inline-block;background:#e8590c;color:#fff;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none}.tag{display:inline-block;background:#eef0f3;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:4px}.tag.ok{background:#e6f6ea;color:#17692b}.tag.w{background:#fff1e0;color:#9a4b00}img{max-height:56px;margin-bottom:8px}.al{background:#fff1e0;color:#9a4b00;padding:12px;border-radius:8px;margin-bottom:16px}</style></head><body><main>
+<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>Olá, ${hx(c.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
+${todo ? `<div class="al">Tem ${todo} ${todo === 1 ? 'processo' : 'processos'} à espera de aprovação ou assinatura.</div>` : ''}
+${rows.map(card).join('') || '<div class="c"><p class="n">Ainda não há orçamentos para mostrar.</p></div>'}</main></body></html>`;
+}
 /* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
 function backupAll() {
   const day = new Date().toISOString().slice(0, 10), dir = path.join(DATA_DIR, 'backups', day);
@@ -3251,6 +3290,13 @@ http.createServer(async (req, res) => {
       const body = row && als.run(openCompany(row), () => db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value === ic[2] ? icalOf() : null);
       if (!body) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return send(res, 200, body, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
+    }
+    const pc = /^\/p\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})$/.exec(url.pathname);   // portal do cliente: lista de todos os orçamentos (sem sessão)
+    if (pc) {
+      const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(pc[1]);
+      const html = row && als.run(openCompany(row), () => { const c = db.prepare("SELECT * FROM clients WHERE portal_token=? AND portal_token<>''").get(pc[2]); return c ? clientPortalHtml(c, pc[1]) : null; });
+      if (!html) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
+      return send(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     }
     const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar|\/contrato\.pdf|\/assinar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
     if (po) {

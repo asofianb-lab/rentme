@@ -267,3 +267,7 @@ Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores
 Num domínio principal (por exemplo `rentcase.pt`), `/` mostra a página pública de venda (apresentação, vídeos, preços e registo). A app fica em `/entrar`; links com `?c=`, `?i=` ou `?u=` (etiquetas QR, acessos das empresas) continuam a abrir a app diretamente. A app instalada no telemóvel abre sempre em `/entrar`. Defina `PUBLIC_URL` com o domínio (por exemplo `https://rentcase.pt`).
 
 Num endereço que começa por `app.` (por exemplo `app.rentcase.pt`), `/` abre a própria app; a página de venda fica em `/precos.html`.
+
+## Portal do cliente (todos os orçamentos)
+
+Na ficha do cliente, "Criar portal do cliente" gera uma ligação única (`/p/<empresa>/<código>`) onde o cliente vê todos os seus projetos já enviados (sem rascunhos nem cancelados), aprova orçamentos e assina contratos (cada cartão abre o portal do projeto). Pode ser enviada por email ou WhatsApp e revogada. Não há pagamento online: os clientes pagam por transferência (IBAN no orçamento) e a prestação é marcada como paga na app. Disponível no plano Empresa.
