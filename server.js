@@ -1092,7 +1092,7 @@ master.exec(`CREATE TABLE IF NOT EXISTS signups(id INTEGER PRIMARY KEY, token TE
 const PLANS = (() => {
   try { if (process.env.PLANS_JSON) { const p = JSON.parse(process.env.PLANS_JSON); if (Array.isArray(p) && p.length) return p; } } catch { console.error('PLANS_JSON inválido; a usar os planos por omissão.'); }
   return [
-    { id: 'essencial', name: 'Essencial', month: 1990, year: 19900, users: 3, features: ['Inventário com QR e etiquetas', 'Projetos', 'Valores da equipa nos projetos', 'Até 3 utilizadores'] },
+    { id: 'essencial', name: 'Essencial', month: 1990, year: 19900, users: 1, features: ['Inventário com QR e etiquetas', 'Projetos', 'Valores da equipa nos projetos', '1 utilizador'] },
     { id: 'profissional', name: 'Profissional', month: 5900, year: 59000, users: 10, popular: true, features: ['Tudo do Essencial', 'Colaboradores, artistas e recibos', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Até 10 utilizadores'] },
     { id: 'empresa', name: 'Empresa', month: 9900, year: 99000, users: 50, features: ['Tudo do Profissional', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
 })();
