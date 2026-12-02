@@ -267,7 +267,3 @@ Em Administração → *Importar dados*: escolher o tipo (clientes, fornecedores
 Num domínio principal (por exemplo `rentcase.pt`), `/` mostra a página pública de venda (apresentação, vídeos, preços e registo). A app fica em `/entrar`; links com `?c=`, `?i=` ou `?u=` (etiquetas QR, acessos das empresas) continuam a abrir a app diretamente. A app instalada no telemóvel abre sempre em `/entrar`. Defina `PUBLIC_URL` com o domínio (por exemplo `https://rentcase.pt`).
 
 Num endereço que começa por `app.` (por exemplo `app.rentcase.pt`), `/` abre a própria app; a página de venda fica em `/precos.html`.
-
-## Pagamentos online no portal do cliente
-
-Em Definições → A minha empresa, o administrador pode colar a chave secreta do **seu** Stripe (`sk_`/`rk_`, guardada só na base de dados da empresa e nunca devolvida pela API). Com ela, cada prestação por pagar aparece no portal do cliente com o botão "Pagar online" (Stripe Checkout; cartão e, se ativados no Stripe, MB WAY/Multibanco). Ao regressar, o servidor confirma a sessão junto do Stripe (estado, valor e prestação) e regista o pagamento sozinho, sem webhook. "remover" desativa. Disponível no plano Empresa (o portal faz parte dele).

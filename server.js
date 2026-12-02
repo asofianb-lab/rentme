@@ -557,7 +557,7 @@ const fmtDate = s => s.split('-').reverse().join('/');
 /* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
 const coInfo = () => {
   const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
-  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract'), deposit_pct: +g('pay_deposit_pct') || 30, balance_days: g('pay_balance_days') === '' ? 30 : +g('pay_balance_days'), reminders: g('pay_reminders') !== '0', stripe_on: !!g('co_stripe_sk') };
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract'), deposit_pct: +g('pay_deposit_pct') || 30, balance_days: g('pay_balance_days') === '' ? 30 : +g('pay_balance_days'), reminders: g('pay_reminders') !== '0' };
 };
 async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
@@ -1098,8 +1098,8 @@ const PLANS = (() => {
 })();
 const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
 const formEnc = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v === undefined || v === null ? [] : typeof v === 'object' ? formEnc(v, pre ? `${pre}[${k}]` : k) : [`${encodeURIComponent(pre ? `${pre}[${k}]` : k)}=${encodeURIComponent(v)}`]);
-async function stripeCall(pathname, params, method = 'POST', key = '') {
-  const c = STRIPE(); if (key) c.key = key; if (!c.key) throw new HttpError(503, 'Os pagamentos ainda não estão configurados.');
+async function stripeCall(pathname, params, method = 'POST') {
+  const c = STRIPE(); if (!c.key) throw new HttpError(503, 'Os pagamentos ainda não estão configurados.');
   const enc = params ? formEnc(params).join('&') : '', url = c.base + pathname + (method !== 'POST' && enc ? '?' + enc : '');
   const r = await fetch(url, { method, headers: { Authorization: 'Bearer ' + c.key, ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) }, body: method === 'POST' ? enc : undefined, signal: AbortSignal.timeout(15000) });
   const j = await r.json().catch(() => ({}));
@@ -1859,7 +1859,6 @@ async function api(req, res, url) {
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
       up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 8000));
       if (body.deposit_pct !== undefined) { need(int(body.deposit_pct, 1, 100), 'O sinal tem de estar entre 1 e 100 %.'); need(int(body.balance_days ?? 30, 0, 365), 'Prazo do restante inválido.'); up.run('pay_deposit_pct', String(body.deposit_pct)); up.run('pay_balance_days', String(body.balance_days ?? 30)); up.run('pay_reminders', body.reminders === false ? '0' : '1'); }
-      if (body.stripe_sk !== undefined) { const k = f(body.stripe_sk, 200); need(k === '' || /^(sk|rk)_(test|live)_[A-Za-z0-9_]{10,}$/.test(k), 'Chave Stripe inválida (deve começar por sk_ ou rk_).'); if (k || body.stripe_sk === '') up.run('co_stripe_sk', k); }
       return send(res, 200, { ok: true });
     }
   }
@@ -3183,18 +3182,18 @@ function readBodyRaw(req, max = 20e3) {
 }
 const hx = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function portalHtml(pr, here, err) {
-  const full = fullProject(pr), t = full.totals, co = coInfo(), msg = err === 'paid' ? '<div class="c"><div class="ok">✔ Pagamento recebido. Obrigado!</div></div>' : err === 'pay' ? '<div class="c"><div class="er">Não foi possível concluir o pagamento. Tente novamente ou contacte-nos.</div></div>' : '', logo = db.prepare('SELECT 1 FROM company_logo').get();
+  const full = fullProject(pr), t = full.totals, co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
   const E = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
   const pay = { 'por faturar': 'Por faturar', faturado: 'Faturado, a aguardar pagamento', pago: 'Pago' }[pr.pay_status] || '';
-  const sk = !!db.prepare("SELECT 1 FROM settings WHERE key='co_stripe_sk' AND value<>''").get(), canApprove = ['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at;
+  const canApprove = ['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at;
   return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(pr.name)} · ${hx(companyName())}</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:#e8590c;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style></head><body><main>
-${msg}<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
+<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
 <div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
 <div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
 <p><a class="b g" href="${here}/orcamento.pdf" target="_blank" rel="noopener">Ver orçamento completo (PDF)</a></p>${co.iban ? `<p class="n">Pagamento por transferência: IBAN ${hx(co.iban)}</p>` : ''}${co.terms ? `<p class="n">${hx(co.terms).replace(/\n/g, '<br>')}</p>` : ''}</div>
-${full.payments.length ? `<div class="c"><h2>Pagamentos</h2><table>${full.payments.map(y => `<tr><td>${hx(y.label)}<br><span class="n">${y.paid_at ? 'Pago em ' + fmtDate(y.paid_at) : 'Até ' + fmtDate(y.due_on)}</span></td><td>${E(y.amount_cents)} ${y.paid_at ? '✔' : y.due_on < new Date().toISOString().slice(0, 10) ? '(em atraso)' : ''}${!y.paid_at && sk && pr.status !== 'Cancelado' ? `<form method="post" action="${here}/pagar/${y.id}" style="margin-top:6px"><button class="b" type="submit" style="padding:8px 14px;font-size:14px">Pagar online</button></form>` : ''}</td></tr>`).join('')}</table>${sk ? '<p class="n">Pagamento seguro através do Stripe (cartão e outros métodos disponíveis).</p>' : ''}</div>` : ''}
-<div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err === '1' ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div>
+${full.payments.length ? `<div class="c"><h2>Pagamentos</h2><table>${full.payments.map(y => `<tr><td>${hx(y.label)}<br><span class="n">${y.paid_at ? 'Pago em ' + fmtDate(y.paid_at) : 'Até ' + fmtDate(y.due_on)}</span></td><td>${E(y.amount_cents)} ${y.paid_at ? '✔' : y.due_on < new Date().toISOString().slice(0, 10) ? '(em atraso)' : ''}</td></tr>`).join('')}</table></div>` : ''}
+<div class="c">${pr.approved_at ? `<div class="ok">✔ Orçamento aprovado por ${hx(pr.approved_by)} em ${fmtDate(pr.approved_at.slice(0, 10))}. Obrigado!</div>` : canApprove ? `<h2>Aprovar orçamento</h2><form method="post" action="${here}/aprovar"><label>O seu nome<input name="name" required maxlength="100" autocomplete="name"></label>${err ? '<div class="er">Indique o seu nome.</div>' : ''}<button class="b" type="submit">Aprovar orçamento</button><p class="n">Ao aprovar, confirma que aceita o orçamento acima. Entraremos em contacto para confirmar a reserva.</p></form>` : `<p class="n">Este orçamento já não está disponível para aprovação online.</p>`}</div>
 ${pr.status === 'Cancelado' ? '' : `<div class="c"><h2>Contrato de aluguer</h2>${full.contract ? `<div class="ok">✔ Contrato assinado por ${hx(full.contract.signed_by)} em ${fmtDate(full.contract.signed_at.slice(0, 10))}.</div><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ver contrato assinado (PDF)</a></p>`
   : `<p class="n">Leia o contrato e assine com o dedo ou o rato.</p><p><a class="b g" href="${here}/contrato.pdf" target="_blank" rel="noopener">Ler o contrato (PDF)</a></p>
 <div data-signform data-url="${here}/assinar"><label>O seu nome<input name="name" maxlength="100" autocomplete="name"></label><canvas style="width:100%;height:160px;border:1px dashed #9aa5b5;border-radius:10px;background:#fff;display:block;margin:8px 0" aria-label="Quadro de assinatura"></canvas>
@@ -3253,7 +3252,7 @@ http.createServer(async (req, res) => {
       if (!body) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return send(res, 200, body, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
     }
-    const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar|\/contrato\.pdf|\/assinar|\/pagar\/\d{1,9}|\/pago)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
+    const po = /^\/c\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})(\/orcamento\.pdf|\/aprovar|\/contrato\.pdf|\/assinar)?$/.exec(url.pathname);   // portal do cliente (sem sessão)
     if (po) {
       const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(po[1]);
       const nf = () => send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -3269,37 +3268,6 @@ http.createServer(async (req, res) => {
           if (pr.status === 'Cancelado') return send(res, 400, { error: 'Este projeto foi cancelado.' });
           try { signContract(pr, { name: b.name, signature: b.signature, ip: req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress, via: 'portal' }); } catch (e) { if (e instanceof HttpError) return send(res, e.code, { error: e.message }); throw e; }
           return send(res, 200, { ok: true });
-        }
-        if (po[3] && po[3].startsWith('/pagar/') && req.method === 'POST') {   // pagar uma prestação online (Stripe Checkout da própria empresa)
-          const sk = db.prepare("SELECT value FROM settings WHERE key='co_stripe_sk'").get()?.value || '';
-          const pay = db.prepare('SELECT * FROM project_payments WHERE id=? AND project_id=?').get(+po[3].slice(7), pr.id);
-          if (!sk || !pay || pay.paid_at || pr.status === 'Cancelado') return send(res, 303, '', { Location: here });
-          const origin = process.env.PUBLIC_URL?.replace(/\/+$/, '') || `https://${req.headers.host}`;
-          let cs; try {
-            cs = await stripeCall('/v1/checkout/sessions', { mode: 'payment', locale: 'pt', client_reference_id: `${pr.id}-${pay.id}`, metadata: { project_id: pr.id, payment_id: pay.id },
-              line_items: { 0: { quantity: 1, price_data: { currency: 'eur', unit_amount: pay.amount_cents, product_data: { name: `${pay.label} · ${pr.name}`.slice(0, 120) } } } },
-              success_url: `${origin}${here}/pago?s={CHECKOUT_SESSION_ID}`, cancel_url: `${origin}${here}` }, 'POST', sk);
-          } catch (e) { return send(res, 303, '', { Location: here + '?e=pay' }); }
-          return send(res, 303, '', { Location: cs.url });
-        }
-        if (po[3] === '/pago') {   // regresso do Stripe: confirma o pagamento junto do Stripe e regista-o
-          const sk = db.prepare("SELECT value FROM settings WHERE key='co_stripe_sk'").get()?.value || '', sid = url.searchParams.get('s') || '';
-          let ok = false;
-          if (sk && /^cs_[A-Za-z0-9_]{10,}$/.test(sid)) {
-            try {
-              const cs = await stripeCall('/v1/checkout/sessions/' + sid, null, 'GET', sk), pay = db.prepare('SELECT * FROM project_payments WHERE id=? AND project_id=?').get(+cs.metadata?.payment_id, pr.id);
-              if (cs.payment_status === 'paid' && pay && +cs.metadata.project_id === pr.id && cs.amount_total === pay.amount_cents) {
-                ok = true;
-                if (!pay.paid_at) {
-                  const now = new Date().toISOString();
-                  db.prepare('UPDATE project_payments SET paid_at=?, paid_ref=? WHERE id=?').run(now.slice(0, 10), ('Stripe ' + (cs.payment_intent || sid)).slice(0, 60), pay.id);
-                  db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, pr.client || 'cliente', 'cliente', 'POST', `/projects/${pr.id}/pagamento-online/${pay.id}`, 200);
-                  syncPayStatus(pr.id);
-                }
-              }
-            } catch (e) { console.error('Confirmação Stripe:', e.message); }
-          }
-          return send(res, 303, '', { Location: here + (ok ? '?e=paid' : '?e=pay') });
         }
         if (po[3] === '/aprovar' && req.method === 'POST') {
           const form = new URLSearchParams((await readBodyRaw(req)).toString()), nm = (form.get('name') || '').trim().slice(0, 100);
