@@ -1183,6 +1183,13 @@ if (!master.prepare('SELECT 1 FROM supers LIMIT 1').get()) {
   master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(pw));
   console.log(`\n>>> Super-administrador (gestão de empresas em /super.html): ${email}  palavra-passe: ${pw}\n`);
 }
+/* Se SUPER_PASSWORD estiver definida, passa a mandar: alterá-la no Railway muda a palavra-passe do super-administrador. */
+if (process.env.SUPER_PASSWORD) {
+  const email = (process.env.SUPER_EMAIL || process.env.ADMIN_EMAIL || 'admin@exemplo.pt').toLowerCase();
+  const row = master.prepare('SELECT pw FROM supers WHERE email=?').get(email);
+  if (!row) master.prepare('INSERT INTO supers(email,pw) VALUES(?,?)').run(email, hashPw(process.env.SUPER_PASSWORD));
+  else if (!checkPw(process.env.SUPER_PASSWORD, row.pw)) master.prepare('UPDATE supers SET pw=? WHERE email=?').run(hashPw(process.env.SUPER_PASSWORD), email);
+}
 /* ---------- Empresa de demonstração (para mostrar a clientes) ----------
    Cria a empresa "demo" com artigos, clientes, projetos, equipa, despesas e avarias. As datas são relativas a hoje, por isso há sempre
    projetos futuros. Entrada: demo@rentme.pt / palavra-passe em DEMO_PASSWORD (por omissão Demo2026!). Idempotente. */
