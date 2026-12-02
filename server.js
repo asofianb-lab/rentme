@@ -1094,7 +1094,7 @@ const PLANS = (() => {
   return [
     { id: 'essencial', name: 'Essencial', month: 1990, year: 19900, users: 1, features: ['Inventário com QR e etiquetas', 'Projetos', 'Valores da equipa nos projetos', '1 utilizador'] },
     { id: 'profissional', name: 'Profissional', month: 2990, year: 29900, users: 10, popular: true, features: ['Tudo do Essencial', 'Despesas e recibos dos colaboradores', 'Até 10 utilizadores'] },
-    { id: 'empresa', name: 'Empresa', month: 5990, year: 59900, users: 50, features: ['Tudo do Profissional', 'Artistas, fornecedores e calendário', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
+    { id: 'empresa', name: 'Empresa', month: 4990, year: 49900, users: 50, features: ['Tudo do Profissional', 'Artistas, fornecedores e calendário', 'Portal do cliente e financeiro', 'Parceiros Rentcase', 'Compras, relatórios e importação', 'Suporte prioritário', 'Até 50 utilizadores'] }];
 })();
 const STRIPE = () => ({ key: process.env.STRIPE_SECRET_KEY || '', whsec: process.env.STRIPE_WEBHOOK_SECRET || '', base: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '') });
 const formEnc = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v === undefined || v === null ? [] : typeof v === 'object' ? formEnc(v, pre ? `${pre}[${k}]` : k) : [`${encodeURIComponent(pre ? `${pre}[${k}]` : k)}=${encodeURIComponent(v)}`]);
