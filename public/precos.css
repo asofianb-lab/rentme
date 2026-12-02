@@ -44,3 +44,22 @@
 .pshots img{display:block;width:100%;height:auto;aspect-ratio:16/10;object-fit:cover;object-position:top}
 .plight{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;padding:20px;cursor:zoom-out}
 .plight img{max-width:100%;max-height:100%;border-radius:10px}.plight button{position:absolute;top:16px;right:16px}
+
+/* Fundo animado da página de venda: manchas de cor a deriva e quadrados arredondados (o motivo do logótipo) a subir devagar */
+.pricing{position:relative;background:linear-gradient(180deg,#f7f9fd 0%,#eef2fa 55%,#fff4e8 100%);min-height:100vh}
+.pbg{position:fixed;inset:0;overflow:hidden;z-index:0;pointer-events:none}
+.pricing .phead,.pricing #p-root,.pricing .pfoot{position:relative;z-index:1}
+.orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
+.orb.o1{width:46vmax;height:46vmax;left:-12vmax;top:-14vmax;background:#ffb25c;animation:drift1 26s ease-in-out infinite alternate}
+.orb.o2{width:40vmax;height:40vmax;right:-14vmax;top:18vh;background:#8fb4ff;animation:drift2 32s ease-in-out infinite alternate}
+.orb.o3{width:34vmax;height:34vmax;left:22vw;bottom:-18vmax;background:#ffd9ae;animation:drift3 29s ease-in-out infinite alternate}
+@keyframes drift1{to{transform:translate(14vw,10vh) scale(1.15)}}
+@keyframes drift2{to{transform:translate(-12vw,-8vh) scale(1.1)}}
+@keyframes drift3{to{transform:translate(10vw,-12vh) scale(1.2)}}
+.pbg i{position:absolute;left:var(--l);bottom:-120px;width:var(--s);height:var(--s);border-radius:24%;opacity:.0;transform:rotate(var(--r));animation:rise var(--d) linear var(--dl) infinite}
+.pbg i.o{background:linear-gradient(135deg,#ff9d3a,#ff7a00)}
+.pbg i.n{background:linear-gradient(135deg,#2a3a63,#14213d)}
+.pbg i.b{background:linear-gradient(135deg,#9db9f5,#6f93e6)}
+@keyframes rise{0%{transform:translateY(0) rotate(var(--r));opacity:0}10%{opacity:.22}85%{opacity:.18}100%{transform:translateY(-120vh) rotate(calc(var(--r) + 140deg));opacity:0}}
+@media (prefers-reduced-motion:reduce){.orb,.pbg i{animation:none}.pbg i{opacity:.12;bottom:auto;top:calc(var(--l) * 0.9)}}
+.pplan,.pform,.pfeat div,.pvid,.pdone{background:rgba(255,255,255,.88);backdrop-filter:blur(6px)}
