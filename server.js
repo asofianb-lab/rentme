@@ -119,7 +119,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS project_invites(project_id INTEGER NOT NULL 
 }
 /* Fornecedores = empresas externas (subaluguer): NIF e notas além do contacto. */
 const internalIds = () => db.prepare('SELECT id FROM warehouses WHERE external=0 ORDER BY id').all().map(r => r.id);
-const net = require('node:net'), tlsMod = require('node:tls');
+const net = require('node:net'), tlsMod = require('node:tls'), dnsP = require('node:dns').promises;
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 function mailConfig() {
   const e = process.env, mode = (e.SMTP_TLS || 'starttls').toLowerCase();
@@ -340,6 +340,7 @@ function initSchema2() {
     reported_by INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter TEXT NOT NULL DEFAULT '', reported_at TEXT NOT NULL, resolved_at TEXT, resolution TEXT NOT NULL DEFAULT '');`);
 
 db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS webhooks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, secret TEXT NOT NULL, events TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT, last_status TEXT NOT NULL DEFAULT '', last_event TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
   km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
 }
@@ -862,6 +863,49 @@ async function contractPdf(p) {
   } else { y -= 13; put('Data: ____/____/________', x2, 9, font, grey); }
   return Buffer.from(await pdf.save());
 }
+
+/* ---------- Webhooks de saída (plano Empresa): a app avisa um endereço externo quando acontece algo ---------- */
+const WH_EVENTS = { 'project.created': 'Projeto criado', 'project.status_changed': 'Estado do projeto alterado', 'quote.approved': 'Orçamento aprovado pelo cliente', 'contract.signed': 'Contrato assinado', 'payment.paid': 'Prestação marcada como paga' };
+function privateIp(ip) {
+  if (net.isIPv6(ip)) { const l = ip.toLowerCase(); if (l.startsWith('::ffff:')) return privateIp(l.slice(7)); return l === '::1' || l === '::' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l); }
+  const p = ip.split('.').map(Number); if (p.length !== 4) return true;
+  return p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || p[0] >= 224;
+}
+async function whCheckUrl(u) {   // só https para endereços públicos (impede pedidos a redes internas); WEBHOOK_ALLOW_PRIVATE=1 só para testes
+  let x; try { x = new URL(u); } catch { throw new HttpError(400, 'Endereço inválido.'); }
+  const test = process.env.WEBHOOK_ALLOW_PRIVATE === '1';
+  if (!(x.protocol === 'https:' || (test && x.protocol === 'http:')) || x.username || x.password || u.length > 500) throw new HttpError(400, 'O endereço tem de começar por https:// e não pode conter utilizador nem palavra-passe.');
+  if (!test) {
+    let addrs; try { addrs = await dnsP.lookup(x.hostname, { all: true }); } catch { throw new HttpError(400, 'Não consegui resolver o endereço. Confirme o nome do servidor.'); }
+    if (!addrs.length || addrs.some(a => privateIp(a.address))) throw new HttpError(400, 'O endereço aponta para uma rede interna e não é permitido.');
+  }
+  return x;
+}
+async function whDeliver(hook, event, payload, ctx, attempt = 0) {
+  const body = JSON.stringify(payload), t = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', hook.secret).update(`${t}.${body}`).digest('hex');
+  let status = '';
+  try {
+    const x = await whCheckUrl(hook.url);
+    const r = await fetch(x, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'Content-Type': 'application/json', 'User-Agent': 'Rentcase-Webhooks/1', 'X-Rentcase-Event': event, 'X-Rentcase-Delivery': payload.id, 'X-Rentcase-Signature': `t=${t},v1=${sig}` }, body });
+    status = r.status >= 200 && r.status < 300 ? 'ok ' + r.status : 'erro ' + r.status;
+  } catch (e) { status = 'erro: ' + String(e.message || e).slice(0, 80); }
+  als.run(ctx, () => db.prepare('UPDATE webhooks SET last_at=?, last_status=?, last_event=? WHERE id=?').run(new Date().toISOString(), status + (attempt ? ` (tentativa ${attempt + 1})` : ''), event, hook.id));
+  if (!status.startsWith('ok') && attempt < 2) setTimeout(() => whDeliver(hook, event, payload, ctx, attempt + 1), attempt === 0 ? 30e3 : 5 * 60e3).unref();
+  return status;
+}
+function emit(event, data) {   // nunca falha nem atrasa o pedido que o originou
+  try {
+    const ctx = als.getStore(); if (!ctx) return;
+    const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(ctx.slug)?.plan; if (plan === 'essencial' || plan === 'profissional') return;
+    for (const h of db.prepare('SELECT * FROM webhooks WHERE active=1').all()) {
+      if (!h.events.split(',').includes(event)) continue;
+      whDeliver(h, event, { id: crypto.randomUUID(), event, created_at: new Date().toISOString(), company: ctx.slug, data }, ctx).catch(e => console.error('Webhook:', e.message));
+    }
+  } catch (e) { console.error('Webhook:', e.message); }
+}
+const projectBrief = p => { const f = fullProject({ ...p }); return { id: p.id, name: p.name, client: p.client, client_id: p.client_id ?? null, start: p.start, end: p.end, status: p.status, location: p.location || '', total_cents: f.totals.total }; };
+/* Chave de API só de leitura (plano Empresa): rc_<empresa>_<segredo>; só o hash fica guardado. */
+const apiKeyHint = () => db.prepare("SELECT value FROM settings WHERE key='api_key_hint'").get()?.value || '';
 /* Aviso por email à empresa quando o cliente aprova ou assina no portal (não bloqueia nem falha o pedido do cliente). */
 function notifyCompany(p, what, who) {
   try {
@@ -882,6 +926,7 @@ function signContract(p, { name, signature, ip, via }) {
   db.prepare('INSERT INTO contract_signatures(project_id,signed_by,signed_at,ip,via,clauses,hash,png) VALUES(?,?,?,?,?,?,?,?)').run(p.id, name.trim(), now, String(ip || '').slice(0, 60), via, clauses, ctrHash(p, full, clauses), png);
   db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(now, name.trim(), via === 'portal' ? 'cliente' : 'equipa', 'POST', `/projects/${p.id}/contrato-assinado`, 200);
   if (via === 'portal') notifyCompany(p, 'assinou', name.trim());
+  emit('contract.signed', { project: projectBrief(p), signed_by: name.trim(), via, at: now });
 }
 
 /* Pagamentos em prestações (sinal + restante) e lembretes ao cliente */
@@ -1716,7 +1761,7 @@ async function api(req, res, url) {
   /* Módulos por plano: Essencial = inventário e projetos; Profissional = + despesas e recibos; Empresa (ou sem plano) = tudo. */
   {
     const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan;
-    const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'invoicing', 'ical', 'import'];
+    const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'invoicing', 'webhooks', 'apikey', 'ical', 'import'];
     const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses'] : plan === 'profissional' ? base : [];
     if (closed.includes(parts[0]) || (closed.length && ['projects', 'clients'].includes(parts[0]) && ['portal', 'portal-send', 'invoicing', 'moloni'].includes(parts[2])))
       throw new HttpError(403, `Este módulo não está incluído no plano ${plan === 'essencial' ? 'Essencial' : 'Profissional'}.`);
@@ -1903,6 +1948,47 @@ async function api(req, res, url) {
       if (body.deposit_pct !== undefined) { need(int(body.deposit_pct, 1, 100), 'O sinal tem de estar entre 1 e 100 %.'); need(int(body.balance_days ?? 30, 0, 365), 'Prazo do restante inválido.'); up.run('pay_deposit_pct', String(body.deposit_pct)); up.run('pay_balance_days', String(body.balance_days ?? 30)); up.run('pay_reminders', body.reminders === false ? '0' : '1'); }
       return send(res, 200, { ok: true });
     }
+  }
+
+  if (parts[0] === 'webhooks') {   // webhooks de saída (administradores, plano Empresa)
+    admin();
+    const id = +parts[1], evs = b => { const l = Array.isArray(b) ? b.filter(e => WH_EVENTS[e]) : []; need(l.length, 'Escolha pelo menos um evento.'); return [...new Set(l)].join(','); };
+    const row = h => ({ id: h.id, url: h.url, events: h.events.split(','), active: !!h.active, last_at: h.last_at, last_status: h.last_status, last_event: h.last_event });
+    const list = () => ({ events: WH_EVENTS, hooks: db.prepare('SELECT * FROM webhooks ORDER BY id').all().map(row) });
+    if (method === 'GET' && !id) return send(res, 200, list());
+    if (method === 'POST' && !id) {
+      need(db.prepare('SELECT COUNT(*) n FROM webhooks').get().n < 10, 'Pode ter no máximo 10 webhooks.');
+      await whCheckUrl(String(body.url || '').trim());
+      const secret = 'whsec_' + crypto.randomBytes(24).toString('hex');
+      const r = db.prepare('INSERT INTO webhooks(url,secret,events,created_at) VALUES(?,?,?,?)').run(String(body.url).trim(), secret, evs(body.events), new Date().toISOString());
+      return send(res, 201, { ...list(), created: { id: Number(r.lastInsertRowid), secret } });
+    }
+    const h = id && db.prepare('SELECT * FROM webhooks WHERE id=?').get(id); if (!h) throw new HttpError(404, 'Webhook não encontrado.');
+    if (parts[2] === 'test' && method === 'POST') {
+      const st = await whDeliver(h, 'ping', { id: crypto.randomUUID(), event: 'ping', created_at: new Date().toISOString(), company: als.getStore().slug, data: { message: 'Teste da Rentcase' } }, als.getStore(), 2);
+      return send(res, 200, { status: st, ...list() });
+    }
+    if (parts[2] === 'rotate' && method === 'POST') {
+      const secret = 'whsec_' + crypto.randomBytes(24).toString('hex'); db.prepare('UPDATE webhooks SET secret=? WHERE id=?').run(secret, id);
+      return send(res, 200, { ...list(), created: { id, secret } });
+    }
+    if (method === 'PUT') {
+      if (body.url !== undefined) await whCheckUrl(String(body.url).trim());
+      db.prepare('UPDATE webhooks SET url=?, events=?, active=? WHERE id=?').run(body.url !== undefined ? String(body.url).trim() : h.url, body.events !== undefined ? evs(body.events) : h.events, body.active === undefined ? h.active : (body.active ? 1 : 0), id);
+      return send(res, 200, list());
+    }
+    if (method === 'DELETE') { db.prepare('DELETE FROM webhooks WHERE id=?').run(id); return send(res, 200, list()); }
+  }
+  if (parts[0] === 'apikey') {   // chave de API só de leitura: mostrada uma única vez
+    admin();
+    const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+    if (method === 'GET') return send(res, 200, { has_key: !!apiKeyHint(), hint: apiKeyHint() });
+    if (method === 'POST') {
+      const key = `rc_${als.getStore().slug}_${crypto.randomBytes(20).toString('hex')}`;
+      up.run('api_key_hash', sha(key)); up.run('api_key_hint', `rc_${als.getStore().slug}_…` + key.slice(-4));
+      return send(res, 200, { has_key: true, hint: apiKeyHint(), key });
+    }
+    if (method === 'DELETE') { up.run('api_key_hash', ''); up.run('api_key_hint', ''); return send(res, 200, { has_key: false, hint: '' }); }
   }
 
   if (parts[0] === 'invoicing') {   // escolha e ligação do programa de faturação (Moloni tem as suas rotas em /api/moloni)
@@ -2783,6 +2869,7 @@ async function api(req, res, url) {
         need(str(body.name) && isDate(body.start) && isDate(body.end) && body.start <= body.end);
         const r = db.prepare('INSERT INTO projects(name,client,start,end,created_by) VALUES(?,?,?,?,?)')
           .run(body.name.trim(), String(body.client || '').slice(0, 200), body.start, body.end, me.id);
+        emit('project.created', { project: projectBrief(getProject(Number(r.lastInsertRowid))) });
         return send(res, 201, fullProject(getProject(Number(r.lastInsertRowid))));
       }
     }
@@ -2993,7 +3080,9 @@ async function api(req, res, url) {
         if (body.paid !== undefined) { paid = body.paid ? (body.paid_at || today) : null; need(!paid || isDate(paid), 'Data de pagamento inválida.'); }
         const ref = body.paid_ref !== undefined ? String(body.paid_ref).slice(0, 60) : pay.paid_ref;
         db.prepare('UPDATE project_payments SET label=?, amount_cents=?, due_on=?, paid_at=?, paid_ref=? WHERE id=?').run(m.label.trim(), m.amount_cents, m.due_on, paid, ref, pid);
-        syncPayStatus(id); return send(res, 200, fullProject(getProject(id)));
+        syncPayStatus(id);
+        if (paid && !pay.paid_at) emit('payment.paid', { project: projectBrief(getProject(id)), payment: { id: pay.id, label: m.label, amount_cents: m.amount_cents, paid_at: paid } });
+        return send(res, 200, fullProject(getProject(id)));
       }
       if (method === 'DELETE') { db.prepare('DELETE FROM project_payments WHERE id=?').run(pid); syncPayStatus(id); return send(res, 200, fullProject(getProject(id))); }
     }
@@ -3076,6 +3165,7 @@ async function api(req, res, url) {
         .run(clientId, n.name.trim(), n.client, n.start, n.end, n.status, n.discount, n.location, n.lodging, n.meals, n.sub_company_id, n.sub_cost_cents, n.sub_scope, n.sub_show_client, id));
       /* ao confirmar (ou deixar de estar confirmado) segue o convite (ou o cancelamento), em segundo plano */
       if (FIRM.includes(n.status) !== FIRM.includes(p.status) && mailConfig().configured) syncInvites(id).catch(e => console.error('Convites:', e.message));
+      if (n.status !== p.status) emit('project.status_changed', { project: projectBrief(getProject(id)), from: p.status, to: n.status });
       return send(res, 200, fullProject(getProject(id)));
     }
     if (method === 'DELETE') { db.prepare('DELETE FROM projects WHERE id=?').run(id); return send(res, 200, { ok: true }); }
@@ -3321,6 +3411,37 @@ function backupAll() {
   } catch (e) { console.error('Backup falhou:', e.message); }
 }
 if (process.env.BACKUPS !== '0') { setTimeout(backupAll, 5000); setInterval(backupAll, 36e5).unref(); }
+
+/* API pública só de leitura: Authorization: Bearer rc_<empresa>_<segredo>. Plano Empresa; 120 pedidos por minuto por chave. */
+const v1Hits = new Map();
+async function apiV1(req, res, url) {
+  if (req.method !== 'GET') throw new HttpError(405, 'A API é só de leitura.');
+  const m = /^Bearer (rc_([a-z0-9-]{2,30})_[a-f0-9]{40})$/.exec(req.headers.authorization || '');
+  const row = m && master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(m[2]);
+  if (!row) throw new HttpError(401, 'Chave de API inválida.');
+  const now = Date.now(), hits = (v1Hits.get(m[2]) || []).filter(t => now - t < 60e3); if (hits.length >= 120) throw new HttpError(429, 'Demasiados pedidos. Tente novamente dentro de um minuto.');
+  v1Hits.set(m[2], [...hits, now]);
+  return als.run(openCompany(row), () => {
+    const hash = db.prepare("SELECT value FROM settings WHERE key='api_key_hash'").get()?.value || '', a = Buffer.from(sha(m[1])), b = Buffer.from(hash);
+    if (!hash || a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw new HttpError(401, 'Chave de API inválida.');
+    if (['essencial', 'profissional'].includes(row.plan)) throw new HttpError(403, 'A API está incluída no plano Empresa.');
+    const parts = url.pathname.split('/').filter(Boolean).slice(2);   // sem "api" nem "v1"
+    const brief = p => { const f = fullProject({ ...p }); return { id: p.id, name: p.name, client: p.client, client_id: p.client_id ?? null, start: p.start, end: p.end, status: p.status, location: p.location || '', total_cents: f.totals.total, base_cents: f.totals.base, vat_cents: f.totals.vat,
+      pay_status: p.pay_status, invoice_ref: p.invoice_ref || '', approved_at: p.approved_at || null, contract_signed: !!db.prepare('SELECT 1 FROM contract_signatures WHERE project_id=?').get(p.id) }; };
+    if (parts[0] === 'ping' && !parts[1]) return send(res, 200, { ok: true, company: row.name });
+    if (parts[0] === 'projects' && !parts[1]) {
+      const q = url.searchParams, st = q.get('status'), from = q.get('from'), to = q.get('to');
+      return send(res, 200, { projects: db.prepare('SELECT * FROM projects ORDER BY start').all().filter(p => (!st || p.status === st) && (!from || p.end >= from) && (!to || p.start <= to)).map(brief) });
+    }
+    if (parts[0] === 'projects' && /^\d+$/.test(parts[1] || '') && !parts[2]) {
+      const p = getProject(+parts[1]); if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+      const f = fullProject({ ...p });
+      return send(res, 200, { ...brief(p), lines: f.lines.map(l => ({ name: l.name, category: l.cat, qty: l.qty, total_cents: l.line_total })), payments: f.payments.map(y => ({ label: y.label, amount_cents: y.amount_cents, due_on: y.due_on, paid_at: y.paid_at })), crew: f.crew.map(c => ({ name: c.name, role: c.role, days: c.days })) });
+    }
+    if (parts[0] === 'clients' && !parts[1]) return send(res, 200, { clients: db.prepare('SELECT id,name,vat,address,zip,city,contact,email,phone FROM clients ORDER BY name COLLATE NOCASE').all().map(r => ({ ...r })) });
+    throw new HttpError(404, 'Pedido não encontrado.');
+  });
+}
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
@@ -3343,6 +3464,7 @@ http.createServer(async (req, res) => {
       if (req.method === 'HEAD') return res.end();
       return fs.createReadStream(fp, { start: a, end: b }).pipe(res);
     }
+    if (url.pathname.startsWith('/api/v1/')) return await apiV1(req, res, url);
     if (url.pathname.startsWith('/api/')) { const c = tenantOf(req); return await (c ? als.run(c, () => api(req, res, url)) : api(req, res, url)); }
     const sh = /^\/s\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})$/.exec(url.pathname);   // link de partilha de um ficheiro (sem sessão)
     if (sh) {
@@ -3389,6 +3511,7 @@ http.createServer(async (req, res) => {
             db.prepare("UPDATE projects SET approved_at=?, approved_by=?, status=CASE WHEN status='Orçamento enviado' THEN 'Pendente' ELSE status END WHERE id=?").run(new Date().toISOString(), nm, pr.id);
             db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(new Date().toISOString(), nm, 'cliente', 'POST', `/projects/${pr.id}/aprovado-pelo-cliente`, 200);
             notifyCompany(pr, 'aprovou', nm);
+            emit('quote.approved', { project: projectBrief(pr), approved_by: nm });
           }
           return send(res, 303, '', { Location: here });
         }

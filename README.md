@@ -275,3 +275,12 @@ Na ficha do cliente, "Criar portal do cliente" gera uma ligação única (`/p/<e
 ## Lembretes ao cliente (aprovar / assinar)
 
 Quando a ligação do portal é enviada por email a partir da app, ficam agendados lembretes por email ao cliente: 3 dias depois, e a cada 3 dias, no máximo 3, enquanto faltar aprovar o orçamento ou assinar o contrato (param quando o evento termina, é cancelado ou o cliente trata de tudo). Usam a opção "enviar lembretes de pagamento" das Definições e o email do cliente na ficha. Envios por WhatsApp não geram lembretes.
+
+## Faturação (Moloni, InvoiceXpress, Vendus)
+
+Em Administração, cada empresa escolhe o programa de faturação e liga-o (Moloni com Client ID/secret; InvoiceXpress com nome da conta + chave de API; Vendus com chave de API e ID da caixa opcional). Em cada projeto, "Exportar para o <programa>" cria um orçamento nesse programa com o cliente e as linhas. InvoiceXpress e Vendus seguem a documentação oficial das APIs mas ainda não foram testados contra contas reais (apenas contra servidores simulados): testar com uma conta real antes de anunciar. Variáveis para testes: `INVOICEXPRESS_API_BASE`, `VENDUS_API_BASE`.
+
+## Integrações (plano Empresa)
+
+- **Chave de API** só de leitura (`Authorization: Bearer rc_<empresa>_<segredo>`, só o hash fica guardado, 120 pedidos/min): `GET /api/v1/projects` (filtros `status`, `from`, `to`), `/api/v1/projects/<id>`, `/api/v1/clients`, `/api/v1/ping`.
+- **Webhooks** de saída (máx. 10 por empresa) para: projeto criado, estado alterado, orçamento aprovado, contrato assinado, prestação paga. POST JSON com `X-Rentcase-Event` e `X-Rentcase-Signature: t=<hora>,v1=<HMAC-SHA256 de "hora.corpo">`. Só https para endereços públicos (bloqueia redes internas); 3 tentativas (0, 30 s, 5 min, em memória: perdem-se se o servidor reiniciar). `WEBHOOK_ALLOW_PRIVATE=1` só para testes.

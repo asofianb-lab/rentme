@@ -55,7 +55,7 @@ async function load() {
   await loadWork(); await loadPayroll(); await loadAbsences();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
-  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); S.ical = (await api('GET', '/api/ical')).token; }
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); if (S.me.plan !== 'essencial' && S.me.plan !== 'profissional') { S.wh = await api('GET', '/api/webhooks'); S.apk = await api('GET', '/api/apikey'); } S.ical = (await api('GET', '/api/ical')).token; }
   applyScan();
 }
 
@@ -571,7 +571,7 @@ function clientPortalBlock(c) {
   if (S.me.plan === 'essencial' || S.me.plan === 'profissional') return '';
   const url = c.portal_token ? `${location.origin}/p/${S.me.slug}/${c.portal_token}` : '';
   return `<div class="card"><h2>Portal do cliente</h2><p class="note">Uma só ligação onde o cliente vê todos os seus orçamentos, aprova e assina os contratos, sem iniciar sessão. Só aparecem projetos já enviados (não os rascunhos). O pagamento continua por transferência bancária (o IBAN aparece em cada orçamento).</p>
-    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal do cliente" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="cPortal" data-on="0">Revogar</button></div>
+    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal do cliente" style="flex:1"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="cPortal" data-on="0">Revogar</button></div>
       <div class="grid2" style="margin-top:10px"><label>Email<input id="cp-email" type="email" value="${esc(S.cpEmail ?? c.email ?? '')}" maxlength="200"></label><label>Telemóvel / WhatsApp<input id="cp-phone" type="tel" value="${esc(S.cpPhone ?? c.phone ?? '')}" maxlength="40" placeholder="912 345 678"></label></div>
       <div class="row" style="margin-top:8px"><button class="btn small" data-act="cPortalMail" ${S.mail.configured ? '' : 'disabled title="O envio de email não está configurado no servidor"'}>Enviar por email</button><button class="btn ghost small" data-act="cPortalWa">Enviar por WhatsApp</button></div>` : '<button class="btn" data-act="cPortal" data-on="1">Criar portal do cliente</button>'}</div>`;
 }
@@ -772,6 +772,25 @@ function viewEmployees() {
   ${admin ? '' : '<p class="note">Só os administradores podem editar colaboradores e valores.</p>'}</div>`;
 }
 
+function integrationsCard() {
+  if (S.me.plan === 'essencial' || S.me.plan === 'profissional' || !S.wh) return '';
+  const W = S.wh, K = S.apk || {}, base = location.origin;
+  return `<div class="card" style="margin-top:16px"><h2>Integrações: chave de API e webhooks</h2>
+    <p class="note">Para ligar a Rentcase a outros programas (Zapier, Make, folhas de cálculo, o seu programa de faturação). A API é só de leitura; os webhooks avisam um endereço seu quando algo acontece.</p>
+    <h3>Chave de API</h3>
+    ${S.newKey ? `<div class="ok"><b>Copie já a chave: não volta a ser mostrada.</b><br><input readonly value="${esc(S.newKey)}" style="width:100%"><button class="btn ghost small" data-act="whClose">Já guardei</button></div>` : ''}
+    ${K.has_key ? `<p>Chave ativa: <code>${esc(K.hint)}</code></p><div class="row"><button class="btn ghost small" data-act="keyGen">Gerar nova (a atual deixa de funcionar)</button><button class="btn ghost small danger" data-act="keyRevoke">Revogar</button></div>` : '<button class="btn" data-act="keyGen">Gerar chave de API</button>'}
+    <p class="note">Use o cabeçalho <code>Authorization: Bearer &lt;chave&gt;</code>. Endereços: <code>${esc(base)}/api/v1/projects</code> (filtros <code>status</code>, <code>from</code>, <code>to</code>), <code>/api/v1/projects/&lt;id&gt;</code>, <code>/api/v1/clients</code>, <code>/api/v1/ping</code>. Limite: 120 pedidos por minuto.</p>
+    <h3 style="margin-top:16px">Webhooks</h3>
+    ${S.newSecret ? `<div class="ok"><b>Segredo do webhook (copie já, não volta a ser mostrado):</b><br><input readonly value="${esc(S.newSecret)}" style="width:100%"><button class="btn ghost small" data-act="whClose">Já guardei</button></div>` : ''}
+    ${W.hooks.length ? `<div class="scroll"><table><thead><tr><th>Endereço</th><th>Eventos</th><th>Último envio</th><th></th></tr></thead><tbody>${W.hooks.map(h => `<tr><td><code>${esc(h.url)}</code>${h.active ? '' : ' <span class="pill muted">pausado</span>'}</td><td>${h.events.map(e => esc(W.events[e] || e)).join(', ')}</td>
+      <td>${h.last_at ? esc(h.last_status) + '<br><span class="note">' + new Date(h.last_at).toLocaleString('pt-PT') + '</span>' : '<span class="note">nunca</span>'}</td>
+      <td><div class="row"><button class="btn ghost small" data-act="whTest" data-id="${h.id}">Testar</button><button class="btn ghost small" data-act="whToggle" data-id="${h.id}" data-on="${h.active ? 0 : 1}">${h.active ? 'Pausar' : 'Ativar'}</button><button class="btn ghost small" data-act="whRotate" data-id="${h.id}">Novo segredo</button><button class="btn ghost small danger" data-act="whDel" data-id="${h.id}">Apagar</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda não há webhooks.</p>'}
+    <div class="grid2" style="margin-top:10px"><label class="span2">Endereço (https://…)<input id="wh-url" placeholder="https://hooks.zapier.com/…" autocomplete="off"></label>
+    <div class="span2">${Object.entries(W.events).map(([k, v]) => `<label style="display:block"><input type="checkbox" data-whev="${k}" checked> ${esc(v)}</label>`).join('')}</div></div>
+    <button class="btn" data-act="whAdd">Adicionar webhook</button>
+    <p class="note">Cada envio é um POST JSON com os cabeçalhos <code>X-Rentcase-Event</code> e <code>X-Rentcase-Signature</code> (<code>t=&lt;hora&gt;,v1=&lt;HMAC-SHA256 de "hora.corpo" com o segredo&gt;</code>). Se o seu servidor não responder com 2xx, tentamos de novo passados 30 segundos e 5 minutos.</p></div>`;
+}
 function invoicingCard() {
   const I = S.inv || { provider: 'moloni', providers: [], invoicexpress: {}, vendus: {} }, cur = I.provider;
   const head = `<div class="card" style="margin-top:16px"><h2>Programa de faturação</h2><p class="note">Escolha o programa que a sua empresa usa. Em cada projeto, o botão de exportar cria o orçamento nesse programa (como rascunho).</p>
@@ -815,7 +834,7 @@ function portalBlock(p) {
   const url = p.portal_token ? `${location.origin}/c/${S.me.slug}/${p.portal_token}` : '';
   return `<div class="card"><h2>Portal do cliente</h2><p class="note">Ligação para o cliente ver o orçamento, aprovar online e acompanhar o estado do pagamento, sem iniciar sessão.</p>
     ${p.approved_at ? `<div class="ok">✔ Aprovado online por ${esc(p.approved_by)} em ${fmt(p.approved_at.slice(0, 10))}</div>` : ''}
-    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="portal" data-on="0">Revogar</button></div>
+    ${url ? `<div class="row"><input readonly value="${esc(url)}" aria-label="Ligação do portal" style="flex:1"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(url)}">Copiar</button><a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Abrir</a><button class="btn ghost small danger" data-act="portal" data-on="0">Revogar</button></div>
       <div class="grid2" style="margin-top:10px"><label>Email do cliente<input id="pt-email" type="email" value="${esc(S.ptEmail ?? p.client_info?.email ?? '')}" maxlength="200" placeholder="cliente@empresa.pt"></label>
       <label>Telemóvel / WhatsApp<input id="pt-phone" type="tel" value="${esc(S.ptPhone ?? p.client_info?.phone ?? '')}" maxlength="40" placeholder="912 345 678"></label></div>
       <div class="row" style="margin-top:8px"><button class="btn small" data-act="portalMail" ${S.mail.configured ? '' : 'disabled title="O envio de email não está configurado no servidor"'}>Enviar por email</button><button class="btn ghost small" data-act="portalWa">Enviar por WhatsApp</button></div>
@@ -846,8 +865,9 @@ function viewUsers() {
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
   ${invoicingCard()}
+  ${integrationsCard()}
   <div class="card" style="margin-top:16px"><h2>Calendário no telemóvel (iCal)</h2><p class="note">Subscreva esta ligação no Google Calendar, Apple Calendar ou Outlook para ver os projetos no seu calendário. Quem tiver a ligação vê os projetos, por isso trate-a como uma palavra-passe.</p>
-    ${S.ical ? `<div class="row"><input readonly value="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}" aria-label="Ligação iCal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}">Copiar</button><button class="btn ghost small" data-act="ical" data-on="1">Renovar</button><button class="btn ghost small danger" data-act="ical" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="ical" data-on="1">Criar ligação do calendário</button>'}</div>
+    ${S.ical ? `<div class="row"><input readonly value="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}" aria-label="Ligação iCal" style="flex:1"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}">Copiar</button><button class="btn ghost small" data-act="ical" data-on="1">Renovar</button><button class="btn ghost small danger" data-act="ical" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="ical" data-on="1">Criar ligação do calendário</button>'}</div>
   ${importCard()}
   <div class="card" style="margin-top:16px"><h2>Cópia de segurança</h2><p class="note">Fazemos uma cópia automática todos os dias (guardada 14 dias no servidor). Pode também descarregar já uma cópia completa dos dados da empresa.</p>
     <a class="btn ghost" href="/api/backup" download>Descarregar cópia agora</a></div>
@@ -1210,6 +1230,14 @@ document.addEventListener('click', e => {
     requestMissing: () => act(() => api('POST', `/api/projects/${pid}/request-missing`, { warehouse_id: +$('#req-wh').value })),
     addWh: () => act(() => api('POST', '/api/warehouses', { name: $('#w-name').value, external: $('#w-ext').value === '1', contact: $('#w-contact').value, email: $('#w-email').value, phone: $('#w-phone').value })),
     addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
+    whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
+    keyGen: () => { if (S.apk?.has_key && !confirm('Gerar uma nova chave? A atual deixa de funcionar.')) return; return act(async () => { const r = await api('POST', '/api/apikey'); S.newKey = r.key; }); },
+    keyRevoke: () => { if (confirm('Revogar a chave de API? As integrações que a usam deixam de funcionar.')) act(async () => { await api('DELETE', '/api/apikey'); S.newKey = ''; }); },
+    whAdd: () => act(async () => { const r = await api('POST', '/api/webhooks', { url: $('#wh-url').value, events: [...document.querySelectorAll('[data-whev]:checked')].map(x => x.dataset.whev) }); S.newSecret = r.created.secret; }),
+    whTest: () => act(async () => { const r = await api('POST', `/api/webhooks/${t.dataset.id}/test`); toast('Teste: ' + r.status); }),
+    whToggle: () => act(() => api('PUT', `/api/webhooks/${t.dataset.id}`, { active: t.dataset.on === '1' })),
+    whRotate: () => { if (confirm('Gerar um novo segredo? O atual deixa de ser válido.')) act(async () => { const r = await api('POST', `/api/webhooks/${t.dataset.id}/rotate`); S.newSecret = r.created.secret; }); },
+    whDel: () => { if (confirm('Apagar este webhook?')) act(() => api('DELETE', `/api/webhooks/${t.dataset.id}`)); },
     ixConnect: () => act(async () => { S.inv = await api('POST', '/api/invoicing/invoicexpress', { account: $('#ix-account').value, api_key: $('#ix-key').value }); toast('Ligado ao InvoiceXpress.'); }),
     vdConnect: () => act(async () => { S.inv = await api('POST', '/api/invoicing/vendus', { api_key: $('#vd-key').value, register_id: $('#vd-reg').value }); toast('Ligado ao Vendus.'); }),
     invDisconnect: () => { const n = t.dataset.p === 'vendus' ? 'Vendus' : 'InvoiceXpress'; if (confirm(`Desligar do ${n}? Os orçamentos já criados mantêm-se.`)) act(() => api('DELETE', '/api/invoicing/' + t.dataset.p)); },
@@ -1247,6 +1275,7 @@ document.addEventListener('keydown', e => {
   const r = e.target.closest?.('[data-proj]');
   if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
 });
+document.addEventListener('click', e => { if (e.target.matches?.('input[readonly]')) e.target.select(); });
 document.addEventListener('change', e => {
   const el = e.target, pid = S.sel;
   if (el.id === 'inv-provider') return act(async () => { S.inv = await api('PUT', '/api/invoicing', { provider: el.value }); });
