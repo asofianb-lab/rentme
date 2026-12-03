@@ -1324,6 +1324,7 @@ for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', 
 master.exec(`CREATE TABLE IF NOT EXISTS super_audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, slug TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, text TEXT NOT NULL, level TEXT NOT NULL DEFAULT 'info', created TEXT NOT NULL, until TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS support_requests(id INTEGER PRIMARY KEY, slug TEXT NOT NULL, user_name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'aberto', reply TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, replied TEXT NOT NULL DEFAULT '');`);
+for (const [c, d] of [['meta', "TEXT NOT NULL DEFAULT ''"], ['shot', 'BLOB']]) if (!master.prepare('PRAGMA table_info(support_requests)').all().some(x => x.name === c)) master.exec(`ALTER TABLE support_requests ADD COLUMN ${c} ${d}`);
 const saudit = (who, action, slug = '', detail = '') => { try { master.prepare('INSERT INTO super_audit(at,who,action,slug,detail) VALUES(?,?,?,?,?)').run(new Date().toISOString(), who, action, slug, String(detail).slice(0, 300)); master.prepare('DELETE FROM super_audit WHERE id<=(SELECT MAX(id)-3000 FROM super_audit)').run(); } catch { } };
 const ERRLOG = []; const logErr = (where, msg) => { ERRLOG.unshift({ at: new Date().toISOString(), where: String(where).slice(0, 120), msg: String(msg).slice(0, 300) }); ERRLOG.length = Math.min(ERRLOG.length, 50); };
 process.on('uncaughtException', e => { console.error(e); logErr('uncaught', e.message); });
@@ -1773,7 +1774,7 @@ async function api(req, res, url) {
     const o = req.headers.origin;
     if (o && new URL(o).host !== req.headers.host) throw new HttpError(403, 'Origem não permitida.');
   }
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : url.pathname.startsWith('/api/import/') ? 2e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, ['/api/company/logo', '/api/expenses'].includes(url.pathname) ? 1.6e6 : url.pathname === '/api/receipts' ? 2.4e6 : url.pathname.startsWith('/api/import/') ? 2e6 : url.pathname === '/api/support' ? 1e6 : /^\/api\/projects\/\d+\/files$/.test(url.pathname) && method === 'POST' ? 12e6 : 100e3);
 
   /* ----- Público: planos, subscrição e estado do registo ----- */
   if (parts[0] === 'public') {
@@ -1914,7 +1915,7 @@ async function api(req, res, url) {
       A('email em massa', '', `${body.subject.trim().slice(0, 80)} (${ok} enviados, ${fail} falhas)`); return send(res, 200, { sent: ok, failed: fail });
     }
     if (parts[1] === 'support') {
-      if (method === 'GET') return send(res, 200, master.prepare('SELECT s.*, c.name company FROM support_requests s LEFT JOIN companies c ON c.slug=s.slug ORDER BY (s.status=\'fechado\'), s.id DESC LIMIT 100').all());
+      if (method === 'GET' && !parts[2]) return send(res, 200, master.prepare('SELECT s.id,s.slug,s.user_name,s.email,s.subject,s.message,s.status,s.reply,s.created,s.replied,s.meta,(s.shot IS NOT NULL) has_shot, c.name company FROM support_requests s LEFT JOIN companies c ON c.slug=s.slug ORDER BY (s.status=\'fechado\'), s.id DESC LIMIT 100').all().map(r => ({ ...r, has_shot: !!r.has_shot })));
       if (method === 'POST' && parts[2] && parts[3] === 'reply') {
         const r = master.prepare('SELECT * FROM support_requests WHERE id=?').get(+parts[2]); if (!r) throw new HttpError(404, 'Pedido não encontrado.');
         need(str(body.reply, 4000), 'Escreva a resposta.');
@@ -1923,6 +1924,7 @@ async function api(req, res, url) {
         if (EMAIL_RE.test(r.email)) { try { const first = master.prepare('SELECT * FROM companies ORDER BY id LIMIT 1').get(); const cfg = als.run(openCompany(first), () => mailConfig()); if (cfg.configured) await sendText({ ...cfg, fromName: 'Rentcase' }, r.email, 'Re: ' + r.subject, body.reply.trim()); } catch (e) { console.error('Suporte:', e.message); } }
         return send(res, 200, { ok: true });
       }
+      if (method === 'GET' && parts[2] && parts[3] === 'shot') { const r = master.prepare('SELECT shot FROM support_requests WHERE id=?').get(+parts[2]); if (!r?.shot) throw new HttpError(404, 'Sem imagem.'); const b = Buffer.from(r.shot); return send(res, 200, b, { 'Content-Type': b[0] === 0x89 ? 'image/png' : 'image/jpeg', 'Cache-Control': 'no-store' }); }
       if (method === 'POST' && parts[2] && parts[3] === 'close') { master.prepare("UPDATE support_requests SET status='fechado' WHERE id=?").run(+parts[2]); return send(res, 200, { ok: true }); }
     }
     if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
@@ -2229,7 +2231,9 @@ async function api(req, res, url) {
     if (method === 'POST') {
       need(str(body.subject, 120) && str(body.message, 4000), 'Indique o assunto e a mensagem.');
       if (master.prepare("SELECT COUNT(*) n FROM support_requests WHERE slug=? AND created>=?").get(slug, new Date(Date.now() - 864e5).toISOString()).n >= 10) throw new HttpError(429, 'Demasiados pedidos hoje.');
-      const r = master.prepare('INSERT INTO support_requests(slug,user_name,email,subject,message,created) VALUES(?,?,?,?,?,?)').run(slug, me.name, me.email, body.subject.trim(), body.message.trim(), new Date().toISOString());
+      let meta = ''; try { if (body.meta && typeof body.meta === 'object') meta = JSON.stringify(body.meta).slice(0, 3000); } catch { }
+      let shot = null; if (typeof body.shot === 'string') { const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(body.shot); need(m, 'Imagem inválida.'); shot = Buffer.from(m[2], 'base64'); need(shot.length <= 700e3, 'A imagem é demasiado grande.'); }
+      const r = master.prepare('INSERT INTO support_requests(slug,user_name,email,subject,message,created,meta,shot) VALUES(?,?,?,?,?,?,?,?)').run(slug, me.name, me.email, body.subject.trim(), body.message.trim(), new Date().toISOString(), meta, shot);
       const to = process.env.SUPPORT_EMAIL || '';
       if (to && EMAIL_RE.test(to)) { const cfg = mailConfig(); if (cfg.configured) sendText({ ...cfg, fromName: 'Rentcase' }, to, `Pedido de suporte: ${body.subject.trim()} (${slug})`, `${me.name} <${me.email}> · ${companyName()}\n\n${body.message.trim()}`).catch(e => console.error('Suporte:', e.message)); }
       return send(res, 201, { id: Number(r.lastInsertRowid) });
@@ -2241,7 +2245,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || parts[0] === 'my-ical' || parts[0] === 'my-availability' || parts[0] === 'push' || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || parts[0] === 'my-ical' || parts[0] === 'my-availability' || parts[0] === 'push' || (parts[0] === 'support' && method === 'POST') || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };

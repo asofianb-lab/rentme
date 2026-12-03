@@ -72,6 +72,7 @@ const ICONS = {
   saidas: '<path d="M4 7h16M4 12h10M4 17h7M17 14l3 3-3 3"/>',
   relatorios: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   emprestimos: '<path d="M7 7h13l-3-3M17 17H4l3 3"/>',
+  transferencias: '<path d="M3 7h13M13 3l4 4-4 4M21 17H8M11 13l-4 4 4 4"/>',
   financeiro: '<path d="M3 20h18M6 16v-5M11 16V6M16 16v-8M21 16v-3"/>',
   clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .8 3.5 2.7 3.5 5.5"/>',
   inventario: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
@@ -132,7 +133,7 @@ function render() {
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>Rentcase<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
     ${S.me.role !== 'funcionario' ? `<div class="gsearch" style="padding:0 12px 8px"><input id="gsearch" type="search" placeholder="Pesquisar (Ctrl+K)" autocomplete="off" aria-label="Pesquisa global" value="${esc(S.gq)}" style="width:100%"><div id="gres" style="max-height:50vh;overflow:auto">${gResults()}</div></div>` : ''}
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'projetos' && S.me.role === 'funcionario' && myAgendaTodo() ? `<span class="badge" title="Escalas por confirmar ou alteradas">${myAgendaTodo()}</span>` : ''}${k === 'parceiros' && ptPending() ? `<span class="badge" title="Por responder">${ptPending()}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
-    <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="changePw" class="btn ghost small">Alterar palavra-passe</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
+    <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-ex="report" class="btn ghost small">Reportar problema</button><button data-act="changePw" class="btn ghost small">Alterar palavra-passe</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
 }
 

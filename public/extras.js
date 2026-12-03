@@ -151,3 +151,85 @@ load = async function () {
   if (S.me.role === 'funcionario') { S.myAvail = await api('GET', '/api/my-availability').catch(() => []); if (S.pushSt === undefined) { S.pushSt = 'check'; pushState().then(s => { S.pushSt = s; render(); }); } }
   else await loadTransfers();
 };
+
+/* ---------- Reportar problema (com captura de ecrã e informação técnica) ---------- */
+window.__errs = [];
+window.addEventListener('error', e => { window.__errs.push(`${String(e.message).slice(0, 160)} @${String(e.filename || '').split('/').pop()}:${e.lineno}`); window.__errs = window.__errs.slice(-8); });
+window.addEventListener('unhandledrejection', e => { window.__errs.push('promise: ' + String(e.reason?.message || e.reason).slice(0, 160)); window.__errs = window.__errs.slice(-8); });
+let rptShot = '';
+const shrink = async (src, maxW = 1280) => {
+  let img;
+  if (typeof src === 'string') img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Não foi possível ler a imagem.')); i.src = src; });
+  else { try { img = await createImageBitmap(src); } catch { throw new Error('Não foi possível ler a imagem.'); } }   // blob: não é permitido pela política de segurança
+  const k = Math.min(1, maxW / img.width), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  let q = .75, out = c.toDataURL('image/jpeg', q); while (out.length > 800e3 && q > .3) { q -= .1; out = c.toDataURL('image/jpeg', q); }
+  if (out.length > 900e3) throw new Error('Imagem demasiado grande.'); return out;
+};
+function openReport() {
+  if (document.getElementById('rpt')) return; rptShot = '';
+  const ov = document.createElement('div'); ov.id = 'rpt'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Reportar problema');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.innerHTML = `<div class="card" style="max-width:520px;width:100%;max-height:92vh;overflow:auto"><h2>Reportar um problema</h2><p class="note">Conte-nos o que aconteceu e o que esperava. Juntamos automaticamente o ecrã onde está e dados técnicos para o resolvermos mais depressa.</p>
+    <label>O que se passou?<textarea id="rpt-msg" rows="5" maxlength="3000" placeholder="Ex.: Ao guardar o orçamento aparece um erro..."></textarea></label>
+    <div class="row" style="margin:10px 0;flex-wrap:wrap"><label class="btn ghost small" style="cursor:pointer">Anexar imagem<input id="rpt-file" type="file" accept="image/*" hidden></label>${navigator.mediaDevices?.getDisplayMedia ? '<button class="btn ghost small" id="rpt-cap" type="button">Capturar o ecrã</button>' : ''}<span class="note" id="rpt-st">Sem imagem</span></div>
+    <p class="note">No telemóvel: tire uma captura de ecrã (botões ligar + volume) e anexe-a aqui.</p>
+    <div class="row"><button class="btn" id="rpt-send">Enviar</button><button class="btn ghost" id="rpt-x">Cancelar</button></div></div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove(), st = ov.querySelector('#rpt-st');
+  ov.querySelector('#rpt-x').onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
+  ov.querySelector('#rpt-file').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { rptShot = await shrink(f); st.textContent = 'Imagem anexada ✓'; } catch (x) { toast(x.message); } };
+  const cap = ov.querySelector('#rpt-cap'); if (cap) cap.onclick = async () => {
+    try {
+      ov.style.display = 'none'; const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }), v = document.createElement('video'); v.srcObject = stream; await v.play(); await new Promise(r => setTimeout(r, 400));
+      const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); stream.getTracks().forEach(t => t.stop());
+      rptShot = await shrink(c.toDataURL('image/png')); st.textContent = 'Captura anexada ✓';
+    } catch { toast('Não foi possível capturar o ecrã. Anexe uma imagem.'); } finally { ov.style.display = 'flex'; }
+  };
+  ov.querySelector('#rpt-send').onclick = async () => {
+    const msg = ov.querySelector('#rpt-msg').value.trim(); if (msg.length < 5) return toast('Descreva o problema (pelo menos uma frase curta).');
+    const meta = { ecrã: S.view, utilizador: S.me?.email, perfil: S.me?.role, plano: S.me?.plan, janela: `${innerWidth}x${innerHeight}`, navegador: navigator.userAgent.slice(0, 160), offline: !navigator.onLine || !!S.stale, 'ações por enviar': qGet().length, erros: window.__errs, quando: new Date().toISOString() };
+    try { await api('POST', '/api/support', { subject: 'Problema: ' + msg.replace(/\s+/g, ' ').slice(0, 70), message: msg, meta, ...(rptShot ? { shot: rptShot } : {}) }); close(); toast('Enviado. Obrigado! Vamos analisar.'); }
+    catch (x) { toast(x.message); }
+  };
+  ov.querySelector('#rpt-msg').focus();
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-ex="report"]')) openReport(); });
+
+/* ---------- Guias nos ecrãs vazios ---------- */
+const guideOff = k => { try { return localStorage.getItem('guideOff_' + k) === '1'; } catch { return false; } };
+const GUIDES = {
+  projetos: { when: () => S.projects.length === 0 && !S.onb, title: 'Comece pelo seu primeiro projeto', intro: 'Um projeto é um evento ou aluguer: junta cliente, datas, material, equipa e orçamento.',
+    steps: ['Registe os clientes e o material (por ordem, ou importe de Excel/CSV).', 'Crie o projeto e escolha o cliente e as datas.', 'Acrescente material e equipa: o preço e o lucro calculam-se sozinhos.', 'Envie o orçamento em PDF ou pelo portal, onde o cliente o aprova online.'],
+    btns: [['Novo projeto', 'data-act="newProj"'], ['Ir para clientes', 'data-ex="goto" data-view="clientes"'], ['Ir para o inventário', 'data-ex="goto" data-view="inventario"']] },
+  clientes: { when: () => S.clients.length === 0, title: 'Ainda não tem clientes', intro: 'Os dados do cliente (morada, NIF) aparecem no orçamento e no contrato.',
+    steps: ['Carregue em "Novo cliente" e preencha o nome (o resto pode ficar para depois).', 'Ou importe uma lista de Excel/CSV: confirma-se antes de gravar.', 'Depois escolha o cliente em cada projeto.'],
+    btns: [['Novo cliente', 'data-cact="new"'], ['Importar de Excel/CSV', 'data-act="goImport" data-kind="clientes"']] },
+  inventario: { when: () => S.items.length === 0, title: 'O inventário está vazio', intro: 'Registe o material uma vez e use-o em todos os projetos, com stock por data.',
+    steps: ['Crie as categorias (ex.: Som, Luz, Estruturas).', 'Acrescente os artigos com preço por dia e quantidade, ou importe de Excel/CSV.', 'Imprima as etiquetas com QR para dar saída e devolução com o telemóvel.'],
+    btns: [['Novo material', 'data-iact="new"'], ['Importar de Excel/CSV', 'data-act="goImport" data-kind="inventario"']] },
+  funcionarios: { when: () => S.employees.length === 0, title: 'Ainda não tem colaboradores', intro: 'Colaboradores entram nos projetos com o valor pago e o valor cobrado por dia.',
+    steps: ['Acrescente cada colaborador com a função e os valores por dia.', 'Em Administração pode criar-lhe acesso à app da equipa (escala, confirmação e saídas por QR).', 'Depois adicione-os aos projetos.'],
+    btns: [['Novo colaborador', 'data-eact="new"']] },
+  fornecedores: { when: () => typeof extWh === 'function' && extWh().length === 0, title: 'Ainda não tem fornecedores', intro: 'Empresas a quem subalugamos material ou subcontratamos serviços. O custo entra na margem do projeto.',
+    steps: ['Acrescente o fornecedor com o contacto e o NIF.', 'No projeto, escolha o material a pedir-lhe e envie-lhe o pedido.'], btns: [['Novo fornecedor', 'data-sact="new"']] },
+  artistas: { when: () => S.artists.length === 0, title: 'Ainda não tem artistas', intro: 'Registe artistas com o cachet e acompanhe contratos e pagamentos.', steps: ['Acrescente o artista com o género e contacto.', 'Associe-o aos projetos onde atua.'], btns: [] },
+};
+function guideHtml(k) {
+  const g = GUIDES[k]; if (!g || !S.me || S.me.role === 'funcionario' || guideOff(k) || !g.when()) return '';
+  return `<div class="card" style="margin-bottom:16px;border-left:4px solid var(--accent,#f59e0b)"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(g.title)}</h2><button class="btn ghost small" data-ex="guideoff" data-k="${k}">Esconder</button></div>
+    <p class="note">${esc(g.intro)}</p><ol style="margin:8px 0 12px 18px">${g.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+    <div class="row" style="flex-wrap:wrap">${g.btns.map(([t, a]) => `<button class="btn ${a.startsWith('data-act="new') || a.startsWith('data-cact') || a.startsWith('data-iact') || a.startsWith('data-eact') || a.startsWith('data-sact') ? '' : 'ghost'}" ${a}>${esc(t)}</button>`).join('')}<button class="btn ghost" data-ex="report">Precisa de ajuda? Fale connosco</button></div></div>`;
+}
+for (const [fn, key] of [['viewProjects', 'projetos'], ['viewClients', 'clientes'], ['viewInventory', 'inventario'], ['viewEmployees', 'funcionarios'], ['viewSuppliers', 'fornecedores'], ['viewArtists', 'artistas']]) {
+  const orig = window[fn];
+  window[fn] = function (...a) {
+    const h = orig.apply(this, a), g = guideHtml(key); if (!g) return h;
+    const i = h.indexOf('<div class="head">'), j = i >= 0 ? h.indexOf('</div></div>', i) : -1;
+    return j > 0 ? h.slice(0, j + 12) + g + h.slice(j + 12) : g + h;
+  };
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-ex="goto"],[data-ex="guideoff"]'); if (!t) return;
+  if (t.dataset.ex === 'goto') { S.view = t.dataset.view; S.sel = null; render(); }
+  else { try { localStorage.setItem('guideOff_' + t.dataset.k, '1'); } catch { } render(); }
+});
