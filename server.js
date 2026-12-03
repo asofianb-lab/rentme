@@ -2028,7 +2028,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || parts[0] === 'my-ical' || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -2705,6 +2705,16 @@ async function api(req, res, url) {
     if (!pe) return null;
     return { role: pe.role, vehicle: pe.vehicle, call_time: pe.call_time, end_time: pe.end_time, acked_at: pe.ack_at || null, changed: !!pe.ack_at && pe.ack_sig !== crewSig(pid, emp) };
   };
+  if (parts[0] === 'my-ical') {   // calendário pessoal do colaborador (só as escalas dele, sem valores)
+    const emp = myEmp(); need(emp, 'A sua conta ainda não está ligada a uma ficha de colaborador.');
+    const key = 'ical_emp_' + emp;
+    if (method === 'POST') {
+      const tok = body.enable === false ? '' : crypto.randomBytes(18).toString('base64url');
+      db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, tok);
+      return send(res, 200, { token: tok });
+    }
+    return send(res, 200, { token: db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value || '' });
+  }
   if (parts[0] === 'my-agenda' && method === 'GET') {
     const emp = myEmp(), today = new Date().toISOString().slice(0, 10);
     if (!emp) return send(res, 200, { linked: false, rows: [], phone: coInfo().phone });
@@ -3569,6 +3579,21 @@ async function dailyDigest() {   // 1 email por dia (a partir das 7h UTC) aos ad
 if (process.env.DIGEST_AT_START === '1') setTimeout(() => dailyDigest().catch(e => console.error(e.message)), 3000);   // só para testes
 if (process.env.DIGEST !== '0') setInterval(() => dailyDigest().catch(e => console.error(e.message)), 36e5).unref();
 /* Feed iCal da empresa (Google/Apple Calendar): projetos não cancelados como eventos de dia inteiro */
+/* Calendário pessoal: um evento por projeto (dias inteiros) e um por horário, com chamada, viatura e local. */
+function icalEmp(emp) {
+  const d = s => s.replace(/-/g, ''), nextDay = s => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, ''), stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
+  const tm = (day, t) => `${d(day)}T${t.replace(':', '')}00`;
+  const plus1h = t => { const [h, m] = t.split(':').map(Number); return `${String(Math.min(23, h + 1)).padStart(2, '0')}:${String(m).padStart(2, '0')}`; };
+  const out = [];
+  for (const p of db.prepare("SELECT p.* FROM project_employees pe JOIN projects p ON p.id=pe.project_id WHERE pe.employee_id=? AND p.status IN ('Pendente','Confirmado','Efetuado') ORDER BY p.start").all(emp)) {
+    const me = db.prepare('SELECT vehicle, call_time, end_time FROM project_employees WHERE project_id=? AND employee_id=?').get(p.id, emp);
+    const desc = [me.call_time && `Chamada: ${me.call_time}${me.end_time ? ' - ' + me.end_time : ''}`, me.vehicle && `Viatura: ${me.vehicle}`, p.lodging && `Dormidas: ${p.lodging}`, p.meals && `Refeições: ${p.meals}`].filter(Boolean).join('\n');
+    out.push('BEGIN:VEVENT', `UID:emp${emp}-proj-${p.id}@rentme`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d(p.start)}`, `DTEND;VALUE=DATE:${nextDay(p.end)}`, `SUMMARY:${icsEsc(p.name)}`, p.location ? `LOCATION:${icsEsc(p.location)}` : '', desc ? `DESCRIPTION:${icsEsc(desc)}` : '', `STATUS:${FIRM.includes(p.status) ? 'CONFIRMED' : 'TENTATIVE'}`, 'END:VEVENT');
+    for (const h of db.prepare("SELECT * FROM project_schedule WHERE project_id=? AND start_time<>'' ORDER BY day, start_time, id").all(p.id))
+      out.push('BEGIN:VEVENT', `UID:emp${emp}-sch-${h.id}@rentme`, `DTSTAMP:${stamp}`, `DTSTART:${tm(h.day, h.start_time)}`, `DTEND:${tm(h.day, h.end_time || plus1h(h.start_time))}`, `SUMMARY:${icsEsc(h.label + ' · ' + p.name)}`, p.location ? `LOCATION:${icsEsc(p.location)}` : '', 'END:VEVENT');
+  }
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Rentcase//PT', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${icsEsc('O meu trabalho · ' + companyName())}`, ...out.filter(Boolean), 'END:VCALENDAR'].join('\r\n');
+}
 function icalOf() {
   const d = s => s.replace(/-/g, ''), nextDay = s => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
   const ev = db.prepare("SELECT * FROM projects WHERE status<>'Cancelado' ORDER BY start").all().flatMap(p => ['BEGIN:VEVENT', `UID:proj-${p.id}@rentme`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, `DTSTART;VALUE=DATE:${d(p.start)}`, `DTEND;VALUE=DATE:${nextDay(p.end)}`,
@@ -3703,7 +3728,11 @@ http.createServer(async (req, res) => {
     const ic = /^\/ical\/([a-z0-9-]{2,30})\/([A-Za-z0-9_-]{20,40})\.ics$/.exec(url.pathname);
     if (ic) {
       const row = master.prepare('SELECT * FROM companies WHERE slug=? AND active=1').get(ic[1]);
-      const body = row && als.run(openCompany(row), () => db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value === ic[2] ? icalOf() : null);
+      const body = row && als.run(openCompany(row), () => {
+        if (db.prepare("SELECT value FROM settings WHERE key='ical_token'").get()?.value === ic[2]) return icalOf();
+        const e = db.prepare("SELECT key FROM settings WHERE key LIKE 'ical_emp_%' AND value=?").get(ic[2]);
+        return e ? icalEmp(+e.key.slice('ical_emp_'.length)) : null;
+      });
       if (!body) return send(res, 404, 'Ligação inválida ou revogada.', { 'Content-Type': 'text/plain; charset=utf-8' });
       return send(res, 200, body, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
     }

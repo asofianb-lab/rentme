@@ -44,6 +44,7 @@ async function load() {
     const [categories, items, warehouses, faults] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/warehouses'), api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''))]);
     S.categories = categories; S.items = items; S.warehouses = warehouses; S.faults = faults; S.projects = []; S.clients = []; S.artists = []; S.employees = []; S.settings = {}; S.mail = {};
     await loadWork(); await loadChecks(); await loadLoans();
+    S.myIcal = (await api('GET', '/api/my-ical').catch(() => ({ token: '' }))).token;
     if (!['projetos', 'inventario', 'avarias', 'despesas', 'recibos', 'saidas', 'emprestimos'].includes(S.view)) S.view = 'projetos';
     if (S.myProjId) S.myProj = await api('GET', '/api/my-projects/' + S.myProjId).catch(() => { S.myProjId = null; return null; });
     applyScan(); return;
@@ -166,6 +167,19 @@ function tplCard() {
       <label>Nome do novo projeto<input id="tp-name" maxlength="120" placeholder="(igual ao original)"></label><label>Data de início<input id="tp-start" type="date" value="${todayIso()}"></label></div>
     <div class="row" style="margin-top:10px"><button class="btn" data-act="tplGo">Criar projeto</button></div>
     ${S.tpls.length ? `<h2 style="margin:16px 0 6px;font-size:14px">Modelos guardados</h2>${S.tpls.map(t => `<div class="row" style="justify-content:space-between;padding:4px 0"><span>${esc(t.name)} <span class="note">· ${t.items} artigos · ${t.crew} pessoas · ${t.days} dia${t.days > 1 ? 's' : ''}</span></span><button class="btn ghost small danger" data-act="tplDel" data-id="${t.id}">Apagar</button></div>`).join('')}` : ''}</div>`;
+}
+/* Avisos à equipa por WhatsApp ou SMS: a mensagem vai escrita; quem envia só carrega num botão (abre a app do telemóvel). O WhatsApp automático exigiria a API paga da Meta. */
+const waPhone = ph => { let d = String(ph || '').replace(/[^\d+]/g, ''); if (d.startsWith('+')) return d.slice(1); if (d.startsWith('00')) return d.slice(2); return /^[29]\d{8}$/.test(d) ? '351' + d : d; };
+function crewMsg(p, c) {
+  const first = String(c.name).split(' ')[0], dt = p.start === p.end ? fmtDate(p.start) : fmtDate(p.start) + ' a ' + fmtDate(p.end);
+  return `Olá ${first}! ${c.changed ? 'ALTERAÇÃO na escala' : 'Escala'}: ${p.name}, ${dt}${c.call_time ? ', chamada às ' + c.call_time : ''}${p.location ? ', local: ' + String(p.location).split(/\r?\n/)[0] : ''}${c.vehicle ? ', viatura ' + c.vehicle : ''}. Confirma na app: ${location.origin}`;
+}
+function crewNoticeCard(p) {
+  if (!p.crew.length) return '';
+  return `<div class="card" style="margin-top:16px"><h2>Avisar a equipa</h2><p class="note">A mensagem já vai escrita com a data, a chamada e o local. Carregue em WhatsApp ou SMS e envie no telemóvel. Quem ainda não confirmou fica assinalado.</p>
+    <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Estado</th><th></th></tr></thead><tbody>${p.crew.map(c => { const m = crewMsg(p, c), ph = waPhone(c.phone); return `<tr><td>${esc(c.name)}<div class="note">${esc(c.phone || 'sem telefone')}</div></td>
+      <td>${c.changed ? '<span class="pill warn">Alterado</span>' : c.acked_at ? '<span class="pill good">Viu ✓</span>' : '<span class="pill muted">Por confirmar</span>'}</td>
+      <td class="row">${ph ? `<a class="btn small" href="https://wa.me/${ph}?text=${encodeURIComponent(m)}" target="_blank" rel="noopener">WhatsApp</a><a class="btn ghost small" href="sms:+${ph}?&body=${encodeURIComponent(m)}">SMS</a>` : '<span class="note">Falta o telefone na ficha</span>'}<button class="btn ghost small" data-act="copyMsg" data-eid="${c.employee_id}">Copiar</button></td></tr>`; }).join('')}</tbody></table></div></div>`;
 }
 const onbKey = () => 'onb_' + (S.me?.slug || '');
 function onbDismissed() { try { return localStorage.getItem(onbKey()) === '1'; } catch { return false; } }
@@ -318,6 +332,7 @@ function projectDetail(p) {
     ${portalBlock(p)}
     ${contractBlock(p)}
     ${S.me.role === 'admin' ? paymentsBlock(p) : ''}
+    ${crewNoticeCard(p)}
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Folha de processo e carga (PDF)</a>
@@ -1316,6 +1331,7 @@ document.addEventListener('click', e => {
     }),
     tplDel: () => { if (confirm('Apagar este modelo?')) act(() => api('DELETE', '/api/templates/' + t.dataset.id)); },
     tplSave: () => { const n = prompt('Nome do modelo:', S.projects.find(x => x.id === S.sel)?.name || ''); if (n) act(async () => { await api('POST', '/api/templates', { project_id: S.sel, name: n }); toast('Modelo guardado.'); }); },
+    copyMsg: () => { const p = S.projects.find(x => x.id === S.sel), c = p?.crew.find(x => x.employee_id === +t.dataset.eid); if (!c) return; const m = crewMsg(p, c); navigator.clipboard?.writeText(m).then(() => toast('Mensagem copiada.'), () => prompt('Copie a mensagem:', m)); },
     goImport: () => { S.impKind = t.dataset.kind; S.imp = null; S.impCheck = null; S.impResult = null; S.view = 'utilizadores'; S.sel = null; render(); setTimeout(() => document.getElementById('imp-kind')?.scrollIntoView({ block: 'center' }), 50); },
     onbGo: () => { S.view = t.dataset.v; S.sel = null; render(); window.scrollTo(0, 0); },
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },

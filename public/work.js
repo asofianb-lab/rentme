@@ -205,7 +205,7 @@ function todayCard() {
 }
 const myAgendaTodo = () => S.me.role === 'funcionario' ? (S.myAgenda?.rows || []).filter(r => !r.acked_at || r.changed).length : 0;
 /* Colaborador: lista dos meus projetos e detalhe com horários e ficheiros */
-S.myProjId = null; S.myProj = null; S.myAgenda = { linked: false, rows: [] };
+S.myIcal = ''; S.myProjId = null; S.myProj = null; S.myAgenda = { linked: false, rows: [] };
 function viewMyProjects() {
   if (S.myProjId && S.myProj) {
     const p = S.myProj, m = p.mine;
@@ -223,9 +223,13 @@ function viewMyProjects() {
       <div class="card"><h2>Ficheiros</h2>${fileRows(p.files, false, p.id)}</div>`;
   }
   const ag = S.myAgenda?.rows || [];
+  const icalUrl = S.myIcal ? `${location.origin}/ical/${S.me.slug}/${S.myIcal}.ics` : '';
   return `<h1>Hoje</h1>${todayCard()}
     ${ag.length > 1 ? `<div class="card"><h2>Os próximos trabalhos</h2><div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Chamada</th><th></th><th></th></tr></thead><tbody>${ag.slice(1).map(r => `<tr><td>${esc(r.name)}</td><td>${fmt(r.start)} a ${fmt(r.end)}</td><td>${esc(hhmm(r.call_time, r.end_time) || '-')}</td><td>${ackPill(r)}</td><td><button class="btn small" data-fact="fopen" data-id="${r.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}
-    <div class="card"><h2>Todos os meus projetos</h2>${S.myProjects.length ? `<div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th></th></tr></thead><tbody>${S.myProjects.map(p => `<tr><td>${esc(p.name)}</td><td>${fmt(p.start)} a ${fmt(p.end)}</td><td>${esc(p.status)}</td><td><button class="btn small" data-fact="fopen" data-id="${p.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Não está em nenhum projeto de momento.</p>'}</div>`;
+    <div class="card"><h2>Todos os meus projetos</h2>${S.myProjects.length ? `<div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th></th></tr></thead><tbody>${S.myProjects.map(p => `<tr><td>${esc(p.name)}</td><td>${fmt(p.start)} a ${fmt(p.end)}</td><td>${esc(p.status)}</td><td><button class="btn small" data-fact="fopen" data-id="${p.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Não está em nenhum projeto de momento.</p>'}</div>
+    <div class="card"><h2>O meu calendário no telemóvel</h2><p class="note">Veja as suas escalas (com chamada, viatura e local) no Google Calendar, Apple Calendar ou Outlook. Fica sempre atualizado.</p>
+      ${icalUrl ? `<div class="row"><input readonly value="${esc(icalUrl)}" aria-label="Ligação do calendário" style="flex:1"><button class="btn ghost small" data-fact="fical-copy" data-url="${esc(icalUrl)}">Copiar</button></div>
+        <div class="row" style="margin-top:8px"><a class="btn small" href="${esc(icalUrl.replace(/^https?:/, 'webcal:'))}">Adicionar ao calendário</a><button class="btn ghost small danger" data-fact="fical" data-on="0">Revogar ligação</button></div>` : '<button class="btn" data-fact="fical" data-on="1">Criar a minha ligação de calendário</button>'}</div>`;
 }
 document.addEventListener('change', e => {
   const el = e.target; if (el.dataset?.fvis === undefined) return;
@@ -246,6 +250,8 @@ document.addEventListener('click', e => {
   if (a === 'fcopy') { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); return; }
   if (a === 'fopen') return act(async () => { S.myProjId = id; S.myProj = await api('GET', '/api/my-projects/' + id); });
   if (a === 'fack') return act(async () => { await api('POST', `/api/my-projects/${id}/ack`, {}); if (S.myProjId === id) S.myProj = await api('GET', '/api/my-projects/' + id); toast('Confirmado. Obrigado!'); });
+  if (a === 'fical') return act(async () => { S.myIcal = (await api('POST', '/api/my-ical', { enable: t.dataset.on === '1' })).token; });
+  if (a === 'fical-copy') { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); return; }
   if (a === 'fback') { S.myProjId = null; S.myProj = null; render(); }
 });
 
