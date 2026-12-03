@@ -882,6 +882,7 @@ function viewUsers() {
     <label class="span2">Morada<input id="co-address" value="${esc(C.address || '')}" maxlength="200"></label>
     <label>NIF<input id="co-vat" value="${esc(C.vat || '')}" maxlength="30"></label><label>Telefone<input id="co-phone" value="${esc(C.phone || '')}" maxlength="40"></label>
     <label class="span2">Email<input id="co-email" type="email" value="${esc(C.email || '')}" maxlength="200"></label>
+    <label>Cor principal (orçamentos e portal)<input id="co-color" type="color" value="${esc(C.color || '#6b7280')}"></label><label>Cor do cabeçalho<input id="co-color-dark" type="color" value="${esc(C.color_dark || '#2b2f36')}"></label>
     <label class="span2">IBAN (aparece nos orçamentos)<input id="co-iban" value="${esc(C.iban || '')}" maxlength="40"></label>
     <label class="span2">Condições do orçamento<textarea id="co-terms" rows="3" maxlength="1000" placeholder="Ex.: Validade 30 dias. 50% na adjudicação, 50% após o evento.">${esc(C.terms || '')}</textarea></label>
     <label>Sinal por omissão (%)<input id="co-dep" type="number" min="1" max="100" value="${C.deposit_pct ?? 30}"></label><label>Prazo do restante (dias após o evento)<input id="co-bal" type="number" min="0" max="365" value="${C.balance_days ?? 30}"></label>
@@ -1271,7 +1272,7 @@ document.addEventListener('click', e => {
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
     saveCompany: () => act(async () => {
-      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked });
+      await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, color: $('#co-color').value, color_dark: $('#co-color-dark').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
     }),
     rmLogo: () => act(async () => { await api('DELETE', '/api/company/logo'); S.logoV = (S.logoV || 0) + 1; }),

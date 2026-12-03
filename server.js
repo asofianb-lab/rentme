@@ -565,7 +565,7 @@ const fmtDate = s => s.split('-').reverse().join('/');
 /* Cabeçalho dos PDFs: logótipo da empresa (se existir), nome e dados. Devolve a altura ocupada; (y) é o topo. */
 const coInfo = () => {
   const g = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '';
-  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), terms: g('co_terms'), contract: g('co_contract'), deposit_pct: +g('pay_deposit_pct') || 30, balance_days: g('pay_balance_days') === '' ? 30 : +g('pay_balance_days'), reminders: g('pay_reminders') !== '0' };
+  return { address: g('co_address'), vat: g('co_vat'), phone: g('co_phone'), email: g('co_email'), iban: g('co_iban'), color: /^#[0-9a-f]{6}$/i.test(g('co_color')) ? g('co_color') : '#6b7280', color_dark: /^#[0-9a-f]{6}$/i.test(g('co_color_dark')) ? g('co_color_dark') : '#2b2f36', terms: g('co_terms'), contract: g('co_contract'), deposit_pct: +g('pay_deposit_pct') || 30, balance_days: g('pay_balance_days') === '' ? 30 : +g('pay_balance_days'), reminders: g('pay_reminders') !== '0' };
 };
 async function brandHeader(pdf, page, y, { M, W, font, bold, grey }) {
   const info = coInfo(), lines = [info.address, info.vat && `NIF ${info.vat}`, [info.phone, info.email].filter(Boolean).join('  ·  ')].filter(Boolean).map(clean);
@@ -654,7 +654,10 @@ async function quotePdf(p) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  const navy = rgb(.07, .1, .21), accent = rgb(.0, .55, .62), tint = rgb(.95, .965, .985), stripe = rgb(.915, .94, .97), white = rgb(1, 1, 1), soft = rgb(.8, .9, .94);
+  const hexc = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255), mixw = (c, k) => rgb(...c.map(v => v + (1 - v) * k));
+  const cc = coInfo(), ac = hexc(cc.color), nv = hexc(cc.color_dark);
+  const navy = rgb(...nv), accent = rgb(...ac), tint = mixw(ac, .93), stripe = mixw(ac, .86), white = rgb(1, 1, 1), soft = mixw(ac, .72);
+  const onAccent = (.299 * ac[0] + .587 * ac[1] + .114 * ac[2]) > .68 ? navy : white;
   let page, y;
   const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 8, width: W, height: 8, color: accent }); y = H - M; };
   newPage();
@@ -735,7 +738,7 @@ async function quotePdf(p) {
   if (t.exp_rev) row('Despesas', eur(t.exp_rev));
   row('Base tributável', eur(t.base)); row('IVA 23%', eur(t.vat));
   y -= 16; page.drawRectangle({ x: 318, y: y - 12, width: W - M + 8 - 318, height: 34, color: accent });
-  y += 2; text('TOTAL', 330, 11, bold, white); page.drawText(clean(eur(t.total)), { x: cols.sub - 4 - bold.widthOfTextAtSize(clean(eur(t.total)), 16), y, size: 16, font: bold, color: white }); y -= 40;
+  y += 2; text('TOTAL', 330, 11, bold, onAccent); page.drawText(clean(eur(t.total)), { x: cols.sub - 4 - bold.widthOfTextAtSize(clean(eur(t.total)), 16), y, size: 16, font: bold, color: onAccent }); y -= 40;
   const ci2 = coInfo(), foot = [];
   if (p.approved_at) foot.push(['Aprovado', `Aprovado online por ${p.approved_by} em ${fmtDate(p.approved_at.slice(0, 10))}.`]);
   if (ci2.terms) foot.push(['Condições', ci2.terms]);
@@ -1997,6 +2000,7 @@ async function api(req, res, url) {
       als.getStore().name = body.name.trim();
       const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
       up.run('co_address', f(body.address, 200)); up.run('co_vat', f(body.vat, 30)); up.run('co_phone', f(body.phone, 40)); up.run('co_email', f(body.email, 200)); up.run('co_iban', f(body.iban, 40)); up.run('co_terms', f(body.terms, 1000)); up.run('co_contract', f(body.contract, 8000));
+      for (const [k, key] of [['color', 'co_color'], ['color_dark', 'co_color_dark']]) if (body[k] !== undefined) { need(body[k] === '' || /^#[0-9a-f]{6}$/i.test(body[k]), 'Cor inválida.'); up.run(key, body[k]); }
       if (body.deposit_pct !== undefined) { need(int(body.deposit_pct, 1, 100), 'O sinal tem de estar entre 1 e 100 %.'); need(int(body.balance_days ?? 30, 0, 365), 'Prazo do restante inválido.'); up.run('pay_deposit_pct', String(body.deposit_pct)); up.run('pay_balance_days', String(body.balance_days ?? 30)); up.run('pay_reminders', body.reminders === false ? '0' : '1'); }
       return send(res, 200, { ok: true });
     }
@@ -3459,12 +3463,12 @@ function readBodyRaw(req, max = 20e3) {
 }
 const hx = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function portalHtml(pr, here, err) {
-  const full = fullProject(pr), t = full.totals, co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
+  const brand = coInfo().color, full = fullProject(pr), t = full.totals, co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
   const E = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
   const pay = { 'por faturar': 'Por faturar', faturado: 'Faturado, a aguardar pagamento', pago: 'Pago' }[pr.pay_status] || '';
   const canApprove = ['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at;
   return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(pr.name)} · ${hx(companyName())}</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:#e8590c;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style></head><body><main>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:${brand};color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style></head><body><main>
 <div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
 <div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
 <div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
@@ -3479,6 +3483,7 @@ ${pr.status === 'Cancelado' ? '' : `<div class="c"><h2>Contrato de aluguer</h2>$
 }
 
 function clientPortalHtml(c, slug) {
+  const brand = coInfo().color;
   const E = n => (n / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' }), co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
   const rows = db.prepare("SELECT * FROM projects WHERE client_id=? AND status NOT IN ('Rascunho','Cancelado') ORDER BY start DESC, id DESC").all(c.id).map(p => {
     if (!p.portal_token) { p.portal_token = crypto.randomBytes(18).toString('base64url'); db.prepare('UPDATE projects SET portal_token=? WHERE id=?').run(p.portal_token, p.id); }
@@ -3490,7 +3495,7 @@ function clientPortalHtml(c, slug) {
 <p><span class="tag ${r.approved ? 'ok' : r.canApprove ? 'w' : ''}">${r.approved ? '✔ Orçamento aprovado' : r.canApprove ? 'Orçamento por aprovar' : hx(r.p.status)}</span> <span class="tag ${r.signed ? 'ok' : 'w'}">${r.signed ? '✔ Contrato assinado' : 'Contrato por assinar'}</span></p>
 <p><b>${E(r.f.totals.total)}</b> <span class="n">com IVA</span></p><a class="b" href="/c/${slug}/${r.p.portal_token}">${r.canApprove || !r.signed ? 'Ver, aprovar e assinar' : 'Abrir'}</a></div>`;
   return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(c.name)} · ${hx(companyName())}</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:18px;margin:0 0 4px}.n{color:#667;font-size:14px}.b{display:inline-block;background:#e8590c;color:#fff;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none}.tag{display:inline-block;background:#eef0f3;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:4px}.tag.ok{background:#e6f6ea;color:#17692b}.tag.w{background:#fff1e0;color:#9a4b00}img{max-height:56px;margin-bottom:8px}.al{background:#fff1e0;color:#9a4b00;padding:12px;border-radius:8px;margin-bottom:16px}</style></head><body><main>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:18px;margin:0 0 4px}.n{color:#667;font-size:14px}.b{display:inline-block;background:${brand};color:#fff;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none}.tag{display:inline-block;background:#eef0f3;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:4px}.tag.ok{background:#e6f6ea;color:#17692b}.tag.w{background:#fff1e0;color:#9a4b00}img{max-height:56px;margin-bottom:8px}.al{background:#fff1e0;color:#9a4b00;padding:12px;border-radius:8px;margin-bottom:16px}</style></head><body><main>
 <div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>Olá, ${hx(c.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
 ${todo ? `<div class="al">Tem ${todo} ${todo === 1 ? 'processo' : 'processos'} à espera de aprovação ou assinatura.</div>` : ''}
 ${rows.map(card).join('') || '<div class="c"><p class="n">Ainda não há orçamentos para mostrar.</p></div>'}</main></body></html>`;
