@@ -8,7 +8,7 @@ async function loadWork() {
   const [ex, rc] = await Promise.all([api('GET', '/api/expenses').catch(() => []), api('GET', '/api/receipts').catch(() => [])]);
   S.expenses = ex; S.receipts = rc;
   S.purchases = S.me.role === 'admin' ? await api('GET', '/api/purchases').catch(() => []) : [];
-  if (S.me.role === 'funcionario') { S.myProjects = await api('GET', '/api/my-projects'); S.myWork = await api('GET', '/api/my-work'); }
+  if (S.me.role === 'funcionario') { S.myProjects = await api('GET', '/api/my-projects'); S.myWork = await api('GET', '/api/my-work'); S.myAgenda = await api('GET', '/api/my-agenda').catch(() => ({ linked: false, rows: [] })); }
 }
 const pendingWork = () => S.me.role === 'admin' ? S.expenses.filter(x => x.status === 'pendente').length + S.receipts.filter(r => r.status === 'enviado').length : 0;
 
@@ -172,16 +172,60 @@ function readDataUrl(file) {
 }
 /* Colaborador: lista dos meus projetos e detalhe com ficheiros */
 S.myProjId = null; S.myProj = null;
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const dayDiff = iso => Math.round((new Date(iso + 'T00:00:00Z') - new Date(localDay() + 'T00:00:00Z')) / 864e5);
+const hhmm = (a, b) => a ? a + (b ? ' - ' + b : '') : '';
+const fmtLong = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('pt-PT', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
+const telHref = p => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
+const ackPill = r => r.changed ? '<span class="pill" style="background:#f59e0b;color:#1b2430">Alterado</span>' : r.acked_at ? '<span class="pill good">Confirmado ✓</span>' : '<span class="pill muted">Por confirmar</span>';
+function scheduleRows(sch) {
+  if (!sch.length) return '<p class="note">Ainda não há horários definidos.</p>';
+  let last = null;
+  return `<div class="tablewrap"><table><tbody>${sch.map(h => { const d = h.day !== last ? `<b>${fmtLong(h.day)}</b>` : ''; last = h.day; return `<tr><td style="width:34%">${d}</td><td style="width:26%"><b>${h.start_time ? esc(hhmm(h.start_time, h.end_time)) : 'todo o dia'}</b></td><td>${esc(h.label)}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+const ackBtn = r => !r.acked_at ? `<button class="btn" data-fact="fack" data-id="${r.id}">Confirmo que vi a escala</button>` : r.changed ? `<button class="btn" data-fact="fack" data-id="${r.id}">Vi as alterações</button>` : '';
+/* Ecrã "Hoje": o próximo trabalho do colaborador em destaque */
+function todayCard() {
+  const A = S.myAgenda || { linked: false, rows: [] };
+  if (!A.linked) return '<div class="card"><h2>O meu próximo trabalho</h2><p class="note">A sua conta ainda não está ligada a uma ficha de colaborador. Peça ao administrador.</p></div>';
+  const n = A.rows[0];
+  if (!n) return '<div class="card"><h2>O meu próximo trabalho</h2><p class="note">Não tem trabalhos marcados. Bom descanso!</p></div>';
+  const d0 = dayDiff(n.start), live = d0 <= 0, when = live ? 'HOJE' : d0 === 1 ? 'AMANHÃ' : `EM ${d0} DIAS`;
+  const today = localDay(), day = live ? today : n.start, sch = n.schedule.filter(h => h.day === day);
+  const alert = n.changed ? '<p class="note" style="background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px">⚠ A escala mudou desde que a confirmou. Veja os detalhes.</p>' : '';
+  return `<div class="card" style="border-left:6px solid ${live ? '#f59e0b' : 'var(--accent, #6b7280)'}"><div class="row" style="justify-content:space-between"><span class="pill" style="background:${live ? '#f59e0b' : '#6b7280'};color:${live ? '#1b2430' : '#fff'}">${when}</span>${ackPill(n)}</div>
+    <h2 style="margin:8px 0 2px;font-size:22px">${esc(n.name)}</h2><p class="note">${fmt(n.start)} a ${fmt(n.end)}${n.role ? ' · ' + esc(n.role) : ''}</p>${alert}
+    <div class="grid2" style="margin:8px 0">${n.call_time ? `<div><div class="note">Chamada</div><b style="font-size:20px">${esc(hhmm(n.call_time, n.end_time))}</b></div>` : ''}${n.vehicle ? `<div><div class="note">Viatura</div><b>${esc(n.vehicle)}</b></div>` : ''}</div>
+    ${n.location ? `<p><b>Local:</b> ${esc(n.location)}</p>` : ''}
+    ${sch.length ? `<h2 style="font-size:14px;margin:10px 0 4px">${live ? 'Horários de hoje' : 'Horários do primeiro dia'}</h2>${scheduleRows(sch)}` : ''}
+    <div class="row" style="margin-top:12px">${ackBtn(n)}<button class="btn ghost" data-fact="fopen" data-id="${n.id}">Ver detalhes</button>
+      ${n.location ? `<a class="btn ghost" href="${mapsDir(n.location)}" target="_blank" rel="noopener">Como chegar</a>` : ''}
+      ${A.phone ? `<a class="btn ghost" href="${telHref(A.phone)}">Ligar ao escritório</a>` : ''}
+      <a class="btn ghost" href="/api/my-projects/${n.id}/processo.pdf" target="_blank" rel="noopener">Folha de processo e carga</a></div></div>`;
+}
+const myAgendaTodo = () => S.me.role === 'funcionario' ? (S.myAgenda?.rows || []).filter(r => !r.acked_at || r.changed).length : 0;
+/* Colaborador: lista dos meus projetos e detalhe com horários e ficheiros */
+S.myProjId = null; S.myProj = null; S.myAgenda = { linked: false, rows: [] };
 function viewMyProjects() {
   if (S.myProjId && S.myProj) {
-    const p = S.myProj;
+    const p = S.myProj, m = p.mine;
     return `<h1>${esc(p.name)}</h1><p><button class="btn ghost small" data-fact="fback">← Os meus projetos</button></p>
-      <div class="card"><h2>Detalhes</h2><p>${fmt(p.start)} a ${fmt(p.end)} · ${esc(p.status)}</p>
-        ${p.location ? `<p><b>Local:</b> ${esc(p.location)}</p><p class="row"><a class="btn ghost small" href="${mapsSearch(p.location)}" target="_blank" rel="noopener">Abrir no Google Maps</a><a class="btn ghost small" href="${mapsDir(p.location)}" target="_blank" rel="noopener">Como chegar</a></p>` : ''}${p.lodging ? `<p><b>Alojamento:</b> ${esc(p.lodging)}</p>` : ''}${p.meals ? `<p><b>Refeições:</b> ${esc(p.meals)}</p>` : ''}
+      ${m?.changed ? '<div class="card" style="background:#fef3c7;color:#92400e"><b>⚠ Houve alterações nesta escala</b> desde que a confirmou (datas, local, horários ou chamada). Confira abaixo e confirme de novo.</div>' : ''}
+      ${m ? `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">A minha escala</h2>${ackPill({ ...m, id: p.id })}</div>
+        <div class="grid2" style="margin:10px 0"><div><div class="note">Data</div><b>${fmt(p.start)} a ${fmt(p.end)}</b></div>${m.call_time ? `<div><div class="note">Chamada</div><b style="font-size:20px">${esc(hhmm(m.call_time, m.end_time))}</b></div>` : ''}
+          ${m.role ? `<div><div class="note">Função</div><b>${esc(m.role)}</b></div>` : ''}${m.vehicle ? `<div><div class="note">Viatura</div><b>${esc(m.vehicle)}</b></div>` : ''}</div>
+        <div class="row">${ackBtn({ ...m, id: p.id })}<a class="btn ghost" href="/api/my-projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Folha de processo e carga (PDF)</a>${p.phone ? `<a class="btn ghost" href="${telHref(p.phone)}">Ligar ao escritório</a>` : ''}</div></div>` : ''}
+      <div class="card"><h2>Horários</h2>${scheduleRows(p.schedule || [])}</div>
+      <div class="card"><h2>Local e logística</h2><p>${fmt(p.start)} a ${fmt(p.end)} · ${esc(p.status)}</p>
+        ${p.location ? `<p><b>Local:</b> ${esc(p.location)}</p><p class="row"><a class="btn ghost small" href="${mapsSearch(p.location)}" target="_blank" rel="noopener">Abrir no Google Maps</a><a class="btn ghost small" href="${mapsDir(p.location)}" target="_blank" rel="noopener">Como chegar</a></p>` : ''}
+        ${p.lodging ? `<p><b>Dormidas:</b> ${esc(p.lodging)}</p>` : ''}${p.meals ? `<p><b>Refeições:</b> ${esc(p.meals)}</p>` : ''}
         <p class="note">Equipa: ${p.crew.map(c => esc(c.name) + (c.role ? ' (' + esc(c.role) + ')' : '')).join(', ') || '—'}</p></div>
       <div class="card"><h2>Ficheiros</h2>${fileRows(p.files, false, p.id)}</div>`;
   }
-  return `<h1>Projetos</h1><div class="card">${S.myProjects.length ? `<div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th></th></tr></thead><tbody>${S.myProjects.map(p => `<tr><td>${esc(p.name)}</td><td>${fmt(p.start)} a ${fmt(p.end)}</td><td>${esc(p.status)}</td><td><button class="btn small" data-fact="fopen" data-id="${p.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Não está em nenhum projeto de momento.</p>'}</div>`;
+  const ag = S.myAgenda?.rows || [];
+  return `<h1>Hoje</h1>${todayCard()}
+    ${ag.length > 1 ? `<div class="card"><h2>Os próximos trabalhos</h2><div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Chamada</th><th></th><th></th></tr></thead><tbody>${ag.slice(1).map(r => `<tr><td>${esc(r.name)}</td><td>${fmt(r.start)} a ${fmt(r.end)}</td><td>${esc(hhmm(r.call_time, r.end_time) || '-')}</td><td>${ackPill(r)}</td><td><button class="btn small" data-fact="fopen" data-id="${r.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="card"><h2>Todos os meus projetos</h2>${S.myProjects.length ? `<div class="tablewrap"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th></th></tr></thead><tbody>${S.myProjects.map(p => `<tr><td>${esc(p.name)}</td><td>${fmt(p.start)} a ${fmt(p.end)}</td><td>${esc(p.status)}</td><td><button class="btn small" data-fact="fopen" data-id="${p.id}">Abrir</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Não está em nenhum projeto de momento.</p>'}</div>`;
 }
 document.addEventListener('change', e => {
   const el = e.target; if (el.dataset?.fvis === undefined) return;
@@ -201,6 +245,7 @@ document.addEventListener('click', e => {
   if (a === 'funshare') { if (confirm('Revogar a ligação? Quem a tiver deixa de conseguir abrir o ficheiro.')) act(() => api('PUT', `/api/projects/${pid}/files/${id}`, { share: false })); return; }
   if (a === 'fcopy') { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Ligação copiada.'), () => prompt('Copie a ligação:', t.dataset.url)); return; }
   if (a === 'fopen') return act(async () => { S.myProjId = id; S.myProj = await api('GET', '/api/my-projects/' + id); });
+  if (a === 'fack') return act(async () => { await api('POST', `/api/my-projects/${id}/ack`, {}); if (S.myProjId === id) S.myProj = await api('GET', '/api/my-projects/' + id); toast('Confirmado. Obrigado!'); });
   if (a === 'fback') { S.myProjId = null; S.myProj = null; render(); }
 });
 

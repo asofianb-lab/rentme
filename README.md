@@ -295,3 +295,6 @@ Em "Avarias e manutenção", os administradores agendam tarefas por material (re
 
 ## Primeiros passos (onboarding)
 Os administradores veem no ecrã de Projetos uma lista "Primeiros passos" (dados da empresa, logótipo, artigos, cliente, projeto, convidar colega) com barra de progresso; pode ser dispensada. O teste grátis usa a variável `TRIAL_DAYS` (ex.: 14) no checkout Stripe.
+
+## App da equipa (perfil colaborador)
+Ecrã **Hoje** com o próximo trabalho (chamada, viatura, local, horários do dia, como chegar, ligar ao escritório, folha de processo e carga). Cada colaborador confirma a escala ("Confirmo que vi a escala"); se datas, local, horários ou chamada mudarem depois, aparece **Alterado** até voltar a confirmar. Sem valores monetários.

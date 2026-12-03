@@ -52,7 +52,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS employees(id INTEGER PRIMARY KEY, name TEXT 
 CREATE TABLE IF NOT EXISTS project_employees(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
   days INTEGER NOT NULL CHECK(days>0), rate_cents INTEGER NOT NULL CHECK(rate_cents>=0), cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,employee_id));`);
 /* Processo: local e dormidas no projeto; função e viatura de cada colaborador nesse projeto. */
-for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle'], ['project_employees', 'call_time'], ['project_employees', 'end_time']])
+for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle'], ['project_employees', 'call_time'], ['project_employees', 'end_time'], ['project_employees', 'ack_at'], ['project_employees', 'ack_sig']])
   if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
 /* Regra de dias por artigo: multiplicadores do preço diário para 1, 2, 3... dias (ex.: "1;1.7;2.2"). Vazio = linear (dias x preço).
    Para dias além da lista: último valor + day_extra por cada dia a mais. */
@@ -1986,7 +1986,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files'].includes(parts[0]) && method === 'GET') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -2656,12 +2656,41 @@ async function api(req, res, url) {
     if (me.role === 'funcionario' && !(f.visible_crew && onCrew(f.project_id))) throw new HttpError(403, 'Sem acesso a este ficheiro.');
     return sendFile(res, f);
   }
+  /* Agenda do colaborador: só o que a equipa precisa de saber (sem valores). A "assinatura" resume local, datas, horários e chamada; se mudar depois de confirmada, o colaborador vê "alterado". */
+  const crewSig = (pid, emp) => {
+    const p = db.prepare('SELECT start, end, status, location, lodging, meals FROM projects WHERE id=?').get(pid), pe = db.prepare('SELECT role, vehicle, call_time, end_time FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp);
+    const sch = db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(pid);
+    return crypto.createHash('sha256').update(JSON.stringify([p, pe, sch])).digest('hex').slice(0, 16);
+  };
+  const myEmp = () => me.role === 'funcionario' ? (db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id || null) : null;
+  const myCrewInfo = (pid, emp) => {
+    const pe = db.prepare('SELECT COALESCE(NULLIF(pe.role,\'\'), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, pe.ack_at, pe.ack_sig FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? AND pe.employee_id=?').get(pid, emp);
+    if (!pe) return null;
+    return { role: pe.role, vehicle: pe.vehicle, call_time: pe.call_time, end_time: pe.end_time, acked_at: pe.ack_at || null, changed: !!pe.ack_at && pe.ack_sig !== crewSig(pid, emp) };
+  };
+  if (parts[0] === 'my-agenda' && method === 'GET') {
+    const emp = myEmp(), today = new Date().toISOString().slice(0, 10);
+    if (!emp) return send(res, 200, { linked: false, rows: [], phone: coInfo().phone });
+    const rows = db.prepare("SELECT p.id, p.name, p.start, p.end, p.status, p.location FROM project_employees pe JOIN projects p ON p.id=pe.project_id WHERE pe.employee_id=? AND p.status IN ('Pendente','Confirmado') AND p.end>=? ORDER BY p.start, p.id LIMIT 30").all(emp, today);
+    return send(res, 200, { linked: true, phone: coInfo().phone, rows: rows.map(r => ({ ...r, ...myCrewInfo(r.id, emp), schedule: db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(r.id).map(x => ({ ...x })) })) });
+  }
+  if (parts[0] === 'my-projects' && parts[1] && parts[2] === 'ack' && method === 'POST') {
+    const pid = +parts[1], emp = myEmp(); need(emp && onCrew(pid), 'Não está na equipa deste projeto.');
+    db.prepare('UPDATE project_employees SET ack_at=?, ack_sig=? WHERE project_id=? AND employee_id=?').run(new Date().toISOString(), crewSig(pid, emp), pid, emp);
+    return send(res, 200, { ok: true });
+  }
+  if (parts[0] === 'my-projects' && parts[1] && parts[2] === 'processo.pdf' && method === 'GET') {
+    const pid = +parts[1]; if (me.role === 'funcionario') need(onCrew(pid), 'Não está na equipa deste projeto.');
+    const pr = db.prepare("SELECT * FROM projects WHERE id=? AND status<>'Cancelado'").get(pid); if (!pr) throw new HttpError(404, 'Projeto não encontrado.');
+    return send(res, 200, await crewSheetPdf(pr), { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="processo.pdf"', 'Cache-Control': 'private, no-store' });
+  }
   if (parts[0] === 'my-projects' && parts[1] && method === 'GET') {
     const pid = +parts[1];
     if (me.role === 'funcionario') need(onCrew(pid), 'Não está na equipa deste projeto.');
     const p = db.prepare("SELECT id, name, start, end, status, location, lodging, meals FROM projects WHERE id=? AND status<>'Cancelado'").get(pid);
     if (!p) throw new HttpError(404, 'Projeto não encontrado.');
-    return send(res, 200, { ...p, files: filesOf(pid).filter(f => f.visible_crew).map(({ share_token, ...f }) => f),
+    const emp = myEmp();
+    return send(res, 200, { ...p, mine: emp ? myCrewInfo(pid, emp) : null, phone: coInfo().phone, schedule: db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(pid).map(x => ({ ...x })), files: filesOf(pid).filter(f => f.visible_crew).map(({ share_token, ...f }) => f),
       crew: db.prepare("SELECT e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name").all(pid).map(r => ({ ...r })) });
   }
   if (parts[0] === 'my-projects' && method === 'GET') {   // lista mínima, sem valores, para escolher o projeto de uma despesa
