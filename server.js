@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
+const zlib = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const qr = require('./qr');
@@ -1787,8 +1788,28 @@ async function api(req, res, url) {
       return send(res, 200, master.prepare('SELECT * FROM companies ORDER BY id').all().map(r => {
         const c = openCompany(r);
         const n = als.run(c, () => ({ users: db.prepare('SELECT COUNT(*) n FROM users').get().n, projects: db.prepare('SELECT COUNT(*) n FROM projects').get().n }));
-        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', max_users: r.max_users || 0, ...n };
+        const lastLogin = als.run(c, () => { const m = db.prepare('SELECT MAX(expires) m FROM sessions').get().m; return m ? new Date(m - SESSION_DAYS * 864e5).toISOString().slice(0, 10) : ''; });
+        const recent = als.run(c, () => db.prepare("SELECT COUNT(*) n FROM projects WHERE start>=date('now','-30 day')").get().n);
+        let size = 0; try { size = fs.statSync(r.file).size; } catch { }
+        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', max_users: r.max_users || 0, sub_status: r.sub_status || '', period_end: r.period_end || '', extra_users: r.extra_users || 0, last_login: lastLogin, recent_projects: recent, size, month_cents: PLANS.find(p => p.id === r.plan)?.month || 0, ...n };
       }));
+    }
+    if (parts[1] === 'backups' && method === 'GET') {   // cópias diárias no servidor
+      const root = path.join(DATA_DIR, 'backups'); let days = [];
+      try { days = fs.readdirSync(root).sort().reverse().map(d => ({ day: d, files: fs.readdirSync(path.join(root, d)).length, size: fs.readdirSync(path.join(root, d)).reduce((a, f) => a + fs.statSync(path.join(root, d, f)).size, 0) })); } catch { }
+      return send(res, 200, days);
+    }
+    if (parts[1] === 'backups' && method === 'POST') { backupAll(true); return send(res, 200, { ok: true }); }
+    if (parts[1] === 'companies' && parts[2] && parts[3] === 'backup' && method === 'GET') {
+      const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]); if (!row) throw new HttpError(404, 'Empresa não encontrada.');
+      const tmp = path.join(os.tmpdir(), `bk-${crypto.randomBytes(6).toString('hex')}.db`);
+      openCompany(row).db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+      const buf = fs.readFileSync(tmp); fs.unlinkSync(tmp);
+      return send(res, 200, buf, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="backup-${row.slug}-${new Date().toISOString().slice(0, 10)}.db"` });
+    }
+    if (parts[1] === 'companies' && parts[2] && parts[3] === 'export.zip' && method === 'GET') {
+      const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]); if (!row) throw new HttpError(404, 'Empresa não encontrada.');
+      return send(res, 200, exportAllZip(openCompany(row).db, row.name), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="dados-${row.slug}-${new Date().toISOString().slice(0, 10)}.zip"` });
     }
     if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
       need(str(body.name, 100), 'Indique o nome da empresa.');
@@ -1998,6 +2019,10 @@ async function api(req, res, url) {
     return sendFile(res, f);
   }
   if (parts[0] === 'audit' && method === 'GET') { admin(); return send(res, 200, db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 300').all()); }
+  if (parts[0] === 'export-all.zip' && method === 'GET') {   // exportação completa dos dados (portabilidade)
+    admin();
+    return send(res, 200, exportAllZip(db, companyName()), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="dados-${als.getStore().slug}-${new Date().toISOString().slice(0, 10)}.zip"`, 'Cache-Control': 'no-store' });
+  }
   if (parts[0] === 'backup' && method === 'GET') {   // descarrega uma cópia consistente da base de dados da empresa
     admin();
     const tmp = path.join(os.tmpdir(), `bk-${crypto.randomBytes(6).toString('hex')}.db`);
@@ -3648,12 +3673,43 @@ function clientPortalHtml(c, slug) {
 ${todo ? `<div class="al">Tem ${todo} ${todo === 1 ? 'processo' : 'processos'} à espera de aprovação ou assinatura.</div>` : ''}
 ${rows.map(card).join('') || '<div class="c"><p class="n">Ainda não há orçamentos para mostrar.</p></div>'}</main></body></html>`;
 }
+/* ---------- Exportação completa (ZIP com um CSV por tabela, legível no Excel) ---------- */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = buf => { let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = CRC_T[(c ^ buf[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipOf(files) {   // files: [{ name, data: Buffer }]
+  const parts = [], cen = []; let off = 0; const now = new Date(), dt = ((now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate()) & 0xFFFF, tm = (now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1) & 0xFFFF;
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8'), raw = f.data, def = zlib.deflateRawSync(raw), crc = crc32(raw);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(8, 8); lh.writeUInt16LE(tm, 10); lh.writeUInt16LE(dt, 12); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(def.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(name.length, 26);
+    parts.push(lh, name, def);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(8, 10); ch.writeUInt16LE(tm, 12); ch.writeUInt16LE(dt, 14); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(def.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
+    cen.push(ch, name); off += 30 + name.length + def.length;
+  }
+  const cd = Buffer.concat(cen), end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+const EXPORT_SKIP_TABLES = new Set(['sessions', 'settings', 'webhooks', 'company_logo', 'alert_dismissals', 'sqlite_sequence', 'project_templates']);
+const EXPORT_SKIP_COLS = /(^pw$|password|secret|token|hash|^data$|^png$|image|signature_png|clauses_hash)/i;
+function exportAllZip(d, companyName) {
+  const csv = v => { const x = v === null || v === undefined ? '' : String(v); return /[;"\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+  const files = [], summary = [];
+  for (const t of d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name)) {
+    if (EXPORT_SKIP_TABLES.has(t)) continue;
+    const cols = d.prepare(`PRAGMA table_info("${t}")`).all().filter(c => c.type.toUpperCase() !== 'BLOB' && !EXPORT_SKIP_COLS.test(c.name)).map(c => c.name);
+    if (!cols.length) continue;
+    const rows = d.prepare(`SELECT ${cols.map(c => `"${c}"`).join(',')} FROM "${t}"`).all();
+    files.push({ name: `${t}.csv`, data: Buffer.from('\ufeff' + cols.join(';') + '\r\n' + rows.map(r => cols.map(c => csv(r[c])).join(';')).join('\r\n') + (rows.length ? '\r\n' : ''), 'utf8') });
+    summary.push(`${t}.csv: ${rows.length} linha(s)`);
+  }
+  files.unshift({ name: 'LEIA-ME.txt', data: Buffer.from(`Exportação completa dos dados de ${companyName}\r\nGerada em ${new Date().toISOString()}\r\n\r\nUm ficheiro CSV por tabela (separador ponto e vírgula, UTF-8), que abre no Excel.\r\nValores monetários em cêntimos. Não incluem palavras-passe, chaves nem imagens ou anexos (para esses, use a cópia de segurança completa).\r\n\r\n${summary.join('\r\n')}\r\n`, 'utf8') });
+  return zipOf(files);
+}
 /* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
-function backupAll() {
+function backupAll(force) {
   const day = new Date().toISOString().slice(0, 10), dir = path.join(DATA_DIR, 'backups', day);
-  if (fs.existsSync(path.join(dir, 'master.db'))) return;
+  if (!force && fs.existsSync(path.join(dir, 'master.db'))) return;
   fs.mkdirSync(dir, { recursive: true });
-  const q = f => f.replace(/'/g, "''");
+  const q = f => { try { fs.rmSync(f, { force: true }); } catch { } return f.replace(/'/g, "''"); };
   try {
     master.exec(`VACUUM INTO '${q(path.join(dir, 'master.db'))}'`);
     for (const r of master.prepare('SELECT * FROM companies').all()) { try { openCompany(r).db.exec(`VACUUM INTO '${q(path.join(dir, r.slug + '.db'))}'`); } catch (e) { console.error('Backup falhou para', r.slug, e.message); } }
@@ -3662,7 +3718,7 @@ function backupAll() {
     console.log('Backup diário feito:', day);
   } catch (e) { console.error('Backup falhou:', e.message); }
 }
-if (process.env.BACKUPS !== '0') { setTimeout(backupAll, 5000); setInterval(backupAll, 36e5).unref(); }
+if (process.env.BACKUPS !== '0') { setTimeout(() => backupAll(), 5000); setInterval(() => backupAll(), 36e5).unref(); }
 
 /* API pública só de leitura: Authorization: Bearer rc_<empresa>_<segredo>. Plano Empresa; 120 pedidos por minuto por chave. */
 const v1Hits = new Map();
