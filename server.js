@@ -753,14 +753,40 @@ async function quotePdf(p) {
   return Buffer.from(await pdf.save());
 }
 
+/* Tema comum dos documentos internos (mesmas cores do orçamento). */
+function docTheme() {
+  const ci = coInfo(), h = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16) / 255), mx = (c, k) => rgb(...c.map(v => v + (1 - v) * k));
+  const ac = h(ci.color), nv = h(ci.color_dark);
+  return { navy: rgb(...nv), accent: rgb(...ac), tint: mx(ac, .93), stripe: mx(ac, .86), soft: mx(ac, .72), white: rgb(1, 1, 1) };
+}
+/* Dois cartões de informação lado a lado (esquerda com barra de cor, direita com barra escura). Devolve o y abaixo deles. */
+function infoCards(page, y0, { M, W, font, bold, th, grey }, L, R) {
+  const rows = Math.max(L.lines.length, R.lines.length, 1), cw = (W - 2 * M - 12) / 2, ch = 38 + rows * 12;
+  const fitw = (s, w, size, f) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  [[L, M, th.accent], [R, M + cw + 12, th.navy]].forEach(([c, x, bar]) => {
+    page.drawRectangle({ x, y: y0 - ch, width: cw, height: ch, color: th.white, borderColor: th.soft, borderWidth: .8 });
+    page.drawRectangle({ x, y: y0 - ch, width: 4, height: ch, color: bar });
+    let yy = y0 - 16; page.drawText(clean(c.title).toUpperCase(), { x: x + 14, y: yy, size: 8, font: bold, color: bar }); yy -= 15;
+    page.drawText(fitw(c.head || '-', cw - 24, 12, bold), { x: x + 14, y: yy, size: 12, font: bold, color: th.navy }); yy -= 13;
+    for (const l of c.lines) { page.drawText(fitw(l, cw - 24, 9, font), { x: x + 14, y: yy, size: 9, font, color: grey }); yy -= 12; }
+  });
+  return y0 - ch - 24;
+}
 /* Processo do projeto para a equipa (local, dormidas, equipa, viaturas e material): sem valores monetários. */
 async function crewSheetPdf(p) {
   const full = fullProject(p);
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
-  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  newPage();
+  const ensure = n => { if (y < M + n) newPage(); };
+  const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
+  const bar = (cols) => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); for (const [t, x, r] of cols) { const w = bold.widthOfTextAtSize(t, 8); page.drawText(t, { x: r ? x - w : x, y: y - 1, size: 8, font: bold, color: white }); } y -= 24; };
+  const band = (h = 16, off = 5) => page.drawRectangle({ x: M - 8, y: y - off, width: W - 2 * M + 16, height: h, color: stripe });
+  let ri = 0;
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const wrap = (s, w, size) => {
@@ -773,16 +799,15 @@ async function crewSheetPdf(p) {
     return out;
   };
   const block = (label, s) => {
-    ensure(44); put(label, M, 9, bold, grey); y -= 14;
+    ensure(44); put(label, M, 9, bold, accent); y -= 14;
     for (const l of wrap(s || '-', W - 2 * M, 10)) { ensure(14); put(l, M); y -= 13; }
     y -= 10;
   };
-  const head = (label) => { ensure(60); y -= 6; put(label, M, 12, bold); y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16; };
+  const head = (label) => { ensure(60); y -= 6; page.drawRectangle({ x: M - 8, y: y - 6, width: 4, height: 19, color: accent }); put(label.toUpperCase(), M + 2, 11, bold, accent); y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: soft }); y -= 16; };
   const days = daysOf(p);
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put('Processo', M, 24, bold); y -= 28;
-  put(p.name, M, 13, bold); y -= 18;
-  put(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})`, M); y -= 26;
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'PROCESSO DA EQUIPA' });
+  y = H - 124;
+  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Evento', head: p.name, lines: [p.location && 'Local: ' + String(p.location).split(/\r?\n/)[0]].filter(Boolean) }, { title: 'Datas', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${days} dia${days > 1 ? 's' : ''}`] });
   block('LOCAL DO SERVIÇO', p.location);
   block('DORMIDAS', p.lodging);
   block('REFEIÇÕES', p.meals);
@@ -801,13 +826,13 @@ async function crewSheetPdf(p) {
   }
   head('Equipa');
   const cx = { role: 148, call: 248, vehicle: 325, phone: 455 };
-  ensure(30); put('Nome', M, 9, bold, grey); put('Função', cx.role, 9, bold, grey); put('Chamada', cx.call, 9, bold, grey); put('Viatura', cx.vehicle, 9, bold, grey); put('Contacto', cx.phone, 9, bold, grey); y -= 16;
+  ensure(30); bar([['NOME', M], ['FUNÇÃO', cx.role], ['CHAMADA', cx.call], ['VIATURA', cx.vehicle], ['CONTACTO', cx.phone]]); ri = 0;
   for (const c of full.crew) {
     /* cada célula quebra em várias linhas em vez de cortar texto (ex.: matrículas) */
     const callTxt = c.call_time ? c.call_time + (c.end_time ? ' - ' + c.end_time : '') : '-';
     const cells = [[c.name, M, 100], [c.role || '-', cx.role, 95], [callTxt, cx.call, 72], [c.vehicle || '-', cx.vehicle, 125], [c.phone || '-', cx.phone, W - M - cx.phone]].map(([t, x, w]) => [wrap(t, w, 10), x]);
     const n = Math.max(...cells.map(([l]) => l.length));
-    ensure(13 * n + 10);
+    ensure(13 * n + 10); if (ri++ % 2 === 0) band(13 * n + 4, 13 * (n - 1) + 4);
     for (const [lines, x] of cells) lines.forEach((l, i) => page.drawText(clean(l), { x, y: y - i * 13, size: 10, font, color: ink }));
     y -= 13 * n + 6;
   }
@@ -818,19 +843,19 @@ async function crewSheetPdf(p) {
   }
 
   head('Material');
-  ensure(30); put('Material', M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 16;
+  ensure(30); bar([['MATERIAL', M], ['QTD.', W - M, true]]); ri = 0;
   let lastCat = null, lastWh = null;
   const plines = [...full.lines].sort((a, b) => (a.external - b.external) || a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
   for (const l of plines) {
     ensure(34);
     if (l.warehouse_id !== lastWh) {   // material agrupado por armazém e, dentro dele, por categoria
       ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 6;
-      put(l.warehouse + (l.external ? ' (fornecedor externo: material a recolher)' : ''), M, 11, bold); y -= 18;
+      page.drawRectangle({ x: M - 8, y: y - 6, width: W - 2 * M + 16, height: 19, color: soft }); put(l.warehouse + (l.external ? ' (fornecedor externo: material a recolher)' : ''), M, 11, bold, navy); y -= 22; ri = 0;
     }
     if (l.cat !== lastCat) {
-      ensure(54); lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15;
+      ensure(54); lastCat = l.cat; catLabel(l.cat); ri = 0;
     }
-    put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
+    if (ri++ % 2 === 0) band(l.content.length ? 27 : 16, l.content.length ? 16 : 5); put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
     if (l.content.length) { put(fit('Caixa fechada, contém: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), W - 2 * M - 12, 8), M + 8, 8, font, grey); y -= 12; }
     y -= 4;
   }
@@ -1047,25 +1072,32 @@ async function loadSheetPdf(p) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 42, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
-  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  newPage();
+  const ensure = n => { if (y < M + n) newPage(); };
+  const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
+  const bar = (cols) => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); for (const [t, x, r] of cols) { const w = bold.widthOfTextAtSize(t, 8); page.drawText(t, { x: r ? x - w : x, y: y - 1, size: 8, font: bold, color: white }); } y -= 24; };
+  const band = (h = 16, off = 5) => page.drawRectangle({ x: M - 8, y: y - off, width: W - 2 * M + 16, height: h, color: stripe });
+  let ri = 0;
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
-  const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1 });
+  const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1, color: white });
   const cOut = W - M - 120, cQty = W - M - 74, cIn = W - M - 12;
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put('Folha de carga', M, 22, bold); y -= 26;
-  put(fit(p.name, W - 2 * M, 13, bold), M, 13, bold); y -= 16;
-  put(`Datas: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${days} dia${days > 1 ? 's' : ''})${p.location ? '  |  Local: ' + fit(p.location, 300, 10) : ''}`, M, 10, font, grey); y -= 22;
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'FOLHA DE CARGA' });
+  y = H - 124;
+  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Evento', head: p.name, lines: [p.location && 'Local: ' + String(p.location).split(/\r?\n/)[0]].filter(Boolean) }, { title: 'Datas', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${days} dia${days > 1 ? 's' : ''}`] });
   const internal = full.lines.filter(l => !l.external), external = full.lines.filter(l => l.external);
   const sorted = list => [...list].sort((a, b) => a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
-  const header = () => { ensure(30); put('SAIDA', cOut - 8, 8, bold, grey); put('QTD.', cQty, 8, bold, grey); put('VOLTA', cIn - 18, 8, bold, grey); put('MATERIAL', M, 8, bold, grey); y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 14; };
+  const header = () => { ensure(30); bar([['MATERIAL', M], ['SAIDA', cOut - 8], ['QTD.', cQty], ['VOLTA', cIn - 18]]); ri = 0; };
   const draw = (list, withBoxes) => {
     let lastCat = null, lastWh = null;
     for (const l of sorted(list)) {
       ensure(40);
-      if (l.warehouse_id !== lastWh) { ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 4; put(l.warehouse, M, 11, bold); y -= 16; }
-      if (l.cat !== lastCat) { ensure(44); lastCat = l.cat; put(l.cat.toUpperCase(), M, 8, bold, grey); y -= 13; }
+      if (l.warehouse_id !== lastWh) { ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 4; page.drawRectangle({ x: M - 8, y: y - 6, width: W - 2 * M + 16, height: 19, color: soft }); put(l.warehouse, M, 11, bold, navy); y -= 22; ri = 0; }
+      if (l.cat !== lastCat) { ensure(44); lastCat = l.cat; catLabel(l.cat); ri = 0; }
+      if (ri++ % 2 === 0) band(l.content.length ? 29 : 18, l.content.length ? 18 : 6);
       if (withBoxes) { box(cOut); box(cIn); }
       put(fit(l.name, cOut - M - 24, 10, bold), M, 10, bold); const q = String(l.qty); put(q, cQty + 14 - font.widthOfTextAtSize(q, 11), 11, bold); y -= 14;
       if (l.content.length) { put(fit('Caixa, contem: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), cOut - M - 24, 8), M + 8, 8, font, grey); y -= 11; }
@@ -1073,10 +1105,10 @@ async function loadSheetPdf(p) {
     }
   };
   if (internal.length) { header(); draw(internal, true); } else { put('Sem material do armazem neste projeto.', M, 10, font, grey); y -= 18; }
-  if (external.length) { y -= 8; ensure(60); put('A RECOLHER A FORNECEDORES EXTERNOS', M, 9, bold); y -= 16; draw(external, true); }
+  if (external.length) { y -= 8; ensure(60); catLabel('A recolher a fornecedores externos'); draw(external, true); }
   const units = internal.reduce((s, l) => s + l.qty, 0);
-  y -= 8; ensure(90); page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16;
-  put(`Total: ${internal.length} artigo(s), ${units} unidade(s) do armazem.`, M, 10, bold); y -= 34;
+  y -= 8; ensure(110); page.drawRectangle({ x: M - 8, y: y - 10, width: W - 2 * M + 16, height: 28, color: accent }); y -= 2;
+  put(`Total: ${internal.length} artigo(s), ${units} unidade(s) do armazem.`, M, 11, bold, white); y -= 44;
   put('Carregado por: ______________________', M, 10); put('Data/hora: ________________', 300, 10); y -= 28;
   put('Recebido por: _______________________', M, 10); put('Devolvido em: ______________', 300, 10);
   return Buffer.from(await pdf.save());
@@ -1089,27 +1121,29 @@ async function requestPdf(p, ext) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
-  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  newPage();
+  const ensure = n => { if (y < M + n) newPage(); };
+  const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
+  const bar = (cols) => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); for (const [t, x, r] of cols) { const w = bold.widthOfTextAtSize(t, 8); page.drawText(t, { x: r ? x - w : x, y: y - 1, size: 8, font: bold, color: white }); } y -= 24; };
+  const band = (h = 16, off = 5) => page.drawRectangle({ x: M - 8, y: y - off, width: W - 2 * M + 16, height: h, color: stripe });
+  let ri = 0;
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const fmtDate = d => d.split('-').reverse().join('/');
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put('Pedido de material', M, 24, bold); y -= 30;
-  put(`Para: ${ext.name}`, M, 12, bold); y -= 16;
-  for (const [k, v] of [['Contacto', ext.contact], ['Email', ext.email], ['Telefone', ext.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
-  y -= 8;
-  put(`Evento: ${p.name}`, M, 11, bold); y -= 16;
-  put(`Período de utilização: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${full.totals.days} dia${full.totals.days > 1 ? 's' : ''})`, M); y -= 14;
-  if (p.location) { for (const ln of clean(p.location).split(/\r?\n/).slice(0, 3)) { put(`Local: ${fit(ln, W - 2 * M - 40, 10)}`, M); y -= 14; } }
-  put(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}`, M, 9, font, grey); y -= 24;
-  put('Pedimos confirmação de disponibilidade, condições e preço para o material abaixo:', M); y -= 24;
-  put('Material', M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 16;
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'PEDIDO DE MATERIAL' });
+  y = H - 124;
+  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Para', head: ext.name, lines: [ext.contact && 'A/C ' + ext.contact, ext.email, ext.phone].filter(Boolean) },
+    { title: 'Período de utilização', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${full.totals.days} dia${full.totals.days > 1 ? 's' : ''}`, p.location && 'Local: ' + clean(p.location).split(/\r?\n/)[0], 'Emitido em ' + fmtDate(new Date().toISOString().slice(0, 10))].filter(Boolean) });
+  put('Pedimos confirmação de disponibilidade, condições e preço para o material abaixo:', M); y -= 26;
+  bar([['MATERIAL', M], ['QTD.', W - M, true]]);
   let lastCat = null;
   for (const l of lines) {
     ensure(40);
-    if (l.cat !== lastCat) { lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15; }
-    put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 16;
+    if (l.cat !== lastCat) { lastCat = l.cat; catLabel(l.cat); ri = 0; }
+    if (ri++ % 2 === 0) band(); put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 16;
   }
   y -= 14; ensure(20); put('Obrigado. Aguardamos a vossa resposta.', M, 10, font, grey);
   return Buffer.from(await pdf.save());
@@ -1121,8 +1155,15 @@ async function serviceOrderPdf(p) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
-  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  newPage();
+  const ensure = n => { if (y < M + n) newPage(); };
+  const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
+  const bar = (cols) => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); for (const [t, x, r] of cols) { const w = bold.widthOfTextAtSize(t, 8); page.drawText(t, { x: r ? x - w : x, y: y - 1, size: 8, font: bold, color: white }); } y -= 24; };
+  const band = (h = 16, off = 5) => page.drawRectangle({ x: M - 8, y: y - off, width: W - 2 * M + 16, height: h, color: stripe });
+  let ri = 0;
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const wrap = (s, w, size) => {
@@ -1134,27 +1175,22 @@ async function serviceOrderPdf(p) {
     }
     return out;
   };
-  const block = (title, text) => { if (!text) return; ensure(40); put(title.toUpperCase(), M, 9, bold, grey); y -= 15; for (const l of wrap(text, W - 2 * M, 10)) { ensure(16); put(l, M); y -= 13; } y -= 10; };
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put('Ordem de serviço', M, 24, bold); y -= 30;
-  put(`Para: ${co.name}`, M, 12, bold); y -= 16;
-  for (const [k, v] of [['Contacto', co.contact], ['Email', co.email], ['Telefone', co.phone]]) if (v) { put(`${k}: ${v}`, M); y -= 14; }
-  y -= 8;
-  put(`Serviço: ${p.name}`, M, 12, bold); y -= 18;
-  put(`Período: ${fmtPt(p.start)} a ${fmtPt(p.end)} (${full.totals.days} dia${full.totals.days > 1 ? 's' : ''})`, M); y -= 14;
-  if (p.sub_show_client && p.client) { put(`Cliente: ${p.client}`, M); y -= 14; }
-  put(`Emitida em ${fmtPt(new Date().toISOString().slice(0, 10))}`, M, 9, font, grey); y -= 24;
+  const block = (title, text) => { if (!text) return; ensure(40); put(title.toUpperCase(), M, 9, bold, accent); y -= 15; for (const l of wrap(text, W - 2 * M, 10)) { ensure(16); put(l, M); y -= 13; } y -= 10; };
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'ORDEM DE SERVIÇO' });
+  y = H - 124;
+  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Para', head: co.name, lines: [co.contact && 'A/C ' + co.contact, co.email, co.phone].filter(Boolean) },
+    { title: 'Período', head: `${fmtPt(p.start)} a ${fmtPt(p.end)}`, lines: [`${full.totals.days} dia${full.totals.days > 1 ? 's' : ''}`, p.sub_show_client && p.client && 'Cliente: ' + p.client, 'Emitida em ' + fmtPt(new Date().toISOString().slice(0, 10))].filter(Boolean) });
   block('Local do serviço', p.location);
   block('Descrição do serviço', p.sub_scope);
   const section = (title, lines, empty) => {
-    ensure(60); put(title.toUpperCase(), M, 9, bold, grey); put('Qtd.', W - M - 30, 9, bold, grey); y -= 15;
+    ensure(60); bar([[title.toUpperCase(), M], ['QTD.', W - M, true]]); ri = 0;
     const byItem = new Map();
     for (const l of lines) { const m = byItem.get(l.item_id); if (m) m.qty += l.qty; else byItem.set(l.item_id, { ...l }); }
     let lastCat = null;
     for (const l of byItem.values()) {
       ensure(34);
-      if (l.cat !== lastCat) { lastCat = l.cat; y -= 4; put(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15; }
-      put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
+      if (l.cat !== lastCat) { lastCat = l.cat; catLabel(l.cat); ri = 0; }
+      if (ri++ % 2 === 0) band(l.content.length ? 27 : 16, l.content.length ? 16 : 5); put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
       if (l.content.length) { put(fit('Contém: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), W - 2 * M - 12, 8), M + 8, 8, font, grey); y -= 12; }
       y -= 3;
     }
@@ -1165,8 +1201,8 @@ async function serviceOrderPdf(p) {
   section('Material a utilizar (da vossa empresa)', theirs, 'Sem material indicado. Utilizam o vosso material, conforme combinado.');
   if (ours.length) section('Material fornecido por nós', ours, '');
   y -= 14; ensure(70);
-  page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 22;
-  put('Valor acordado (sem IVA)', M, 11, bold); const v = eur(p.sub_cost_cents); put(v, W - M - bold.widthOfTextAtSize(clean(v), 11), 11, bold); y -= 24;
+  page.drawRectangle({ x: M - 8, y: y - 12, width: W - 2 * M + 16, height: 30, color: accent }); y -= 2;
+  put('VALOR ACORDADO (SEM IVA)', M, 11, bold, white); const v = eur(p.sub_cost_cents); put(v, W - M - bold.widthOfTextAtSize(clean(v), 14), 14, bold, white); y -= 36;
   put(`Serviço realizado em nome de ${companyName()}.`, M, 9, font, grey);
   return Buffer.from(await pdf.save());
 }
