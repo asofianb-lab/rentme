@@ -629,25 +629,25 @@ const invCtx = () => ({ moloni: moloniCtx(), invoicexpress: invoicexpress(invIO(
 function invProvider() { const v = db.prepare("SELECT value FROM settings WHERE key='inv_provider'").get()?.value; return INV_NAMES[v] ? v : 'moloni'; }
 
 /* Faixa do topo do orçamento: fundo escuro, título, logótipo num cartão branco e dados da empresa. */
-async function quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name }) {
-  const info = coInfo(), bh = 146;
+async function quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name, label = 'ORÇAMENTO' }) {
+  const info = coInfo(), bh = 96;
   page.drawRectangle({ x: 0, y: H - bh, width: W, height: bh, color: navy });
-  page.drawRectangle({ x: 0, y: H - bh, width: W, height: 4, color: accent });
-  page.drawRectangle({ x: 0, y: H - 8, width: W, height: 8, color: accent });
-  page.drawText('ORÇAMENTO', { x: M, y: H - 58, size: 11, font: bold, color: soft, characterSpacing: 2 });
-  let ts = 24; while (bold.widthOfTextAtSize(clean(name), ts) > 300 && ts > 13) ts--;
-  page.drawText(clean(name), { x: M, y: H - 88, size: ts, font: bold, color: white });
+  page.drawRectangle({ x: 0, y: H - bh, width: W, height: 3, color: accent });
+  page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent });
+  page.drawText(clean(label), { x: M, y: H - 32, size: 9, font: bold, color: soft, characterSpacing: 2 });
+  let ts = 20; while (bold.widthOfTextAtSize(clean(name), ts) > 310 && ts > 12) ts--;
+  page.drawText(clean(name), { x: M, y: H - 56, size: ts, font: bold, color: white });
+  const contact = clean([info.phone, info.email].filter(Boolean).join('  ·  '));
+  if (contact) page.drawText(contact, { x: M, y: H - 76, size: 8, font, color: soft });
   const logo = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get();
   let img = null, iw = 0, ih = 0;
-  if (logo) { try { img = logo.type === 'image/png' ? await pdf.embedPng(logo.data) : await pdf.embedJpg(logo.data); const k = Math.min(120 / img.width, 44 / img.height, 1); iw = img.width * k; ih = img.height * k; } catch { img = null; } }
-  const cn = clean(companyName()), lines = [info.vat && 'NIF ' + info.vat, info.phone, info.email].filter(Boolean).map(clean);
-  const cw = Math.max(150, iw + 24, bold.widthOfTextAtSize(cn, 10) + 24, ...lines.map(l => font.widthOfTextAtSize(l, 8) + 24)), ch = (img ? ih + 12 : 0) + 18 + lines.length * 10 + 8;
-  const cx = W - M - cw, cyTop = H - 26;
+  if (logo) { try { img = logo.type === 'image/png' ? await pdf.embedPng(logo.data) : await pdf.embedJpg(logo.data); const k = Math.min(110 / img.width, 34 / img.height, 1); iw = img.width * k; ih = img.height * k; } catch { img = null; } }
+  const cn = clean(companyName()), cw = Math.max(iw, bold.widthOfTextAtSize(cn, 9)) + 24, ch = (img ? ih + 8 : 0) + 24;
+  const cx = W - M - cw, cyTop = H - 20;
   page.drawRectangle({ x: cx, y: cyTop - ch, width: cw, height: ch, color: white });
-  let yy = cyTop - 10;
-  if (img) { page.drawImage(img, { x: cx + (cw - iw) / 2, y: yy - ih, width: iw, height: ih }); yy -= ih + 8; }
-  page.drawText(cn, { x: cx + (cw - bold.widthOfTextAtSize(cn, 10)) / 2, y: yy - 8, size: 10, font: bold, color: navy }); yy -= 20;
-  for (const l of lines) { page.drawText(l, { x: cx + (cw - font.widthOfTextAtSize(l, 8)) / 2, y: yy, size: 8, font, color: rgb(.4, .45, .5) }); yy -= 10; }
+  let yy = cyTop - 8;
+  if (img) { page.drawImage(img, { x: cx + (cw - iw) / 2, y: yy - ih, width: iw, height: ih }); yy -= ih + 6; }
+  page.drawText(cn, { x: cx + (cw - bold.widthOfTextAtSize(cn, 9)) / 2, y: yy - 9, size: 9, font: bold, color: navy });
 }
 async function quotePdf(p) {
   const full = fullProject(p), t = full.totals;
@@ -675,7 +675,7 @@ async function quotePdf(p) {
   const band = (h = 16) => { if (ri++ % 2 === 0) page.drawRectangle({ x: M - 8, y: y - 5, width: W - 2 * M + 16, height: h, color: stripe }); };
   const cat = (label) => { y -= 6; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 16, color: accent }); text(label.toUpperCase(), M + 2, 9.5, bold, accent); y -= 20; ri = 0; };
   await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name });
-  y = H - 170;
+  y = H - 124;
   const ci = full.client_info, cliLines = ci ? [ci.vat && 'NIF ' + ci.vat, ci.address, [ci.zip, ci.city].filter(Boolean).join(' '), ci.contact && 'A/C ' + ci.contact].filter(Boolean) : [];
   const cardH = 34 + Math.max(1, cliLines.length) * 12 + 6, cw = (W - 2 * M - 12) / 2;
   page.drawRectangle({ x: M, y: y - cardH, width: cw, height: cardH, color: white, borderColor: soft, borderWidth: .8 });
@@ -873,15 +873,18 @@ async function contractPdf(p) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
-  const ensure = n => { if (y < M + n) { page = pdf.addPage([W, H]); y = H - M; } };
+  const hexc = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255), mixw = (c, k) => rgb(...c.map(v => v + (1 - v) * k));
+  const ac = hexc(ci.color), nv = hexc(ci.color_dark), navy = rgb(...nv), accent = rgb(...ac), tint = mixw(ac, .93), soft = mixw(ac, .72), white = rgb(1, 1, 1);
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 8, width: W, height: 8, color: accent }); y = H - M; };
+  newPage();
+  const ensure = n => { if (y < M + n) newPage(); };
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const wrap = (s, w, size, f = font) => { const out = []; for (const para of String(s ?? '').split(/\r?\n/).map(clean)) { let line = ''; for (const word of para.split(' ')) { const x = line ? line + ' ' + word : word; if (f.widthOfTextAtSize(x, size) > w && line) { out.push(line); line = word; } else line = x; } out.push(line); } return out; };
   const para = (s, size = 10, f = font, color = ink, gap = 13) => { for (const l of wrap(s, W - 2 * M, size, f)) { ensure(gap + 4); put(l, M, size, f, color); y -= gap; } };
-  const head = label => { ensure(50); y -= 8; put(label, M, 11, bold); y -= 5; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: grey }); y -= 14; };
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  put(contractTitle(full), M - 0, W - 2 * M > 480 && contractTitle(full).length > 30 ? 18 : 22, bold); y -= 26;
-  put(`Processo: ${p.name}`, M, 11, bold); y -= 18;
+  const head = label => { ensure(50); y -= 8; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 17, color: accent }); put(label.toUpperCase(), M + 2, 10.5, bold, accent); y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: soft }); y -= 14; };
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: clean(contractTitle(full)).toUpperCase() });
+  y = H - 126;
   head('Partes');
   para(`LOCADOR: ${companyName()}${ci.vat ? ', NIF ' + ci.vat : ''}${ci.address ? ', ' + ci.address : ''}.`);
   const c = full.client_info;
@@ -3462,14 +3465,20 @@ function readBodyRaw(req, max = 20e3) {
   return new Promise((resolve, reject) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { reject(new HttpError(413, 'Pedido demasiado grande.')); req.destroy(); } else ch.push(c); }); req.on('end', () => resolve(Buffer.concat(ch))); });
 }
 const hx = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* Tema do portal: igual ao orçamento em PDF (cor principal e cor do cabeçalho da empresa). */
+function portalTheme(co) {
+  const h = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16)), mix = (x, k) => '#' + h(x).map(v => Math.round(v + (255 - v) * k).toString(16).padStart(2, '0')).join('');
+  const lum = (.299 * h(co.color)[0] + .587 * h(co.color)[1] + .114 * h(co.color)[2]) / 255, on = lum > .68 ? co.color_dark : '#fff';
+  return `<style>body{background:${mix(co.color, .93)}}.c{border-radius:4px;border-left:4px solid ${co.color};box-shadow:0 1px 2px #0002}h2{color:${co.color}}.c.hero{background:${co.color_dark};color:#fff;border-left:0;border-bottom:4px solid ${co.color};padding:24px 20px}.hero .n{color:${mix(co.color, .72)}}.hero img{background:#fff;padding:8px 14px;border-radius:4px;display:block;margin:0 0 14px;max-height:56px;width:auto;max-width:200px}tr.tot td{background:${co.color};color:${on};padding:10px}.b{border-radius:4px}table tr:nth-child(even) td{background:${mix(co.color, .9)}}tr.tot td{background:${co.color}!important}</style>`;
+}
 function portalHtml(pr, here, err) {
   const brand = coInfo().color, full = fullProject(pr), t = full.totals, co = coInfo(), logo = db.prepare('SELECT 1 FROM company_logo').get();
   const E = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
   const pay = { 'por faturar': 'Por faturar', faturado: 'Faturado, a aguardar pagamento', pago: 'Pago' }[pr.pay_status] || '';
   const canApprove = ['Rascunho', 'Orçamento enviado', 'Pendente'].includes(pr.status) && !pr.approved_at;
   return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(pr.name)} · ${hx(companyName())}</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:${brand};color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style></head><body><main>
-<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:#667;margin:0 0 10px}.n{color:#667;font-size:14px}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:18px;border:0}.b{display:inline-block;background:${brand};color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none;cursor:pointer}.g{background:#fff;color:#e8590c;border:1px solid #e8590c}.ok{background:#e6f6ea;color:#17692b;padding:12px;border-radius:8px}input{font:inherit;padding:10px;border:1px solid #ccd;border-radius:8px;width:100%;box-sizing:border-box;margin:8px 0}img{max-height:56px;margin-bottom:8px}.er{color:#b00020}</style>${portalTheme(co)}</head><body><main>
+<div class="c hero">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>${hx(pr.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
 <div class="c"><h2>Evento</h2><table><tr><td>Cliente</td><td>${hx(pr.client || '-')}</td></tr><tr><td>Datas</td><td>${fmtDate(pr.start)} – ${fmtDate(pr.end)}</td></tr>${pr.location ? `<tr><td>Local</td><td>${hx(pr.location)}</td></tr>` : ''}<tr><td>Estado</td><td>${hx(pr.status)}</td></tr>${pay && ['Confirmado', 'Efetuado'].includes(pr.status) ? `<tr><td>Pagamento</td><td>${pay}${pr.invoice_ref ? ' · ' + hx(pr.invoice_ref) : ''}</td></tr>` : ''}</table></div>
 <div class="c"><h2>Valores</h2><table><tr><td>Base tributável</td><td>${E(t.base)}</td></tr><tr><td>IVA 23%</td><td>${E(t.vat)}</td></tr><tr class="tot"><td>Total</td><td>${E(t.total)}</td></tr></table>
 <p><a class="b g" href="${here}/orcamento.pdf" target="_blank" rel="noopener">Ver orçamento completo (PDF)</a></p>${co.iban ? `<p class="n">Pagamento por transferência: IBAN ${hx(co.iban)}</p>` : ''}${co.terms ? `<p class="n">${hx(co.terms).replace(/\n/g, '<br>')}</p>` : ''}</div>
@@ -3495,8 +3504,8 @@ function clientPortalHtml(c, slug) {
 <p><span class="tag ${r.approved ? 'ok' : r.canApprove ? 'w' : ''}">${r.approved ? '✔ Orçamento aprovado' : r.canApprove ? 'Orçamento por aprovar' : hx(r.p.status)}</span> <span class="tag ${r.signed ? 'ok' : 'w'}">${r.signed ? '✔ Contrato assinado' : 'Contrato por assinar'}</span></p>
 <p><b>${E(r.f.totals.total)}</b> <span class="n">com IVA</span></p><a class="b" href="/c/${slug}/${r.p.portal_token}">${r.canApprove || !r.signed ? 'Ver, aprovar e assinar' : 'Abrir'}</a></div>`;
   return `<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${hx(c.name)} · ${hx(companyName())}</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:18px;margin:0 0 4px}.n{color:#667;font-size:14px}.b{display:inline-block;background:${brand};color:#fff;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none}.tag{display:inline-block;background:#eef0f3;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:4px}.tag.ok{background:#e6f6ea;color:#17692b}.tag.w{background:#fff1e0;color:#9a4b00}img{max-height:56px;margin-bottom:8px}.al{background:#fff1e0;color:#9a4b00;padding:12px;border-radius:8px;margin-bottom:16px}</style></head><body><main>
-<div class="c">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>Olá, ${hx(c.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f4f5f7;color:#1b2430;margin:0}main{max-width:640px;margin:0 auto;padding:24px 16px}.c{background:#fff;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px #0001}h1{margin:0 0 4px;font-size:26px}h2{font-size:18px;margin:0 0 4px}.n{color:#667;font-size:14px}.b{display:inline-block;background:${brand};color:#fff;border-radius:8px;padding:12px 20px;font-size:16px;text-decoration:none}.tag{display:inline-block;background:#eef0f3;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:4px}.tag.ok{background:#e6f6ea;color:#17692b}.tag.w{background:#fff1e0;color:#9a4b00}img{max-height:56px;margin-bottom:8px}.al{background:#fff1e0;color:#9a4b00;padding:12px;border-radius:8px;margin-bottom:16px}</style>${portalTheme(co)}</head><body><main>
+<div class="c hero">${logo ? `<img src="data:image/png;base64,${Buffer.from(db.prepare('SELECT data FROM company_logo').get().data).toString('base64')}" alt="">` : ''}<h1>Olá, ${hx(c.name)}</h1><div class="n">${hx(companyName())}${co.phone ? ' · ' + hx(co.phone) : ''}${co.email ? ' · ' + hx(co.email) : ''}</div></div>
 ${todo ? `<div class="al">Tem ${todo} ${todo === 1 ? 'processo' : 'processos'} à espera de aprovação ou assinatura.</div>` : ''}
 ${rows.map(card).join('') || '<div class="c"><p class="n">Ainda não há orçamentos para mostrar.</p></div>'}</main></body></html>`;
 }
