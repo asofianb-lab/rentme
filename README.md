@@ -301,3 +301,9 @@ Ecrã **Hoje** com o próximo trabalho (chamada, viatura, local, horários do di
 
 ## Painel de superutilizador (/super)
 Métricas e empresas em risco; saúde do sistema (erros, disco, cópias); "Gerir" por empresa: entrar como a empresa (sessão de suporte de 2 h, com barra visível e registo), prolongar teste, faturas Stripe, módulos desativados, limite de projetos, domínio próprio (`/api/public/host-company`), restaurar cópia diária e apagar dados (RGPD, 30 dias em quarentena em `deleted/`); avisos dentro da app; email em massa; pedidos de suporte (`SUPPORT_EMAIL` opcional para notificação); registo de ações do superutilizador.
+
+## Transferências, disponibilidade, push e offline
+- **Transferências** (Material → Transferências, plano Profissional+): entre armazéns internos, com guia de transporte em PDF; o stock sai da origem ao enviar e entra no destino ao receber (aceita diferenças).
+- **Disponibilidade**: o colaborador marca dias indisponíveis na app (Hoje); a empresa vê-os como ausências e, por omissão, só se propõem colaboradores livres.
+- **Push** (Web Push com chaves VAPID geradas no servidor, sem dependências): avisa quando o colaborador é escalado ou a escala muda, e botão "Notificar equipa na app" no projeto. Só aceita serviços push oficiais (FCM, Mozilla, Apple, Windows); `VAPID_SUBJECT` opcional.
+- **Offline**: o service worker guarda a última leitura dos dados (apagada ao entrar/sair); as saídas/devoluções por QR e a confirmação de escala feitas sem rede ficam em fila e sincronizam sozinhas (com identificador para nunca se aplicarem duas vezes).

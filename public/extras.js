@@ -1,0 +1,153 @@
+'use strict';
+/* Extras: transferências entre armazéns, disponibilidade da equipa, notificações push e modo offline.
+   Usa os globais de app.js (S, api, act, render, esc, fmt, toast, load...). */
+
+/* ---------- Modo offline: fila de ações da equipa (saída/devolução por QR e confirmação de escala) ---------- */
+const OQ = 'rc_offq';
+const qGet = () => { try { return JSON.parse(localStorage.getItem(OQ) || '[]'); } catch { return []; } };
+const qSet = a => { try { localStorage.setItem(OQ, JSON.stringify(a)); } catch { } };
+const QUEUABLE = [/^POST \/api\/checks\/\d+$/, /^POST \/api\/my-projects\/\d+\/ack$/];
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(36).padStart(2, '0')).join('').slice(0, 20);
+const isNetErr = e => e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(e?.message));
+function applyOps(url, d) {   // aplica por cima dos dados guardados as ações ainda por enviar
+  const m = /^\/api\/checks\/(\d+)$/.exec(url.split('?')[0]); if (!m || !d?.rows) return d;
+  const ops = qGet().filter(o => o.method === 'POST' && o.url === url.split('?')[0]); if (!ops.length) return d;
+  const rows = d.rows.map(r => ({ ...r }));
+  for (const o of ops) {
+    const r = rows.find(x => x.item_id === o.body.item_id); if (!r) continue;
+    const k = o.body.mode === 'in' ? 'in_qty' : 'out_qty', max = o.body.mode === 'in' ? r.out_qty : r.qty;
+    r[k] = Math.max(0, Math.min(max, o.body.delta !== undefined ? r[k] + o.body.delta : o.body.qty));
+  }
+  return { ...d, rows };
+}
+const api0 = api;
+api = async function (method, url, body) {
+  const key = method + ' ' + url.split('?')[0], queuable = QUEUABLE.some(r => r.test(key));
+  if (url === '/api/logout' || url === '/api/login') { try { await caches.delete('aluguer-data'); } catch { } }
+  if (queuable && body && !body.op) body = { ...body, op: uid() };
+  try { const d = await api0(method, url, body); return method === 'GET' ? applyOps(url, d) : d; }
+  catch (e) {
+    if (!(queuable && isNetErr(e))) throw e;
+    const q = qGet(); q.push({ method, url, body, at: Date.now() }); qSet(q); sysBar?.();
+    if (/\/ack$/.test(url)) return { ok: true, queued: true };
+    return applyOps(url, await api0('GET', url));   // dados guardados + esta ação
+  }
+};
+let flushing = false;
+async function flushQ() {
+  if (flushing || !S.me) return; const q = qGet(); if (!q.length) return;
+  flushing = true; let done = 0, failed = 0;
+  try {
+    while (q.length && S.me) {
+      const o = q[0];
+      try { await api0(o.method, o.url, o.body); q.shift(); done++; qSet(q); }
+      catch (e) { if (isNetErr(e) || !S.me) break; q.shift(); failed++; qSet(q); }
+    }
+  } finally { flushing = false; }
+  if (done || failed) { toast(`${done} ação(ões) sincronizada(s)${failed ? `, ${failed} recusada(s) pelo servidor` : ''}.`); try { await load(); } catch { } render(); }
+  else sysBar?.();
+}
+function offlineBar() {   // usado pela barra do sistema
+  const n = qGet().length, off = !navigator.onLine || S.stale;
+  if (!off && !n) return '';
+  return `<div class="sysb" style="background:#374151;color:#fff"><span>${off ? '<b>Sem ligação</b>: a mostrar os últimos dados guardados. ' : ''}${n ? `${n} ação(ões) por sincronizar, seguem quando houver rede.` : 'As saídas e devoluções por QR e a confirmação da escala ficam guardadas e seguem quando voltar a rede.'}</span>${n && navigator.onLine ? '<button class="btn small" data-ex="sync">Sincronizar</button>' : ''}</div>`;
+}
+window.addEventListener('online', () => { S.stale = false; flushQ(); });
+window.addEventListener('offline', () => sysBar?.());
+setInterval(flushQ, 30000);
+setTimeout(flushQ, 3000);
+
+/* ---------- Notificações push ---------- */
+const b64ToU8 = s => { const p = '='.repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+async function pushState() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  try { const reg = await navigator.serviceWorker.ready; return (await reg.pushManager.getSubscription()) ? 'on' : 'off'; } catch { return 'unsupported'; }
+}
+async function pushOn() {
+  const perm = await Notification.requestPermission(); if (perm !== 'granted') throw new Error('As notificações foram bloqueadas. Permita-as nas definições do navegador.');
+  const reg = await navigator.serviceWorker.ready, key = (await api('GET', '/api/push/key')).key;
+  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(key) });
+  await api('POST', '/api/push/subscribe', sub.toJSON());
+}
+async function pushOff() { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (sub) { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => { }); await sub.unsubscribe(); } }
+function pushCard() {
+  const st = S.pushSt;
+  const msg = { unsupported: 'Este navegador não suporta notificações. No iPhone, adicione primeiro a app ao ecrã principal (Partilhar → Adicionar ao ecrã principal).', denied: 'As notificações estão bloqueadas neste navegador. Permita-as nas definições do site para as receber.', on: 'Ativas neste dispositivo: recebe aviso quando é escalado ou quando a escala muda.', off: 'Receba um aviso no telemóvel quando for escalado ou quando a escala mudar.' }[st] || 'A verificar...';
+  return `<div class="card"><h2>Notificações no telemóvel</h2><p class="note">${msg}</p>
+    ${st === 'off' ? '<button class="btn" data-ex="pushon">Ativar notificações</button>' : st === 'on' ? '<div class="row"><button class="btn ghost" data-ex="pushtest">Enviar teste</button><button class="btn ghost danger" data-ex="pushoff">Desativar</button></div>' : ''}</div>`;
+}
+
+/* ---------- Disponibilidade (colaborador) ---------- */
+const AV = () => S.myAvail || [];
+function availCard() {
+  return `<div class="card"><h2>Os meus dias indisponíveis</h2><p class="note">Marque férias, folgas ou dias em que não pode trabalhar. A empresa só lhe propõe projetos nos dias livres.</p>
+    <div class="row" style="flex-wrap:wrap;gap:8px"><label>De <input type="date" id="av-from" value="${S.avF || todayIso()}"></label><label>Até <input type="date" id="av-to" value="${S.avT || ''}"></label><label style="flex:1;min-width:140px">Motivo (opcional) <input id="av-reason" maxlength="120" placeholder="Ex.: férias" style="width:100%"></label><button class="btn" data-ex="avadd">Marcar</button></div>
+    ${AV().length ? `<div class="tablewrap" style="margin-top:8px"><table><tbody>${AV().map(a => `<tr><td>${fmt(a.from_date)}${a.to_date !== a.from_date ? ' a ' + fmt(a.to_date) : ''}</td><td>${esc(a.reason)}${a.self ? '' : ' <span class="note">(registado pela empresa)</span>'}</td><td>${a.self ? `<button class="btn ghost small danger" data-ex="avdel" data-id="${a.id}">Remover</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}</div>`;
+}
+const vmp0 = viewMyProjects;
+viewMyProjects = function () { const h = vmp0(); return S.myProjId && S.myProj ? h : h + availCard() + pushCard(); };
+
+/* ---------- Transferências entre armazéns ---------- */
+S.transfers = []; S.tr = { from: '', to: '', lines: [], driver: '', vehicle: '', note: '' };
+async function loadTransfers() { S.transfers = S.me?.role === 'funcionario' ? [] : await api('GET', '/api/transfers').catch(() => []); }
+const trPill = s => `<span class="pill ${{ preparada: 'warn', 'em transporte': 'warn', recebida: 'good', cancelada: 'muted' }[s] || 'muted'}">${esc(s)}</span>`;
+const trWhs = () => (S.warehouses || []).filter(w => !w.external);
+function viewTransfers() {
+  const whs = trWhs(), T = S.tr;
+  if (!T.from && whs[0]) T.from = String(whs[0].id); if (!T.to && whs[1]) T.to = String(whs[1].id);
+  const avail = S.items.filter(i => i.kind !== 'kit' && ((i.stock || {})[T.from] || 0) > 0 && !T.lines.some(l => l.item_id === i.id));
+  const nm = id => S.items.find(i => i.id === id)?.name || '#' + id;
+  return `<h1>Transferências</h1><p class="note">Mova material entre os seus armazéns, com guia de transporte. O stock sai da origem quando marca "Enviada" e entra no destino quando confirma a receção.</p>
+  ${whs.length < 2 ? '<div class="card"><p>Precisa de pelo menos dois armazéns internos. Crie o segundo em Material → Inventário → Armazéns.</p></div>' : `
+  <div class="card"><h2>Nova transferência</h2>
+    <div class="grid2"><label>De<select id="tr-from">${whs.map(w => `<option value="${w.id}" ${String(w.id) === T.from ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+    <label>Para<select id="tr-to">${whs.map(w => `<option value="${w.id}" ${String(w.id) === T.to ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+    <label>Motorista<input id="tr-driver" maxlength="100" value="${esc(T.driver)}"></label><label>Viatura<input id="tr-vehicle" maxlength="100" value="${esc(T.vehicle)}"></label>
+    <label class="span2">Nota<input id="tr-note" maxlength="300" value="${esc(T.note)}"></label></div>
+    <div class="row" style="margin:10px 0;flex-wrap:wrap;gap:8px"><select id="tr-item" aria-label="Artigo">${avail.map(i => `<option value="${i.id}">${esc(i.name)} (${(i.stock || {})[T.from]} em stock)</option>`).join('') || '<option value="">Sem artigos neste armazém</option>'}</select>
+      <input id="tr-qty" type="number" min="1" value="1" style="width:80px" aria-label="Quantidade"><button class="btn ghost" data-tr="addline" ${avail.length ? '' : 'disabled'}>Acrescentar</button></div>
+    ${T.lines.length ? `<div class="tablewrap"><table><tbody>${T.lines.map(l => `<tr><td>${esc(nm(l.item_id))}</td><td class="n">${l.qty}</td><td><button class="btn ghost small danger" data-tr="rmline" data-id="${l.item_id}">Tirar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Ainda sem artigos.</p>'}
+    <button class="btn" data-tr="create" ${T.lines.length ? '' : 'disabled'}>Criar transferência</button></div>`}
+  <div class="card"><h2>Histórico</h2>${S.transfers.length ? S.transfers.map(t => `<div class="card" style="margin:8px 0;background:var(--bg)"><div class="row" style="justify-content:space-between"><b>${esc(t.number)} · ${esc(t.from_name)} → ${esc(t.to_name)}</b>${trPill(t.status)}</div>
+    <div class="note">Criada ${esc(String(t.created_at).slice(0, 10))} por ${esc(t.created_by)}${t.sent_at ? ' · enviada ' + esc(t.sent_at.slice(0, 10)) : ''}${t.received_at ? ' · recebida ' + esc(t.received_at.slice(0, 10)) : ''}${t.driver ? ' · ' + esc(t.driver) : ''}${t.vehicle ? ' · ' + esc(t.vehicle) : ''}</div>
+    <div class="tablewrap"><table><tbody>${t.lines.map(l => `<tr><td>${esc(l.name)}</td><td class="n">${l.qty}</td>${t.status === 'em transporte' ? `<td class="n"><input type="number" class="num" min="0" max="${l.qty}" value="${l.qty}" data-recv="${t.id}:${l.item_id}" aria-label="Recebido de ${esc(l.name)}"></td>` : t.status === 'recebida' ? `<td class="n">${l.recv_qty}${l.recv_qty !== l.qty ? ' <span class="pill bad">diferença</span>' : ''}</td>` : '<td></td>'}</tr>`).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:8px"><a class="btn ghost small" href="/api/transfers/${t.id}/guia.pdf" target="_blank" rel="noopener">Guia de transporte (PDF)</a>
+      ${t.status === 'preparada' ? `<button class="btn small" data-tr="send" data-id="${t.id}">Marcar como enviada</button>` : ''}${t.status === 'em transporte' ? `<button class="btn small" data-tr="recv" data-id="${t.id}">Confirmar receção</button>` : ''}
+      ${['preparada', 'em transporte'].includes(t.status) ? `<button class="btn ghost small danger" data-tr="cancel" data-id="${t.id}">Cancelar</button>` : ''}</div></div>`).join('') : '<p class="note">Ainda não há transferências.</p>'}</div>`;
+}
+const trSync = () => { const T = S.tr; for (const [k, id] of [['from', 'tr-from'], ['to', 'tr-to'], ['driver', 'tr-driver'], ['vehicle', 'tr-vehicle'], ['note', 'tr-note']]) { const el = document.getElementById(id); if (el) T[k] = el.value; } };
+document.addEventListener('change', e => {
+  if (e.target.id === 'tr-from' || e.target.id === 'tr-to') { trSync(); if (e.target.id === 'tr-from') S.tr.lines = []; render(); }
+  if (e.target.dataset?.ex === 'crewall') { S.crewAll = e.target.checked; render(); }
+});
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tr],[data-ex]'); if (!t) return;
+  if (t.dataset.tr) {
+    const a = t.dataset.tr, id = +t.dataset.id;
+    trSync();
+    if (a === 'addline') { const item = +$('#tr-item').value, qty = parseInt($('#tr-qty').value, 10); if (!item || !(qty > 0)) return toast('Escolha o artigo e a quantidade.'); const max = (S.items.find(i => i.id === item)?.stock || {})[S.tr.from] || 0; if (qty > max) return toast(`Só há ${max} neste armazém.`); S.tr.lines.push({ item_id: item, qty }); return render(); }
+    if (a === 'rmline') { S.tr.lines = S.tr.lines.filter(l => l.item_id !== id); return render(); }
+    if (a === 'create') return act(async () => { const r = await api('POST', '/api/transfers', { from: +S.tr.from, to: +S.tr.to, lines: S.tr.lines, driver: S.tr.driver, vehicle: S.tr.vehicle, note: S.tr.note }); S.tr = { from: S.tr.from, to: S.tr.to, lines: [], driver: '', vehicle: '', note: '' }; await loadTransfers(); toast('Criada ' + r.number + '.'); });
+    if (a === 'send') return act(async () => { await api('POST', `/api/transfers/${id}/send`, {}); await loadTransfers(); toast('Enviada. O stock saiu do armazém de origem.'); });
+    if (a === 'recv') return act(async () => { const received = {}; document.querySelectorAll(`[data-recv^="${id}:"]`).forEach(i => { received[i.dataset.recv.split(':')[1]] = parseInt(i.value, 10); }); await api('POST', `/api/transfers/${id}/receive`, { received }); await loadTransfers(); toast('Receção confirmada. O stock entrou no destino.'); });
+    if (a === 'cancel') { if (confirm('Cancelar esta transferência? Se já saiu, o stock volta à origem.')) act(async () => { await api('POST', `/api/transfers/${id}/cancel`, {}); await loadTransfers(); }); return; }
+  }
+  const a = t.dataset.ex; if (!a) return;
+  if (a === 'sync') return flushQ();
+  if (a === 'pushon') return act(async () => { await pushOn(); S.pushSt = 'on'; toast('Notificações ativadas.'); });
+  if (a === 'pushoff') return act(async () => { await pushOff(); S.pushSt = 'off'; });
+  if (a === 'pushtest') return act(async () => { const r = await api('POST', '/api/push/test', {}); toast(r.sent ? 'Teste enviado.' : 'Não foi possível enviar o teste.'); });
+  if (a === 'avadd') return act(async () => { S.avF = $('#av-from').value; S.avT = $('#av-to').value || $('#av-from').value; await api('POST', '/api/my-availability', { from_date: S.avF, to_date: S.avT, reason: $('#av-reason').value }); S.avT = ''; S.myAvail = await api('GET', '/api/my-availability'); toast('Dias marcados.'); });
+  if (a === 'avdel') return act(async () => { await api('DELETE', '/api/my-availability/' + t.dataset.id); S.myAvail = await api('GET', '/api/my-availability'); });
+  if (a === 'push') return act(async () => { const r = await api('POST', `/api/projects/${t.dataset.pid}/push`, { only_unconfirmed: !!t.dataset.unack }); toast(`${r.sent} notificação(ões) enviada(s)${r.without_app.length ? '. Sem a app instalada: ' + r.without_app.join(', ') : ''}.`); });
+});
+
+/* carregar dados extra depois do carregamento normal */
+const load0 = load;
+load = async function () {
+  await load0();
+  if (!S.me) return;
+  if (S.me.role === 'funcionario') { S.myAvail = await api('GET', '/api/my-availability').catch(() => []); if (S.pushSt === undefined) { S.pushSt = 'check'; pushState().then(s => { S.pushSt = s; render(); }); } }
+  else await loadTransfers();
+};

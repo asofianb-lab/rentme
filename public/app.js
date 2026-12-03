@@ -25,6 +25,7 @@ function toast(msg) {
 async function api(method, url, body) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
   const data = await r.json().catch(() => ({}));
+  S.stale = r.headers.get('x-offline') === '1';
   if (r.status === 401 && url !== '/api/login') { S.me = null; render(); throw new Error(data.error || 'Sessão expirada.'); }
   if (!r.ok) { const e = new Error(data.error || 'Erro.'); e.data = data; throw e; }
   return data;
@@ -116,16 +117,16 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Hoje'], ['inventario', 'Material'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['parceiros', 'Parceiros Rentcase'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
+    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['parceiros', 'Parceiros Rentcase'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['transferencias', 'Transferências'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
   /* Planos Essencial e Profissional: menus limitados (ver a API); clientes e colaboradores ficam porque os projetos precisam deles. */
   if (S.me.plan === 'essencial' || S.me.plan === 'profissional') {
-    const ok = ['projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'].concat(S.me.plan === 'profissional' ? ['despesas', 'recibos'] : []);
+    const ok = ['projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'].concat(S.me.plan === 'profissional' ? ['despesas', 'recibos', 'transferencias'] : []);
     for (const g of groups) g[1] = g[1].filter(([k]) => ok.includes(k));
     for (let k = groups.length - 1; k >= 0; k--) if (!groups[k][1].length) groups.splice(k, 1);
     if (!ok.includes(S.view)) S.view = 'projetos';
   }
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, parceiros: viewPartners, financeiro: viewFinance, emprestimos: viewLoans, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, parceiros: viewPartners, financeiro: viewFinance, emprestimos: viewLoans, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, transferencias: viewTransfers, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal" class="${S.menuOpen ? 'open' : ''}">
     <div class="mbar"><span>Rentcase<small>${esc(S.me.company || '')}</small></span><span class="mact"><button data-act="scan" aria-label="Ler QR code" title="Ler QR code"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 11h3V8H8zM13 8h3v3h-3zM8 13h3v3H8zM13 13h1.5M16 13v3M13 16h1"/></svg></button><button data-act="menu" aria-label="${S.menuOpen ? 'Fechar menu' : 'Abrir menu'}" aria-expanded="${!!S.menuOpen}">${S.menuOpen ? '✕' : '☰'}</button></span></div>
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>Rentcase<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
@@ -177,7 +178,8 @@ function crewMsg(p, c) {
 }
 function crewNoticeCard(p) {
   if (!p.crew.length) return '';
-  return `<div class="card" style="margin-top:16px"><h2>Avisar a equipa</h2><p class="note">A mensagem já vai escrita com a data, a chamada e o local. Carregue em WhatsApp ou SMS e envie no telemóvel. Quem ainda não confirmou fica assinalado.</p>
+  return `<div class="card" style="margin-top:16px"><h2>Avisar a equipa</h2><p class="note">A mensagem já vai escrita com a data, a chamada e o local. Carregue em WhatsApp ou SMS e envie no telemóvel. Quem ainda não confirmou fica assinalado. Quem instalou a app recebe também notificação.</p>
+    <div class="row" style="margin:8px 0"><button class="btn small" data-ex="push" data-pid="${p.id}">Notificar equipa na app</button><button class="btn ghost small" data-ex="push" data-pid="${p.id}" data-unack="1">Só quem não confirmou</button></div>
     <div class="scroll"><table><thead><tr><th>Colaborador</th><th>Estado</th><th></th></tr></thead><tbody>${p.crew.map(c => { const m = crewMsg(p, c), ph = waPhone(c.phone); return `<tr><td>${esc(c.name)}<div class="note">${esc(c.phone || 'sem telefone')}</div></td>
       <td>${c.changed ? '<span class="pill warn">Alterado</span>' : c.acked_at ? '<span class="pill good">Viu ✓</span>' : '<span class="pill muted">Por confirmar</span>'}</td>
       <td class="row">${ph ? `<a class="btn small" href="https://wa.me/${ph}?text=${encodeURIComponent(m)}" target="_blank" rel="noopener">WhatsApp</a><a class="btn ghost small" href="sms:+${ph}?&body=${encodeURIComponent(m)}">SMS</a>` : '<span class="note">Falta o telefone na ficha</span>'}<button class="btn ghost small" data-act="copyMsg" data-eid="${c.employee_id}">Copiar</button></td></tr>`; }).join('')}</tbody></table></div></div>`;
@@ -306,7 +308,8 @@ function projectDetail(p) {
       <td class="n">${eur(c.days * c.rate_cents)}</td><td class="n">${eur(c.days * (c.rate_cents - c.cost_cents))}</td>
       <td><button class="btn ghost small danger" data-rmcrew="${c.employee_id}" aria-label="Retirar ${esc(c.name)}">Retirar</button></td></tr>`).join('') || '<tr><td colspan="7">Sem equipa neste projeto.</td></tr>'}</tbody></table></div>
     <div class="tools" style="margin-top:12px"><select id="add-crew" aria-label="Colaborador a adicionar">${crewOptions(p)}</select>
-      <button class="btn ghost" data-act="addCrew" ${S.employees.length > p.crew.length ? '' : 'disabled'}>Adicionar à equipa</button></div>
+      <button class="btn ghost" data-act="addCrew" ${S.employees.length > p.crew.length ? '' : 'disabled'}>Adicionar à equipa</button>
+      <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ex="crewall" ${S.crewAll ? 'checked' : ''}> Mostrar também ocupados e ausentes</label></div>
     ${scheduleBlock(p)}
     <h2 style="margin:18px 0 8px;font-size:16px">Deslocações</h2>
     <div class="scroll"><table><thead><tr><th>Deslocação</th><th class="n">Km</th><th class="n">Cobrado €/km</th><th class="n">Custo €/km</th><th class="n">Ao cliente</th><th class="n">Custo</th><th></th></tr></thead><tbody>
@@ -748,7 +751,8 @@ function viewArtists() {
 }
 
 function crewOptions(p) {
-  const free = S.employees.filter(e => !p.crew.some(c => c.employee_id === e.id));
+  const all = S.employees.filter(e => !p.crew.some(c => c.employee_id === e.id));
+  const free = S.crewAll ? all : all.filter(e => !empClashes(e.id, p).length);
   const opt = e => { const cl = empClashes(e.id, p); return `<option value="${e.id}">${esc(e.name)}${e.role ? ' (' + esc(e.role) + ')' : ''}${cl.length ? (cl.some(x => x.kind === 'ausencia') ? ' ⚠ ausente' : ' ⚠ ocupado') : ''}</option>`; };
   const groups = S.empCats.map(c => [c.name, free.filter(e => e.category_id === c.id)]).filter(([, l]) => l.length);
   const none = free.filter(e => !S.empCats.some(c => c.id === e.category_id));
@@ -1563,6 +1567,7 @@ async function sysBar() {
   if (S.ann === undefined) { S.ann = []; api('GET', '/api/announcements').then(a => { S.ann = a; sysBar(); }).catch(() => { }); }
   let seen = []; try { seen = JSON.parse(localStorage.getItem('annSeen') || '[]'); } catch { }
   const parts = [];
+  if (typeof offlineBar === 'function') { const ob = offlineBar(); if (ob) parts.push(ob); }
   if (impName()) parts.push(`<div class="sysb" style="background:#b45309;color:#fff"><span><b>Sessão de suporte</b>: está a ver ${esc(impName())} como superutilizador. As suas ações ficam registadas.</span><button class="btn small" data-sys="endimp">Terminar</button></div>`);
   for (const a of S.ann || []) if (!seen.includes(a.id)) parts.push(`<div class="sysb" style="background:${a.level === 'warn' ? '#92400e' : '#1e3a5f'};color:#fff"><span>${esc(a.text)}</span><button class="btn ghost small" data-sys="ann" data-id="${a.id}" style="color:#fff">Fechar</button></div>`);
   if (!parts.length) { bar?.remove(); return; }

@@ -335,6 +335,11 @@ function initSchema2() {
     month TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'access_pw')) db.exec("ALTER TABLE employees ADD COLUMN access_pw TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(sessions)').all().some(x => x.name === 'imp')) db.exec("ALTER TABLE sessions ADD COLUMN imp TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare('PRAGMA table_info(employee_absences)').all().some(x => x.name === 'self')) db.exec('ALTER TABLE employee_absences ADD COLUMN self INTEGER NOT NULL DEFAULT 0');
+  db.exec(`CREATE TABLE IF NOT EXISTS transfers(id INTEGER PRIMARY KEY, number TEXT NOT NULL DEFAULT '', from_wh INTEGER NOT NULL REFERENCES warehouses(id), to_wh INTEGER NOT NULL REFERENCES warehouses(id), status TEXT NOT NULL DEFAULT 'preparada', note TEXT NOT NULL DEFAULT '', driver TEXT NOT NULL DEFAULT '', vehicle TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', sent_at TEXT, sent_by TEXT NOT NULL DEFAULT '', received_at TEXT, received_by TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS transfer_lines(transfer_id INTEGER NOT NULL REFERENCES transfers(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id), qty INTEGER NOT NULL CHECK(qty>0), recv_qty INTEGER, PRIMARY KEY(transfer_id,item_id));
+    CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ops_done(op TEXT PRIMARY KEY, at TEXT NOT NULL);`);
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -1170,6 +1175,35 @@ async function requestPdf(p, ext) {
 }
 
 /* Ordem de serviço para a empresa subcontratada: o que tem de fazer e o valor acordado com ela. Nunca contém preços nem totais do orçamento ao cliente. */
+async function transferPdf(t) {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
+  const th = docTheme(), { navy, accent, stripe, soft, white } = th;
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
+  newPage();
+  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
+  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
+  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: t.number, label: 'GUIA DE TRANSPORTE', tag: 'TRANSFERÊNCIA INTERNA' });
+  y = H - 118;
+  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Origem', head: t.from_name, lines: [t.sent_at ? 'Saída: ' + fmtPt(t.sent_at.slice(0, 10)) : 'Ainda não saiu'] },
+    { title: 'Destino', head: t.to_name, lines: [t.received_at ? 'Receção: ' + fmtPt(t.received_at.slice(0, 10)) : 'Ainda não recebido', 'Estado: ' + t.status] });
+  const meta = [t.driver && 'Motorista: ' + t.driver, t.vehicle && 'Viatura: ' + t.vehicle, t.note && 'Nota: ' + t.note].filter(Boolean);
+  for (const m of meta) { put(fit(m, W - 2 * M, 10), M); y -= 14; }
+  y -= 8;
+  const header = () => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); const w = bold.widthOfTextAtSize('ENVIADO', 8), w2 = bold.widthOfTextAtSize('RECEBIDO', 8); put('ARTIGO', M, 8, bold, white); put('ENVIADO', W - M - 90 - w, 8, bold, white); put('RECEBIDO', W - M - w2, 8, bold, white); y -= 24; };
+  header(); let ri = 0;
+  for (const l of t.lines) {
+    if (y < M + 90) { newPage(); y = H - 80; header(); }
+    if (ri++ % 2 === 0) page.drawRectangle({ x: M - 8, y: y - 5, width: W - 2 * M + 16, height: 17, color: stripe });
+    put(fit(l.name, W - 2 * M - 200, 10), M); const a = String(l.qty), r = l.recv_qty === null || l.recv_qty === undefined ? '____' : String(l.recv_qty);
+    put(a, W - M - 90 - font.widthOfTextAtSize(a, 10), 10); put(r, W - M - font.widthOfTextAtSize(r, 10), 10); y -= 18;
+  }
+  y -= 24; if (y < M + 70) { newPage(); y = H - 100; }
+  for (const [lab, x] of [['Entregue por (assinatura)', M], ['Recebido por (assinatura)', W / 2 + 10]]) { page.drawLine({ start: { x, y }, end: { x: x + 200, y }, thickness: .7, color: grey }); page.drawText(clean(lab), { x, y: y - 12, size: 8, font, color: grey }); }
+  return Buffer.from(await pdf.save());
+}
 async function serviceOrderPdf(p) {
   const full = fullProject(p), co = db.prepare('SELECT * FROM warehouses WHERE id=?').get(p.sub_company_id);
   const pdf = await PDFDocument.create();
@@ -2029,7 +2063,7 @@ async function api(req, res, url) {
   {
     const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan;
     const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'invoicing', 'webhooks', 'apikey', 'ical', 'import'];
-    const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses'] : plan === 'profissional' ? base : [];
+    const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses', 'transfers'] : plan === 'profissional' ? base : [];
     const FLAGS = { financeiro: ['finance', 'forecast', 'payroll', 'bonuses'], artistas: ['artists', 'artist-files'], compras: ['purchases', 'purchase-files'], parceiros: ['partners'], importacao: ['import'], faturacao: ['moloni', 'invoicing'], api: ['apikey', 'webhooks'], despesas: ['expenses', 'receipts'] };
     let off = []; try { off = JSON.parse(master.prepare('SELECT flags FROM companies WHERE slug=?').get(als.getStore().slug)?.flags || '[]'); } catch { }
     for (const k of off) if ((FLAGS[k] || []).includes(parts[0])) throw new HttpError(403, 'Este módulo está desativado para a sua empresa. Fale com o suporte.');
@@ -2207,7 +2241,7 @@ async function api(req, res, url) {
   if (me.role === 'funcionario') {
     const ok = (parts[0] === 'items' && method === 'GET' && (!parts[1] || parts[2] === 'image')) || (parts[0] === 'faults' && !(method === 'PUT' || method === 'DELETE'))
       || (['categories', 'warehouses'].includes(parts[0]) && method === 'GET' && !parts[1])
-      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || parts[0] === 'my-ical' || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
+      || (['my-projects', 'my-work', 'files', 'my-agenda'].includes(parts[0]) && method === 'GET') || parts[0] === 'my-ical' || parts[0] === 'my-availability' || parts[0] === 'push' || (parts[0] === 'my-projects' && parts[2] === 'ack' && method === 'POST') || (parts[0] === 'checks' && ['GET', 'POST'].includes(method)) || (parts[0] === 'loans' && method !== 'DELETE') || (parts[0] === 'password' && method === 'POST') || (['expenses', 'receipts'].includes(parts[0]) && method !== 'PUT');
     if (!ok) throw new HttpError(403, 'O seu perfil não tem acesso a esta área.');
   }
   const staff = () => { if (me.role === 'funcionario') throw new HttpError(403, 'Apenas administradores e comerciais.'); };
@@ -2850,6 +2884,91 @@ async function api(req, res, url) {
     if (!f) throw new HttpError(404, 'Ficheiro não encontrado.');
     return sendFile(res, f);
   }
+  if (parts[0] === 'push') {   // subscrição de notificações do telemóvel/PC deste utilizador
+    if (parts[1] === 'key' && method === 'GET') return send(res, 200, { key: vapid().pub });
+    if (parts[1] === 'subscribe' && method === 'POST') {
+      need(typeof body.endpoint === 'string' && body.endpoint.length < 600 && pushUrlOk(body.endpoint) && body.keys && typeof body.keys.p256dh === 'string' && typeof body.keys.auth === 'string' && body.keys.p256dh.length < 200 && body.keys.auth.length < 60, 'Subscrição inválida.');
+      db.prepare('INSERT INTO push_subs(endpoint,user_id,p256dh,auth,created_at) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth').run(body.endpoint, me.id, body.keys.p256dh, body.keys.auth, new Date().toISOString());
+      return send(res, 200, { ok: true });
+    }
+    if (parts[1] === 'unsubscribe' && method === 'POST') { db.prepare('DELETE FROM push_subs WHERE endpoint=? AND user_id=?').run(String(body.endpoint || ''), me.id); return send(res, 200, { ok: true }); }
+    if (parts[1] === 'test' && method === 'POST') { const n = await pushUsers([me.id], { title: 'Rentcase', body: 'As notificações estão a funcionar neste dispositivo.', url: '/entrar' }); return send(res, 200, { sent: n }); }
+    if (parts[1] === 'status' && method === 'GET') return send(res, 200, { subscribed: !!db.prepare('SELECT 1 FROM push_subs WHERE user_id=?').get(me.id) });
+  }
+  if (parts[0] === 'my-availability') {   // o colaborador marca os dias em que não pode trabalhar
+    const emp = me.role === 'funcionario' ? db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id : null;
+    need(emp, 'A sua conta ainda não está ligada a uma ficha de colaborador.');
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT id, from_date, to_date, reason, self FROM employee_absences WHERE employee_id=? AND to_date>=? ORDER BY from_date').all(emp, new Date().toISOString().slice(0, 10)).map(r => ({ ...r })));
+    if (method === 'POST') {
+      const isD = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)), today = new Date().toISOString().slice(0, 10);
+      need(isD(body.from_date) && isD(body.to_date) && body.to_date >= body.from_date && body.to_date >= today, 'Indique as datas (a data final não pode ser anterior à inicial nem ao dia de hoje).');
+      need(Date.parse(body.to_date) - Date.parse(body.from_date) <= 90 * 864e5, 'O período máximo é de 90 dias.');
+      need(typeof (body.reason ?? '') === 'string' && (body.reason ?? '').length <= 120, 'Motivo demasiado longo.');
+      need(db.prepare('SELECT COUNT(*) n FROM employee_absences WHERE employee_id=? AND self=1 AND to_date>=?').get(emp, today).n < 40, 'Demasiados períodos registados.');
+      db.prepare('INSERT INTO employee_absences(employee_id,from_date,to_date,reason,created_by,created_at,self) VALUES(?,?,?,?,?,?,1)').run(emp, body.from_date, body.to_date, String(body.reason ?? '').trim() || 'Indisponível', me.name, new Date().toISOString());
+      return send(res, 201, { ok: true });
+    }
+    if (method === 'DELETE' && parts[1]) { const r = db.prepare('DELETE FROM employee_absences WHERE id=? AND employee_id=? AND self=1').run(+parts[1], emp); if (!r.changes) throw new HttpError(404, 'Registo não encontrado.'); return send(res, 200, { ok: true }); }
+  }
+  if (parts[0] === 'transfers') {   // transferências de material entre armazéns internos, com guia de transporte
+    const wname = id => db.prepare('SELECT name FROM warehouses WHERE id=?').get(id)?.name || '';
+    const full = t => ({ ...t, from_name: wname(t.from_wh), to_name: wname(t.to_wh), lines: db.prepare('SELECT l.item_id, i.name, l.qty, l.recv_qty FROM transfer_lines l JOIN items i ON i.id=l.item_id WHERE l.transfer_id=? ORDER BY i.name').all(t.id).map(r => ({ ...r })) });
+    const get = id => { const t = db.prepare('SELECT * FROM transfers WHERE id=?').get(id); if (!t) throw new HttpError(404, 'Transferência não encontrada.'); return t; };
+    if (!parts[1] && method === 'GET') return send(res, 200, db.prepare('SELECT * FROM transfers ORDER BY id DESC LIMIT 200').all().map(t => full({ ...t })));
+    if (!parts[1] && method === 'POST') {
+      need(int(body.from, 1) && int(body.to, 1) && body.from !== body.to, 'Escolha dois armazéns diferentes.');
+      for (const w of [body.from, body.to]) need(db.prepare('SELECT 1 FROM warehouses WHERE id=? AND external=0').get(w), 'Só é possível transferir entre armazéns internos.');
+      need(Array.isArray(body.lines) && body.lines.length > 0 && body.lines.length <= 200, 'Acrescente pelo menos um artigo.');
+      const seen = new Set();
+      for (const l of body.lines) {
+        need(int(l.item_id, 1) && int(l.qty, 1, 1e6) && !seen.has(l.item_id), 'Linha inválida.'); seen.add(l.item_id);
+        const it = db.prepare("SELECT name, kind FROM items WHERE id=?").get(l.item_id); need(it && it.kind !== 'kit', 'Artigo inválido (os kits não têm stock próprio).');
+        need(stockIn(l.item_id, body.from) >= l.qty, `Stock insuficiente de "${it.name}" no armazém de origem (${stockIn(l.item_id, body.from)}).`);
+      }
+      const year = new Date().getFullYear(), n = db.prepare("SELECT COUNT(*) n FROM transfers WHERE created_at>=?").get(year + '-01-01').n + 1;
+      const id = Number(db.prepare('INSERT INTO transfers(number,from_wh,to_wh,note,driver,vehicle,created_at,created_by) VALUES(?,?,?,?,?,?,?,?)').run(`GT ${year}/${String(n).padStart(3, '0')}`, body.from, body.to, String(body.note || '').slice(0, 300), String(body.driver || '').slice(0, 100), String(body.vehicle || '').slice(0, 100), new Date().toISOString(), me.name).lastInsertRowid);
+      for (const l of body.lines) db.prepare('INSERT INTO transfer_lines(transfer_id,item_id,qty) VALUES(?,?,?)').run(id, l.item_id, l.qty);
+      return send(res, 201, full(get(id)));
+    }
+    if (parts[1] && /^\d+$/.test(parts[1])) {
+      const t = get(+parts[1]);
+      if (parts[2] === 'guia.pdf' && method === 'GET') return send(res, 200, await transferPdf(full({ ...t })), { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="guia-${t.number.replace(/\W+/g, '-')}.pdf"`, 'Cache-Control': 'no-store' });
+      if (parts[2] === 'send' && method === 'POST') {
+        need(t.status === 'preparada', 'Esta transferência já foi enviada ou cancelada.');
+        const lines = db.prepare('SELECT l.*, i.name FROM transfer_lines l JOIN items i ON i.id=l.item_id WHERE transfer_id=?').all(t.id);
+        for (const l of lines) need(stockIn(l.item_id, t.from_wh) >= l.qty, `Stock insuficiente de "${l.name}" na origem (${stockIn(l.item_id, t.from_wh)}).`);
+        db.exec('BEGIN');
+        try {
+          for (const l of lines) { const left = stockIn(l.item_id, t.from_wh) - l.qty; if (left === 0) db.prepare('DELETE FROM item_stock WHERE item_id=? AND warehouse_id=?').run(l.item_id, t.from_wh); else db.prepare('UPDATE item_stock SET qty=? WHERE item_id=? AND warehouse_id=?').run(left, l.item_id, t.from_wh); }
+          db.prepare("UPDATE transfers SET status='em transporte', sent_at=?, sent_by=? WHERE id=?").run(new Date().toISOString(), me.name, t.id); db.exec('COMMIT');
+        } catch (e) { db.exec('ROLLBACK'); throw e; }
+        return send(res, 200, full(get(t.id)));
+      }
+      if (parts[2] === 'receive' && method === 'POST') {
+        need(t.status === 'em transporte', 'Só se pode receber uma transferência em transporte.');
+        const lines = db.prepare('SELECT * FROM transfer_lines WHERE transfer_id=?').all(t.id), got = body.received && typeof body.received === 'object' ? body.received : {};
+        db.exec('BEGIN');
+        try {
+          for (const l of lines) {
+            const q = got[l.item_id] === undefined ? l.qty : got[l.item_id]; need(Number.isInteger(q) && q >= 0 && q <= l.qty, 'Quantidade recebida inválida.');
+            db.prepare('UPDATE transfer_lines SET recv_qty=? WHERE transfer_id=? AND item_id=?').run(q, t.id, l.item_id);
+            if (q > 0) db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(l.item_id, t.to_wh, q);
+          }
+          db.prepare("UPDATE transfers SET status='recebida', received_at=?, received_by=? WHERE id=?").run(new Date().toISOString(), me.name, t.id); db.exec('COMMIT');
+        } catch (e) { db.exec('ROLLBACK'); throw e; }
+        return send(res, 200, full(get(t.id)));
+      }
+      if (parts[2] === 'cancel' && method === 'POST') {
+        need(['preparada', 'em transporte'].includes(t.status), 'Esta transferência já está fechada.');
+        db.exec('BEGIN');
+        try {
+          if (t.status === 'em transporte') for (const l of db.prepare('SELECT * FROM transfer_lines WHERE transfer_id=?').all(t.id)) db.prepare('INSERT INTO item_stock(item_id,warehouse_id,qty) VALUES(?,?,?) ON CONFLICT(item_id,warehouse_id) DO UPDATE SET qty=qty+excluded.qty').run(l.item_id, t.from_wh, l.qty);
+          db.prepare("UPDATE transfers SET status='cancelada' WHERE id=?").run(t.id); db.exec('COMMIT');
+        } catch (e) { db.exec('ROLLBACK'); throw e; }
+        return send(res, 200, full(get(t.id)));
+      }
+    }
+  }
   if (parts[0] === 'checks' && parts[1]) {   // saída e devolução de material de um projeto (staff ou colaborador da equipa)
     const pid = +parts[1], pr = db.prepare("SELECT id, name, status FROM projects WHERE id=? AND status<>'Cancelado'").get(pid);
     if (!pr) throw new HttpError(404, 'Projeto não encontrado.');
@@ -2858,6 +2977,10 @@ async function api(req, res, url) {
     if (parts[2] === 'sheet.pdf' && method === 'GET') return send(res, 200, await loadSheetPdf(getProject(pid)), { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="folha-de-carga-${pid}.pdf"`, 'Cache-Control': 'no-store' });
     if (method === 'GET') return send(res, 200, { project: pr, rows: rows() });
     if (method === 'POST') {
+      if (typeof body.op === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.op)) {   // ação feita sem rede e reenviada: não aplicar duas vezes
+        if (db.prepare('SELECT 1 FROM ops_done WHERE op=?').get(body.op)) return send(res, 200, { project: pr, rows: rows() });
+        db.prepare('INSERT INTO ops_done(op,at) VALUES(?,?)').run(body.op, new Date().toISOString()); db.prepare("DELETE FROM ops_done WHERE at<?").run(new Date(Date.now() - 14 * 864e5).toISOString());
+      }
       const row = rows().find(r => r.item_id === body.item_id);
       need(row, 'Este material não faz parte do projeto.');
       need(['out', 'in'].includes(body.mode), 'Modo inválido.');
@@ -3075,7 +3198,7 @@ async function api(req, res, url) {
 
   if (parts[0] === 'absences') {   // férias e ausências dos colaboradores (para avisar de conflitos no planeamento)
     if (me.role === 'funcionario') throw new HttpError(403, 'Sem acesso.');
-    if (method === 'GET') return send(res, 200, db.prepare('SELECT a.id, a.employee_id, a.from_date, a.to_date, a.reason FROM employee_absences a WHERE a.to_date>=? ORDER BY a.from_date').all(new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10)).map(r => ({ ...r })));
+    if (method === 'GET') return send(res, 200, db.prepare('SELECT a.id, a.employee_id, a.from_date, a.to_date, a.reason, a.self FROM employee_absences a WHERE a.to_date>=? ORDER BY a.from_date').all(new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10)).map(r => ({ ...r })));
     if (method === 'POST') {
       need(int(body.employee_id, 1) && db.prepare('SELECT 1 FROM employees WHERE id=?').get(body.employee_id), 'Colaborador inválido.');
       const isD = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v));
@@ -3340,6 +3463,13 @@ async function api(req, res, url) {
       if (method === 'PUT') { const m = { day: cur.day, start_time: cur.start_time, end_time: cur.end_time, label: cur.label, ...body }; chk(m); db.prepare('UPDATE project_schedule SET day=?, start_time=?, end_time=?, label=? WHERE id=?').run(m.day, m.start_time, m.end_time ?? '', m.label.trim(), sid); return send(res, 200, fullProject(getProject(id))); }
       if (method === 'DELETE') { db.prepare('DELETE FROM project_schedule WHERE id=?').run(sid); return send(res, 200, fullProject(getProject(id))); }
     }
+    if (parts[2] === 'push' && method === 'POST') {   // notificação na app da equipa (só quem a instalou recebe)
+      const uids = crewUserIds(id, !!body.only_unconfirmed), msg = String(body.message || '').trim().slice(0, 200);
+      const subs = new Set(db.prepare(`SELECT DISTINCT user_id FROM push_subs WHERE user_id IN (${uids.map(() => '?').join(',') || 'NULL'})`).all(...uids).map(r => r.user_id));
+      const sent = await pushUsers([...subs], { title: p.name, body: msg || (body.only_unconfirmed ? 'Falta confirmar a sua escala.' : 'Há novidades sobre este projeto.'), url: '/entrar' });
+      const noApp = db.prepare(`SELECT e.name FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=?${body.only_unconfirmed ? ' AND pe.ack_at IS NULL' : ''} AND NOT EXISTS (SELECT 1 FROM users u JOIN push_subs s ON s.user_id=u.id WHERE u.employee_id=pe.employee_id)`).all(id).map(r => r.name);
+      return send(res, 200, { sent, without_app: noApp });
+    }
     if (parts[2] === 'employees' && parts[3]) {
       const eid = +parts[3];
       if (method === 'DELETE') { db.prepare('DELETE FROM project_employees WHERE project_id=? AND employee_id=?').run(id, eid); return send(res, 200, fullProject(getProject(id))); }
@@ -3352,7 +3482,12 @@ async function api(req, res, url) {
         const callT = String(body.call_time ?? cur?.call_time ?? ''), endT = String(body.end_time ?? cur?.end_time ?? '');
         need(int(days, 1, 366) && int(rate) && int(cost));
         need(isTime(callT) && isTime(endT), 'Hora inválida (use HH:MM).');
+        const sigBefore = cur ? crewSig(id, eid) : '';
         db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle,call_time,end_time) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id) DO UPDATE SET days=excluded.days, rate_cents=excluded.rate_cents, cost_cents=excluded.cost_cents, role=excluded.role, vehicle=excluded.vehicle, call_time=excluded.call_time, end_time=excluded.end_time').run(id, eid, days, rate, cost, role, vehicle, callT, endT);
+        if (['Pendente', 'Confirmado'].includes(p.status) && (!cur || (cur.ack_at && crewSig(id, eid) !== sigBefore))) {
+          const uids = db.prepare('SELECT id FROM users WHERE employee_id=?').all(eid).map(r => r.id);
+          pushUsers(uids, { title: cur ? 'Escala alterada' : 'Foi escalado', body: `${p.name} · ${p.start === p.end ? p.start : p.start + ' a ' + p.end}${callT ? ' · chamada ' + callT : ''}`, url: '/entrar' });
+        }
         return send(res, 200, fullProject(getProject(id)));
       }
     }
@@ -3860,6 +3995,48 @@ function exportAllZip(d, companyName) {
   files.unshift({ name: 'LEIA-ME.txt', data: Buffer.from(`Exportação completa dos dados de ${companyName}\r\nGerada em ${new Date().toISOString()}\r\n\r\nUm ficheiro CSV por tabela (separador ponto e vírgula, UTF-8), que abre no Excel.\r\nValores monetários em cêntimos. Não incluem palavras-passe, chaves nem imagens ou anexos (para esses, use a cópia de segurança completa).\r\n\r\n${summary.join('\r\n')}\r\n`, 'utf8') });
   return zipOf(files);
 }
+/* ---------- Notificações push (Web Push, VAPID + aes128gcm, só com node:crypto) ---------- */
+const b64u = b => Buffer.from(b).toString('base64url');
+function vapid() {
+  const row = master.prepare("SELECT v FROM kv WHERE k='vapid'").get();
+  if (row) { const o = JSON.parse(row.v); return { pub: o.pub, key: crypto.createPrivateKey({ key: o.jwk, format: 'jwk' }) }; }
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = privateKey.export({ format: 'jwk' }), pubJ = publicKey.export({ format: 'jwk' });
+  const pub = b64u(Buffer.concat([Buffer.from([4]), Buffer.from(pubJ.x, 'base64url'), Buffer.from(pubJ.y, 'base64url')]));
+  master.prepare("INSERT INTO kv(k,v) VALUES('vapid',?)").run(JSON.stringify({ pub, jwk }));
+  return { pub, key: privateKey };
+}
+const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)$/;
+const pushUrlOk = u => { try { const x = new URL(u); return (x.protocol === 'https:' && PUSH_HOSTS.test(x.hostname)) || (process.env.PUSH_ALLOW_ANY === '1' && ['http:', 'https:'].includes(x.protocol)); } catch { return false; } };
+function pushEncrypt(sub, payload) {
+  const ua = Buffer.from(sub.p256dh, 'base64url'), authS = Buffer.from(sub.auth, 'base64url');
+  const eph = crypto.createECDH('prime256v1'); eph.generateKeys();
+  const asPub = eph.getPublicKey(), secret = eph.computeSecret(ua), salt = crypto.randomBytes(16);
+  const prk = Buffer.from(crypto.hkdfSync('sha256', secret, authS, Buffer.concat([Buffer.from('WebPush: info\0'), ua, asPub]), 32));
+  const cek = Buffer.from(crypto.hkdfSync('sha256', prk, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(crypto.hkdfSync('sha256', prk, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const c = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const enc = Buffer.concat([c.update(Buffer.concat([Buffer.from(payload), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const hdr = Buffer.alloc(21); salt.copy(hdr, 0); hdr.writeUInt32BE(4096, 16); hdr[20] = asPub.length;
+  return Buffer.concat([hdr, asPub, enc]);
+}
+async function pushSend(sub, payloadObj) {   // devolve 'ok' | 'gone' | 'erro'
+  if (!pushUrlOk(sub.endpoint)) return 'gone';
+  const v = vapid(), aud = new URL(sub.endpoint).origin, now = Math.floor(Date.now() / 1000);
+  const head = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' })), claims = b64u(JSON.stringify({ aud, exp: now + 12 * 3600, sub: process.env.VAPID_SUBJECT || 'mailto:' + (process.env.SUPPORT_EMAIL || 'suporte@rentcase.pt') }));
+  const sig = crypto.sign('sha256', Buffer.from(head + '.' + claims), { key: v.key, dsaEncoding: 'ieee-p1363' });
+  try {
+    const r = await fetch(sub.endpoint, { method: 'POST', headers: { Authorization: `vapid t=${head}.${claims}.${b64u(sig)}, k=${v.pub}`, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' }, body: pushEncrypt(sub, JSON.stringify(payloadObj)), signal: AbortSignal.timeout(10000) });
+    return r.status === 404 || r.status === 410 ? 'gone' : r.ok ? 'ok' : 'erro';
+  } catch { return 'erro'; }
+}
+/* Envia a utilizadores da empresa atual (ids de users). Não bloqueia o pedido. Devolve a promessa para testes. */
+function pushUsers(userIds, payload) {
+  const co = als.getStore(); if (!co || !userIds.length) return Promise.resolve(0);
+  const subs = als.run(co, () => db.prepare(`SELECT * FROM push_subs WHERE user_id IN (${userIds.map(() => '?').join(',')})`).all(...userIds));
+  return Promise.all(subs.map(async sb => { const r = await pushSend(sb, payload); if (r === 'gone') als.run(co, () => db.prepare('DELETE FROM push_subs WHERE endpoint=?').run(sb.endpoint)); return r === 'ok' ? 1 : 0; })).then(a => a.reduce((x, y) => x + y, 0)).catch(() => 0);
+}
+const crewUserIds = (pid, onlyUnacked) => db.prepare(`SELECT u.id FROM project_employees pe JOIN users u ON u.employee_id=pe.employee_id WHERE pe.project_id=?${onlyUnacked ? ' AND pe.ack_at IS NULL' : ''}`).all(pid).map(r => r.id);
 /* ---------- Cópias de segurança diárias (todas as empresas + master), guardadas 14 dias em <dados>/backups/AAAA-MM-DD ---------- */
 function backupAll(force) {
   const day = new Date().toISOString().slice(0, 10), dir = path.join(DATA_DIR, 'backups', day);

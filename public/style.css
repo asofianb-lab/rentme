@@ -263,3 +263,5 @@ b.bad{color:var(--bad)}
 #scanner .bar{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;color:#fff;font-weight:600}
 #scanner .bar button{all:unset;cursor:pointer;width:44px;height:44px;display:grid;place-items:center;font-size:24px;color:#fff}
 #scanner .hint{position:absolute;left:0;right:0;bottom:0;padding:16px 18px calc(22px + env(safe-area-inset-bottom));text-align:center;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7));font-size:14px}
+.sysb{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 14px;font-size:14px}
+.sysb span{flex:1}
