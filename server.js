@@ -753,6 +753,27 @@ async function quotePdf(p) {
   return Buffer.from(await pdf.save());
 }
 
+/* Cabeçalho dos documentos internos e de fornecedores: página branca, faixa lateral âmbar e etiqueta de uso, para não se confundirem com os documentos do cliente. */
+const INTERNAL_AMBER = rgb(.96, .62, .04);
+function internalChrome(page, { W, H }) {
+  page.drawRectangle({ x: 0, y: 0, width: 14, height: H, color: INTERNAL_AMBER });
+}
+async function internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name, label, tag }) {
+  const tw = bold.widthOfTextAtSize(clean(tag), 8) + 20;
+  page.drawRectangle({ x: M, y: H - 44, width: tw, height: 18, color: INTERNAL_AMBER });
+  page.drawText(clean(tag), { x: M + 10, y: H - 38, size: 8, font: bold, color: navy });
+  page.drawText(clean(label), { x: M + tw + 12, y: H - 38, size: 9, font: bold, color: rgb(.4, .45, .5), characterSpacing: 1.5 });
+  let ts = 22; while (bold.widthOfTextAtSize(clean(name), ts) > W - 2 * M - 170 && ts > 12) ts--;
+  page.drawText(clean(name), { x: M, y: H - 72, size: ts, font: bold, color: navy });
+  const logo = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get();
+  const cn = clean(companyName());
+  let img = null, iw = 0, ih = 0;
+  if (logo) { try { img = logo.type === 'image/png' ? await pdf.embedPng(logo.data) : await pdf.embedJpg(logo.data); const k = Math.min(110 / img.width, 34 / img.height, 1); iw = img.width * k; ih = img.height * k; } catch { img = null; } }
+  let yy = H - 30;
+  if (img) { page.drawImage(img, { x: W - M - iw, y: yy - ih, width: iw, height: ih }); yy -= ih + 6; }
+  page.drawText(cn, { x: W - M - bold.widthOfTextAtSize(cn, 9), y: yy - 8, size: 9, font: bold, color: navy });
+  page.drawRectangle({ x: M, y: H - 92, width: W - 2 * M, height: 2, color: navy });
+}
 /* Tema comum dos documentos internos (mesmas cores do orçamento). */
 function docTheme() {
   const ci = coInfo(), h = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16) / 255), mx = (c, k) => rgb(...c.map(v => v + (1 - v) * k));
@@ -780,7 +801,7 @@ async function crewSheetPdf(p) {
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
   const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
   let page, y;
-  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
   newPage();
   const ensure = n => { if (y < M + n) newPage(); };
   const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
@@ -805,8 +826,8 @@ async function crewSheetPdf(p) {
   };
   const head = (label) => { ensure(60); y -= 6; page.drawRectangle({ x: M - 8, y: y - 6, width: 4, height: 19, color: accent }); put(label.toUpperCase(), M + 2, 11, bold, accent); y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .6, color: soft }); y -= 16; };
   const days = daysOf(p);
-  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'PROCESSO DA EQUIPA' });
-  y = H - 124;
+  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: p.name, label: 'PROCESSO DA EQUIPA', tag: 'USO INTERNO' });
+  y = H - 118;
   y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Evento', head: p.name, lines: [p.location && 'Local: ' + String(p.location).split(/\r?\n/)[0]].filter(Boolean) }, { title: 'Datas', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${days} dia${days > 1 ? 's' : ''}`] });
   block('LOCAL DO SERVIÇO', p.location);
   block('DORMIDAS', p.lodging);
@@ -1074,7 +1095,7 @@ async function loadSheetPdf(p) {
   const W = 595, H = 842, M = 42, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
   const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
   let page, y;
-  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
   newPage();
   const ensure = n => { if (y < M + n) newPage(); };
   const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
@@ -1085,8 +1106,8 @@ async function loadSheetPdf(p) {
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1, color: white });
   const cOut = W - M - 120, cQty = W - M - 74, cIn = W - M - 12;
-  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'FOLHA DE CARGA' });
-  y = H - 124;
+  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: p.name, label: 'FOLHA DE CARGA', tag: 'USO INTERNO' });
+  y = H - 118;
   y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Evento', head: p.name, lines: [p.location && 'Local: ' + String(p.location).split(/\r?\n/)[0]].filter(Boolean) }, { title: 'Datas', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${days} dia${days > 1 ? 's' : ''}`] });
   const internal = full.lines.filter(l => !l.external), external = full.lines.filter(l => l.external);
   const sorted = list => [...list].sort((a, b) => a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
@@ -1123,7 +1144,7 @@ async function requestPdf(p, ext) {
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
   const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
   let page, y;
-  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
   newPage();
   const ensure = n => { if (y < M + n) newPage(); };
   const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
@@ -1133,8 +1154,8 @@ async function requestPdf(p, ext) {
   const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
   const fmtDate = d => d.split('-').reverse().join('/');
-  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'PEDIDO DE MATERIAL' });
-  y = H - 124;
+  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: p.name, label: 'PEDIDO DE MATERIAL', tag: 'PARA FORNECEDOR' });
+  y = H - 118;
   y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Para', head: ext.name, lines: [ext.contact && 'A/C ' + ext.contact, ext.email, ext.phone].filter(Boolean) },
     { title: 'Período de utilização', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${full.totals.days} dia${full.totals.days > 1 ? 's' : ''}`, p.location && 'Local: ' + clean(p.location).split(/\r?\n/)[0], 'Emitido em ' + fmtDate(new Date().toISOString().slice(0, 10))].filter(Boolean) });
   put('Pedimos confirmação de disponibilidade, condições e preço para o material abaixo:', M); y -= 26;
@@ -1157,7 +1178,7 @@ async function serviceOrderPdf(p) {
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
   const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
   let page, y;
-  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 6, width: W, height: 6, color: accent }); y = H - M; };
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
   newPage();
   const ensure = n => { if (y < M + n) newPage(); };
   const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
@@ -1176,8 +1197,8 @@ async function serviceOrderPdf(p) {
     return out;
   };
   const block = (title, text) => { if (!text) return; ensure(40); put(title.toUpperCase(), M, 9, bold, accent); y -= 15; for (const l of wrap(text, W - 2 * M, 10)) { ensure(16); put(l, M); y -= 13; } y -= 10; };
-  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name, label: 'ORDEM DE SERVIÇO' });
-  y = H - 124;
+  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: p.name, label: 'ORDEM DE SERVIÇO', tag: 'PARA SUBCONTRATADO' });
+  y = H - 118;
   y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Para', head: co.name, lines: [co.contact && 'A/C ' + co.contact, co.email, co.phone].filter(Boolean) },
     { title: 'Período', head: `${fmtPt(p.start)} a ${fmtPt(p.end)}`, lines: [`${full.totals.days} dia${full.totals.days > 1 ? 's' : ''}`, p.sub_show_client && p.client && 'Cliente: ' + p.client, 'Emitida em ' + fmtPt(new Date().toISOString().slice(0, 10))].filter(Boolean) });
   block('Local do serviço', p.location);
