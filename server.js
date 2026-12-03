@@ -863,25 +863,33 @@ async function crewSheetPdf(p) {
     for (const a of full.artists) { ensure(16); put(a.name + (a.genre ? ` (${a.genre})` : ''), M); y -= 16; }
   }
 
-  head('Material');
-  ensure(30); bar([['MATERIAL', M], ['QTD.', W - M, true]]); ri = 0;
-  let lastCat = null, lastWh = null;
-  const plines = [...full.lines].sort((a, b) => (a.external - b.external) || a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
-  for (const l of plines) {
-    ensure(34);
-    if (l.warehouse_id !== lastWh) {   // material agrupado por armazém e, dentro dele, por categoria
-      ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 6;
-      page.drawRectangle({ x: M - 8, y: y - 6, width: W - 2 * M + 16, height: 19, color: soft }); put(l.warehouse + (l.external ? ' (fornecedor externo: material a recolher)' : ''), M, 11, bold, navy); y -= 22; ri = 0;
+  head('Material e carga');
+  const cOut = W - M - 120, cQty = W - M - 74, cIn = W - M - 12;
+  const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1, color: white });
+  const sorted = list => [...list].sort((a, b) => a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
+  const internal = full.lines.filter(l => !l.external), external = full.lines.filter(l => l.external);
+  const loadHeader = () => { ensure(30); bar([['MATERIAL', M], ['SAIDA', cOut - 8], ['QTD.', cQty], ['VOLTA', cIn - 18]]); ri = 0; };
+  const drawLines = list => {
+    let lastCat = null, lastWh = null;
+    for (const l of sorted(list)) {
+      ensure(40);
+      if (l.warehouse_id !== lastWh) { ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 4; page.drawRectangle({ x: M - 8, y: y - 6, width: W - 2 * M + 16, height: 19, color: soft }); put(l.warehouse, M, 11, bold, navy); y -= 22; ri = 0; }
+      if (l.cat !== lastCat) { ensure(44); lastCat = l.cat; catLabel(l.cat); ri = 0; }
+      if (ri++ % 2 === 0) band(l.content.length ? 29 : 18, l.content.length ? 18 : 6);
+      box(cOut); box(cIn);
+      put(fit(l.name, cOut - M - 24, 10, bold), M, 10, bold); const q = String(l.qty); put(q, cQty + 14 - font.widthOfTextAtSize(q, 11), 11, bold); y -= 14;
+      if (l.content.length) { put(fit('Caixa, contem: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), cOut - M - 24, 8), M + 8, 8, font, grey); y -= 11; }
+      y -= 5;
     }
-    if (l.cat !== lastCat) {
-      ensure(54); lastCat = l.cat; catLabel(l.cat); ri = 0;
-    }
-    if (ri++ % 2 === 0) band(l.content.length ? 27 : 16, l.content.length ? 16 : 5); put(fit(l.name, W - 2 * M - 50, 10), M); const q = String(l.qty); put(q, W - M - font.widthOfTextAtSize(q, 10), 10); y -= 14;
-    if (l.content.length) { put(fit('Caixa fechada, contém: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), W - 2 * M - 12, 8), M + 8, 8, font, grey); y -= 12; }
-    y -= 4;
-  }
-  if (!full.lines.length) { put('Sem material.', M, 10, font, grey); y -= 18; }
-  y -= 10; ensure(20); put('Documento interno da equipa. Não contém valores.', M, 8, font, grey);
+  };
+  if (internal.length) { loadHeader(); drawLines(internal); } else { put('Sem material do armazem neste projeto.', M, 10, font, grey); y -= 18; }
+  if (external.length) { y -= 8; ensure(60); catLabel('A recolher a fornecedores externos'); loadHeader(); drawLines(external); }
+  const units = internal.reduce((s, l) => s + l.qty, 0);
+  y -= 8; ensure(120); page.drawRectangle({ x: M - 8, y: y - 10, width: W - 2 * M + 16, height: 28, color: accent }); y -= 2;
+  put(`Total: ${internal.length} artigo(s), ${units} unidade(s) do armazem.`, M, 11, bold, white); y -= 44;
+  put('Carregado por: ______________________', M, 10); put('Data/hora: ________________', 300, 10); y -= 28;
+  put('Recebido por: _______________________', M, 10); put('Devolvido em: ______________', 300, 10); y -= 26;
+  put('Documento interno. Não contém valores.', M, 8, font, grey);
   return Buffer.from(await pdf.save());
 }
 
@@ -1087,53 +1095,8 @@ async function sendPortalReminders(cfg) {
   return n;
 }
 
-/* Folha de carga: material do projeto por armazém e categoria, com quadrados para marcar à saída e à volta (caixas mostram o conteúdo). Sem preços. */
-async function loadSheetPdf(p) {
-  const full = fullProject(p), days = daysOf(p);
-  const pdf = await PDFDocument.create();
-  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const W = 595, H = 842, M = 42, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  const th = docTheme(), { navy, accent, tint, stripe, soft, white } = th;
-  let page, y;
-  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: white }); internalChrome(page, { W, H }); y = H - M; };
-  newPage();
-  const ensure = n => { if (y < M + n) newPage(); };
-  const catLabel = s => { y -= 4; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 15, color: accent }); page.drawText(clean(s).toUpperCase(), { x: M + 2, y, size: 9, font: bold, color: accent }); y -= 16; };
-  const bar = (cols) => { page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 20, color: navy }); for (const [t, x, r] of cols) { const w = bold.widthOfTextAtSize(t, 8); page.drawText(t, { x: r ? x - w : x, y: y - 1, size: 8, font: bold, color: white }); } y -= 24; };
-  const band = (h = 16, off = 5) => page.drawRectangle({ x: M - 8, y: y - off, width: W - 2 * M + 16, height: h, color: stripe });
-  let ri = 0;
-  const put = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
-  const fit = (s, w, size, f = font) => { let o = clean(s); while (f.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o; };
-  const box = x => page.drawRectangle({ x, y: y - 2, width: 11, height: 11, borderColor: ink, borderWidth: 1, color: white });
-  const cOut = W - M - 120, cQty = W - M - 74, cIn = W - M - 12;
-  await internalBanner(pdf, page, { M, W, H, font, bold, navy, soft, name: p.name, label: 'FOLHA DE CARGA', tag: 'USO INTERNO' });
-  y = H - 118;
-  y = infoCards(page, y, { M, W, font, bold, th, grey }, { title: 'Evento', head: p.name, lines: [p.location && 'Local: ' + String(p.location).split(/\r?\n/)[0]].filter(Boolean) }, { title: 'Datas', head: `${fmtDate(p.start)} a ${fmtDate(p.end)}`, lines: [`${days} dia${days > 1 ? 's' : ''}`] });
-  const internal = full.lines.filter(l => !l.external), external = full.lines.filter(l => l.external);
-  const sorted = list => [...list].sort((a, b) => a.warehouse.localeCompare(b.warehouse, 'pt') || a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt'));
-  const header = () => { ensure(30); bar([['MATERIAL', M], ['SAIDA', cOut - 8], ['QTD.', cQty], ['VOLTA', cIn - 18]]); ri = 0; };
-  const draw = (list, withBoxes) => {
-    let lastCat = null, lastWh = null;
-    for (const l of sorted(list)) {
-      ensure(40);
-      if (l.warehouse_id !== lastWh) { ensure(70); lastWh = l.warehouse_id; lastCat = null; y -= 4; page.drawRectangle({ x: M - 8, y: y - 6, width: W - 2 * M + 16, height: 19, color: soft }); put(l.warehouse, M, 11, bold, navy); y -= 22; ri = 0; }
-      if (l.cat !== lastCat) { ensure(44); lastCat = l.cat; catLabel(l.cat); ri = 0; }
-      if (ri++ % 2 === 0) band(l.content.length ? 29 : 18, l.content.length ? 18 : 6);
-      if (withBoxes) { box(cOut); box(cIn); }
-      put(fit(l.name, cOut - M - 24, 10, bold), M, 10, bold); const q = String(l.qty); put(q, cQty + 14 - font.widthOfTextAtSize(q, 11), 11, bold); y -= 14;
-      if (l.content.length) { put(fit('Caixa, contem: ' + l.content.map(c => `${c.qty}x ${c.name}`).join(', '), cOut - M - 24, 8), M + 8, 8, font, grey); y -= 11; }
-      y -= 5;
-    }
-  };
-  if (internal.length) { header(); draw(internal, true); } else { put('Sem material do armazem neste projeto.', M, 10, font, grey); y -= 18; }
-  if (external.length) { y -= 8; ensure(60); catLabel('A recolher a fornecedores externos'); draw(external, true); }
-  const units = internal.reduce((s, l) => s + l.qty, 0);
-  y -= 8; ensure(110); page.drawRectangle({ x: M - 8, y: y - 10, width: W - 2 * M + 16, height: 28, color: accent }); y -= 2;
-  put(`Total: ${internal.length} artigo(s), ${units} unidade(s) do armazem.`, M, 11, bold, white); y -= 44;
-  put('Carregado por: ______________________', M, 10); put('Data/hora: ________________', 300, 10); y -= 28;
-  put('Recebido por: _______________________', M, 10); put('Devolvido em: ______________', 300, 10);
-  return Buffer.from(await pdf.save());
-}
+/* A folha de carga faz agora parte da folha de processo (um só ficheiro). */
+const loadSheetPdf = p => crewSheetPdf(p);
 
 /* Pedido de material a outra empresa: o que falta, para que datas e onde. Sem preços nem margens. */
 async function requestPdf(p, ext) {

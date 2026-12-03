@@ -306,8 +306,7 @@ function projectDetail(p) {
     ${S.me.role === 'admin' ? paymentsBlock(p) : ''}
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
-      <a class="btn ghost" href="/api/projects/${p.id}/load-sheet.pdf" target="_blank" rel="noopener">Folha de carga (PDF)</a>
-      <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
+      <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Folha de processo e carga (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
       <button class="btn ghost" data-act="exportMoloni" ${S.settings.inv_connected ? '' : `disabled title="Ligue o programa de faturação em Administração"`}>${p.moloni_export ? 'Exportar de novo para o ' : 'Exportar para o '}${esc(S.settings.inv_name || 'Moloni')}</button>
       ${p.sub_company_id ? `<a class="btn ghost" href="/api/projects/${p.id}/ordem-servico.pdf" target="_blank" rel="noopener">Ordem de serviço: ${esc(p.sub_company_name)} (PDF)</a>` : ''}
