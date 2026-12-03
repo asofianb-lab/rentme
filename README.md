@@ -288,3 +288,7 @@ Em Administração, cada empresa escolhe o programa de faturação e liga-o (Mol
 ## Horários da equipa
 
 Em cada projeto, a secção "Horários" tem o cronograma dia a dia (montagem, ensaio, evento, desmontagem...) e, na equipa, a hora de chamada e de fim de cada colaborador. Tudo aparece na folha de processo (PDF): secção "Horários" e coluna "Chamada" na tabela da equipa.
+
+## Manutenção programada
+
+Em "Avarias e manutenção", os administradores agendam tarefas por material (revisão, teste, limpeza), com periodicidade em dias (0 = uma vez) e próxima data; a equipa marca-as como feitas (notas e custo opcionais), o que regista no histórico e calcula a próxima data. Tarefas em atraso ou a menos de 7 dias aparecem nos avisos e no resumo diário. Na ficha de cada material há o histórico de manutenções e avarias. Não disponível para o perfil de colaborador.

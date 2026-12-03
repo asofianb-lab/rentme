@@ -50,6 +50,7 @@ async function load() {
   }
   await loadChecks(); await loadLoans(); await loadPartners(); S.billing = S.me.role === 'admin' ? await api('GET', '/api/billing').catch(() => null) : null; S.alerts = await api('GET', '/api/alerts').catch(() => []);
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
+  S.maint = S.me.role === 'funcionario' ? [] : await api('GET', '/api/maintenance').catch(() => []);
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists').catch(() => []), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
   await loadWork(); await loadPayroll(); await loadAbsences();
@@ -407,6 +408,7 @@ function viewItemDetail(i, { admin, money, avail, iFrom, iTo, reserved }) {
   <div class="tiles">${total === null ? '' : `<div class="tile"><b>${total}</b><span>Em stock</span></div>`}${i.kind === 'simple' ? `<div class="tile"><b>${i.usable}</b><span>Alugável solto</span></div>` : ''}
     ${money && i.kind !== 'kit' ? `<div class="tile"><b>${reserved(i.id)}</b><span>Reservado (todos os projetos)</span></div>` : ''}${money ? `<div class="tile"><b>${eur(i.price_cents)}</b><span>Preço por dia</span></div>` : ''}</div>
   ${a ? invDetail(i) : ''}
+  ${histBlock(i)}
   <div class="card"><div class="row" style="justify-content:space-between"><h2>Ficha do material</h2>${admin ? (S.iEdit ? '<div class="row"><button class="btn" data-iact="save">Guardar</button><button class="btn ghost" data-iact="cancel">Cancelar</button></div>' : '<button class="btn" data-iact="edit">Editar</button>') : ''}</div>
     <table class="kv" data-idetail="${i.id}"><tbody>
     ${row('Nome', esc(i.name), `<input data-f="name" value="${esc(i.name)}" maxlength="200">`)}
@@ -976,12 +978,34 @@ function renderLogin() {
 
 /* ----- Avarias ----- */
 const sevLabel = { baixa: 'Baixa', media: 'Média', alta: 'Alta (parado)' }, sevCls = { baixa: 'muted', media: 'warn', alta: 'bad' };
+const mDue = d => !d ? '' : d < todayIso() ? 'bad' : d <= new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10) ? 'warn' : 'muted';
+function histBlock(i) {
+  const H = S.hist && S.hist[i.id]; if (!H || (!H.logs.length && !H.faults.length)) return '';
+  const day = d => new Date(d).toLocaleDateString('pt-PT');
+  const rows = [...H.logs.map(l => ({ at: l.done_on, html: `<b>Manutenção:</b> ${esc(l.title)}${l.unit ? ' (peça ' + esc(l.unit) + ')' : ''}${l.notes ? '<br><span class="note">' + esc(l.notes) + '</span>' : ''}<br><span class="note">${esc(l.done_by)}${l.cost_cents ? ' · ' + eur(l.cost_cents) : ''}</span>` })),
+    ...H.faults.map(f => ({ at: f.reported_at.slice(0, 10), html: `<b>Avaria (${esc(f.status)}):</b> ${esc(f.description)}${f.unit ? ' (peça ' + esc(f.unit) + ')' : ''}${f.resolution ? '<br><span class="note">Resolução: ' + esc(f.resolution) + '</span>' : ''}` }))].sort((a, b) => b.at.localeCompare(a.at));
+  return `<div class="card"><h2>Histórico de manutenção e avarias</h2><div class="scroll"><table><tbody>${rows.map(r => `<tr><td style="white-space:nowrap">${day(r.at)}</td><td>${r.html}</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+function maintBlock() {
+  const admin = S.me.role === 'admin', M = S.maint || [], F = S.mForm || {}, items = S.items.filter(i => i.kind !== 'kit');
+  const over = M.filter(m => m.active && m.next_due && m.next_due < todayIso()).length;
+  return `<div class="card" style="margin-top:16px"><h2>Manutenção programada${over ? ` <span class="pill bad">${over} em atraso</span>` : ''}</h2><p class="note">Revisões, testes e limpezas com data prevista. Ao marcar como feita fica no histórico do material e a próxima data é calculada pela periodicidade.</p>
+    <div class="scroll"><table><thead><tr><th>Material</th><th>Tarefa</th><th>Periodicidade</th><th>Próxima</th><th></th></tr></thead><tbody>
+    ${M.map(m => `<tr><td><b>${esc(m.item_name)}</b>${m.unit ? `<br><span class="note">Peça ${esc(m.unit)}</span>` : ''}</td><td>${esc(m.title)}${m.notes ? `<br><span class="note">${esc(m.notes)}</span>` : ''}${m.last_done ? `<br><span class="note">Última: ${new Date(m.last_done + 'T00:00:00Z').toLocaleDateString('pt-PT', { timeZone: 'UTC' })}</span>` : ''}</td>
+      <td>${m.every_days ? 'cada ' + m.every_days + ' dias' : 'uma vez'}</td><td>${m.active && m.next_due ? `<span class="pill ${mDue(m.next_due)}">${new Date(m.next_due + 'T00:00:00Z').toLocaleDateString('pt-PT', { timeZone: 'UTC' })}</span>` : '<span class="note">—</span>'}</td>
+      <td><div class="row">${m.active ? `<button class="btn ghost small" data-act="mDone" data-mid="${m.id}">Marcar como feita</button>` : ''}${admin ? `<button class="btn ghost small danger" data-act="mDel" data-mid="${m.id}">Apagar</button>` : ''}</div></td></tr>`).join('') || '<tr><td colspan="5">Ainda não há tarefas de manutenção.</td></tr>'}</tbody></table></div>
+    ${admin ? `<div class="grid2" style="margin-top:12px"><label class="span2">Material<select id="m-item"><option value="">Escolha o material…</option>${items.map(i => `<option value="${i.id}" ${String(F.item_id) === String(i.id) ? 'selected' : ''}>${esc(i.name)} (${esc(i.cat)})</option>`).join('')}</select></label>
+      <label>Tarefa<input id="m-title" maxlength="120" placeholder="Ex.: Revisão geral, teste de cabos" value="${esc(F.title || '')}"></label><label>Peça (opcional)<input id="m-unit" maxlength="40" value="${esc(F.unit || '')}"></label>
+      <label>Repetir a cada (dias, 0 = uma vez)<input id="m-every" type="number" min="0" max="3650" value="${esc(F.every ?? 180)}"></label><label>Próxima data<input id="m-next" type="date" value="${esc(F.next || '')}"></label></div>
+      <button class="btn" data-act="mAdd">Agendar manutenção</button>` : ''}</div>`;
+}
 function viewFaults() {
   const F = S.fForm, staff = S.me.role !== 'funcionario', admin = S.me.role === 'admin';
   const open = S.faults.filter(f => f.status !== 'resolvida');
   const items = S.items.filter(i => i.kind !== 'kit');
-  return `<div class="head"><div><h1>Avarias</h1><p>Reporte material avariado. Ao ler o QR do artigo, a avaria já fica ligada à peça certa.</p></div></div>
+  return `<div class="head"><div><h1>Avarias e manutenção</h1><p>Reporte material avariado e acompanhe as revisões programadas. Ao ler o QR do artigo, a avaria já fica ligada à peça certa.</p></div></div>
   <div class="tiles"><div class="tile"><b>${open.length}</b><span>Por resolver</span></div><div class="tile"><b>${open.filter(f => f.severity === 'alta').length}</b><span>Graves (parado)</span></div></div>
+  ${staff ? maintBlock() : ''}
   <div class="card"><h2>Reportar avaria</h2><div class="grid2">
     <label class="span2">Material<select id="f-item"><option value="">Escolha o material…</option>${items.map(i => `<option value="${i.id}" ${String(F.item_id) === String(i.id) ? 'selected' : ''}>${esc(i.name)} (${esc(i.cat)})</option>`).join('')}</select></label>
     <label>Unidade / nº da peça (opcional)<input id="f-unit" value="${esc(F.unit)}" maxlength="40" placeholder="ex.: 3 ou número de série"></label>
@@ -1245,6 +1269,9 @@ document.addEventListener('click', e => {
     addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
     addSched: () => act(async () => { const b = { day: $('#sc-day').value, start_time: $('#sc-start').value, end_time: $('#sc-end').value, label: $('#sc-label').value }; S.schF = { day: b.day, start: b.start_time, end: b.end_time }; await api('POST', `/api/projects/${pid}/schedule`, b); }),
     delSched: () => act(() => api('DELETE', `/api/projects/${pid}/schedule/${t.dataset.sid}`)),
+    mAdd: () => act(async () => { const b = { item_id: +$('#m-item').value || 0, title: $('#m-title').value, unit: $('#m-unit').value, every_days: parseInt($('#m-every').value, 10) || 0, next_due: $('#m-next').value || null }; S.mForm = { item_id: b.item_id, every: b.every_days }; await api('POST', '/api/maintenance', b); S.mForm = { every: b.every_days }; }),
+    mDone: () => { const n = prompt('Notas (opcional): o que foi feito?', ''); if (n === null) return; const c = prompt('Custo em € (opcional):', ''); if (c === null) return; act(() => api('POST', `/api/maintenance/${t.dataset.mid}/done`, { notes: n, cost_cents: Math.round((parseFloat(String(c).replace(',', '.')) || 0) * 100) })); },
+    mDel: () => { if (confirm('Apagar esta tarefa? O histórico já registado mantém-se.')) act(() => api('DELETE', `/api/maintenance/${t.dataset.mid}`)); },
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
     keyGen: () => { if (S.apk?.has_key && !confirm('Gerar uma nova chave? A atual deixa de funcionar.')) return; return act(async () => { const r = await api('POST', '/api/apikey'); S.newKey = r.key; }); },
     keyRevoke: () => { if (confirm('Revogar a chave de API? As integrações que a usam deixam de funcionar.')) act(async () => { await api('DELETE', '/api/apikey'); S.newKey = ''; }); },
@@ -1283,6 +1310,7 @@ document.addEventListener('click', e => {
   const r = e.target.closest?.('tr[data-item]'); if (!r || S.view !== 'inventario' || S.invSel) return;
   if (e.target.closest('input,select,textarea,button,a,label')) return;
   S.invSel = +r.dataset.item; S.iEdit = false; render(); window.scrollTo(0, 0);
+  if (S.me.role !== 'funcionario') api('GET', `/api/maintenance/history?item=${S.invSel}`).then(h => { (S.hist = S.hist || {})[S.invSel] = h; render(); }).catch(() => {});
 });
 document.addEventListener('keydown', e => {
   const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj],[data-sshow],[data-sproj]');

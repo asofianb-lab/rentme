@@ -342,6 +342,8 @@ function initSchema2() {
 db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS webhooks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, secret TEXT NOT NULL, events TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT, last_status TEXT NOT NULL DEFAULT '', last_event TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS project_schedule(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, day TEXT NOT NULL, start_time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', label TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, every_days INTEGER NOT NULL DEFAULT 0, next_due TEXT, last_done TEXT, notes TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS maintenance_log(id INTEGER PRIMARY KEY, maintenance_id INTEGER REFERENCES maintenance(id) ON DELETE SET NULL, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, unit TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, done_on TEXT NOT NULL, done_by TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', cost_cents INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
   km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
 }
@@ -2049,6 +2051,41 @@ async function api(req, res, url) {
     } catch (e) { if (e instanceof MoloniError) throw new HttpError(400, e.message); throw e; }
   }
 
+  if (parts[0] === 'maintenance') {   // manutenção programada por equipamento (ver: equipa; criar/editar/apagar: administradores)
+    staff();
+    const id = +parts[1], today = new Date().toISOString().slice(0, 10);
+    const plus = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+    const list = () => db.prepare('SELECT m.*, i.name AS item_name FROM maintenance m JOIN items i ON i.id=m.item_id ORDER BY m.active DESC, COALESCE(m.next_due, \'9999\'), m.id').all().map(r => ({ ...r }));
+    if (method === 'GET' && parts[1] === 'history') {   // histórico de um artigo: revisões feitas + avarias
+      const item = +url.searchParams.get('item'); need(int(item, 1), 'Artigo inválido.');
+      return send(res, 200, {
+        logs: db.prepare('SELECT id, unit, title, done_on, done_by, notes, cost_cents FROM maintenance_log WHERE item_id=? ORDER BY done_on DESC, id DESC LIMIT 100').all(item).map(r => ({ ...r })),
+        faults: db.prepare('SELECT id, unit, description, severity, status, reporter, reported_at, resolved_at, resolution FROM faults WHERE item_id=? ORDER BY reported_at DESC LIMIT 100').all(item).map(r => ({ ...r })) });
+    }
+    if (method === 'GET' && !id) return send(res, 200, list());
+    const chk = b => {
+      need(int(b.item_id, 1) && db.prepare('SELECT 1 FROM items WHERE id=?').get(b.item_id), 'Escolha o material.');
+      need(str(b.title, 120), 'Indique a tarefa (ex.: Revisão geral).'); need(typeof (b.unit ?? '') === 'string' && (b.unit ?? '').length <= 40, 'Peça inválida.');
+      need(int(b.every_days, 0, 3650), 'A periodicidade deve estar entre 0 e 3650 dias.'); need(b.next_due === null || b.next_due === undefined || b.next_due === '' || isDate(b.next_due), 'Data inválida.');
+      need(typeof (b.notes ?? '') === 'string' && (b.notes ?? '').length <= 1000, 'Notas demasiado longas.');
+    };
+    if (method === 'POST' && !id) {
+      admin(); chk(body); need(db.prepare('SELECT COUNT(*) n FROM maintenance').get().n < 2000, 'Há tarefas a mais.');
+      db.prepare('INSERT INTO maintenance(item_id,unit,title,every_days,next_due,notes,created_at) VALUES(?,?,?,?,?,?,?)').run(body.item_id, String(body.unit ?? '').trim(), body.title.trim(), body.every_days, body.next_due || null, String(body.notes ?? '').trim(), new Date().toISOString());
+      return send(res, 201, list());
+    }
+    const m = id && db.prepare('SELECT * FROM maintenance WHERE id=?').get(id); if (!m) throw new HttpError(404, 'Tarefa não encontrada.');
+    if (parts[2] === 'done' && method === 'POST') {   // marcar como feita: regista no histórico e agenda a próxima
+      const on = body.done_on || today; need(isDate(on) && on <= today, 'Data inválida.'); need(typeof (body.notes ?? '') === 'string' && (body.notes ?? '').length <= 1000, 'Notas demasiado longas.'); need(int(body.cost_cents ?? 0, 0, 1e9), 'Custo inválido.');
+      db.prepare('INSERT INTO maintenance_log(maintenance_id,item_id,unit,title,done_on,done_by,notes,cost_cents) VALUES(?,?,?,?,?,?,?,?)').run(m.id, m.item_id, m.unit, m.title, on, me.name, String(body.notes ?? '').trim(), body.cost_cents ?? 0);
+      db.prepare('UPDATE maintenance SET last_done=?, next_due=?, active=? WHERE id=?').run(on, m.every_days > 0 ? plus(on, m.every_days) : null, m.every_days > 0 ? 1 : 0, m.id);
+      return send(res, 200, list());
+    }
+    admin();
+    if (method === 'PUT') { const n = { ...m, ...body }; chk(n); db.prepare('UPDATE maintenance SET item_id=?, unit=?, title=?, every_days=?, next_due=?, notes=?, active=? WHERE id=?').run(n.item_id, String(n.unit ?? '').trim(), n.title.trim(), n.every_days, n.next_due || null, String(n.notes ?? '').trim(), body.active === undefined ? m.active : (body.active ? 1 : 0), id); return send(res, 200, list()); }
+    if (method === 'DELETE') { db.prepare('DELETE FROM maintenance WHERE id=?').run(id); return send(res, 200, list()); }
+  }
+
   if (parts[0] === 'faults') {
     if (method === 'GET') {
       const all = url.searchParams.get('all') === '1';
@@ -3349,6 +3386,8 @@ function alertsOf(role) {
   }
   const lo = db.prepare('SELECT COUNT(*) n FROM loans WHERE returned_qty<qty AND due_on IS NOT NULL AND due_on<?').get(today).n;
   if (lo) out.push({ level: 'warn', view: 'emprestimos', text: `${lo} saída(s) avulsa(s) com devolução em atraso.` });
+  if (role !== 'funcionario') for (const m of db.prepare("SELECT m.title, m.unit, m.next_due, i.name FROM maintenance m JOIN items i ON i.id=m.item_id WHERE m.active=1 AND m.next_due IS NOT NULL AND m.next_due<=? ORDER BY m.next_due LIMIT 8").all(plus(7)))
+    out.push({ level: m.next_due < today ? 'warn' : 'info', view: 'avarias', text: `${m.next_due < today ? 'Manutenção em atraso' : 'Manutenção a chegar'}: ${m.title} de "${m.name}"${m.unit ? ' (peça ' + m.unit + ')' : ''}, ${m.next_due < today ? 'devia ter sido feita em' : 'prevista para'} ${fmtDate(m.next_due)}.` });
   const fa = db.prepare("SELECT COUNT(*) n FROM faults WHERE status<>'resolvida' AND severity='alta'").get().n;
   if (fa) out.push({ level: 'warn', view: 'avarias', text: `${fa} avaria(s) graves por resolver.` });
   return out;
