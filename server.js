@@ -509,13 +509,18 @@ function totalsOf(p, lines, arts, crew, trips = [], companyCosts = [], exp = { r
     eq_cost: eqCost, ext_cost: extCost, eq_profit: eqProfit, commission, crew_cost: crewCost, crew_profit: crewProfit, trip_rev: tripRev, trip_cost: tripCost, exp_rev: exp.rev, exp_cost: exp.cost, bonus_cost: exp.bonus || 0, trip_profit: tripProfit, subcontracted: !!p.sub_company_id, sub_cost: p.sub_company_id ? p.sub_cost_cents : 0, profit,
     profit_est: profit + exp.cost - exp.rev, base_est: base - exp.rev, margin_pct: base ? Math.round(profit / base * 1000) / 10 : 0 };
 }
+function crewSig(pid, emp) {
+    const p = db.prepare('SELECT start, end, status, location, lodging, meals FROM projects WHERE id=?').get(pid), pe = db.prepare('SELECT role, vehicle, call_time, end_time FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp);
+    const sch = db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(pid);
+    return crypto.createHash('sha256').update(JSON.stringify([p, pe, sch])).digest('hex').slice(0, 16);
+  }
 function fullProject(p) {
   const cp = categoryPaths();
   const lines = db.prepare(`SELECT l.item_id, l.warehouse_id, w.name AS warehouse, w.external, l.qty, l.cost_override, (SELECT s.qty FROM item_stock s WHERE s.item_id=l.item_id AND s.warehouse_id=l.warehouse_id AND w.external=1) AS ext_listed, i.name, i.category_id, i.price_cents, CASE WHEN w.external=1 THEN 0 ELSE i.cost_cents END AS cost_cents, i.cost_cents AS item_cost_cents, i.kind, i.day_rule, i.day_extra FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id WHERE l.project_id=?`).all(p.id)
     .map(l => { const factor = factorOf(l, daysOf(p)); return { ...l, external: !!l.external, cat: cp.path(l.category_id), factor, rule_applied: l.day_rule !== '', line_total: Math.round(l.qty * l.price_cents * factor), content: l.kind === 'case' ? contentOf(l.item_id) : [] }; })
     .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt') || a.warehouse.localeCompare(b.warehouse, 'pt'));
   const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
-  const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, e.phone, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(c => ({ ...c }));
+  const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, e.phone, pe.ack_at, pe.ack_sig, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(({ ack_sig, ack_at, ...c }) => ({ ...c, acked_at: ack_at || null, changed: !!ack_at && ack_sig !== crewSig(p.id, c.employee_id) }));
   const schedule = db.prepare('SELECT id, day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(p.id).map(r => ({ ...r }));
   /* aviso (não bloqueia): o mesmo colaborador noutro projeto ativo com datas sobrepostas */
   const crewConflicts = p.status === 'Cancelado' ? [] : crew.flatMap(c => db.prepare(`SELECT o.name AS project FROM project_employees x JOIN projects o ON o.id=x.project_id
@@ -2657,11 +2662,6 @@ async function api(req, res, url) {
     return sendFile(res, f);
   }
   /* Agenda do colaborador: só o que a equipa precisa de saber (sem valores). A "assinatura" resume local, datas, horários e chamada; se mudar depois de confirmada, o colaborador vê "alterado". */
-  const crewSig = (pid, emp) => {
-    const p = db.prepare('SELECT start, end, status, location, lodging, meals FROM projects WHERE id=?').get(pid), pe = db.prepare('SELECT role, vehicle, call_time, end_time FROM project_employees WHERE project_id=? AND employee_id=?').get(pid, emp);
-    const sch = db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(pid);
-    return crypto.createHash('sha256').update(JSON.stringify([p, pe, sch])).digest('hex').slice(0, 16);
-  };
   const myEmp = () => me.role === 'funcionario' ? (db.prepare('SELECT employee_id FROM users WHERE id=?').get(me.id)?.employee_id || null) : null;
   const myCrewInfo = (pid, emp) => {
     const pe = db.prepare('SELECT COALESCE(NULLIF(pe.role,\'\'), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, pe.ack_at, pe.ack_sig FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? AND pe.employee_id=?').get(pid, emp);

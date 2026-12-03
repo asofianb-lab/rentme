@@ -240,7 +240,7 @@ function projectDetail(p) {
       <button class="btn ghost" data-act="addProjArtist" ${S.artists.length > p.artists.length ? '' : 'disabled'}>Adicionar artista</button></div>
     <h2 style="margin:18px 0 8px;font-size:16px">Equipa</h2>
     <div class="scroll"><table><thead><tr><th>Colaborador</th><th class="n">Dias</th><th class="n">Cobrado/dia</th><th class="n">Pago/dia</th><th class="n">Ao cliente</th><th class="n">Ganho</th><th></th></tr></thead><tbody>
-    ${p.crew.map(c => `<tr><td>${esc(c.name)}${clashNote(c.employee_id, p)}
+    ${p.crew.map(c => `<tr><td>${esc(c.name)}${clashNote(c.employee_id, p)} ${c.changed ? '<span class="pill warn" title="A escala mudou depois de confirmada">Alterado, a reconfirmar</span>' : c.acked_at ? `<span class="pill good" title="Confirmou em ${esc(new Date(c.acked_at).toLocaleString('pt-PT'))}">Viu a escala ✓</span>` : '<span class="pill muted">Ainda não confirmou</span>'}
         <input class="wide" value="${esc(c.role)}" data-crew="role" data-eid="${c.employee_id}" placeholder="Função no projeto" aria-label="Função de ${esc(c.name)} neste projeto">
         <input class="wide" value="${esc(c.vehicle)}" data-crew="vehicle" data-eid="${c.employee_id}" placeholder="Viatura" aria-label="Viatura de ${esc(c.name)}">
         <span class="note">Chamada</span> <input type="time" value="${esc(c.call_time || '')}" data-crew="call_time" data-eid="${c.employee_id}" aria-label="Hora de chamada de ${esc(c.name)}"> <span class="note">até</span> <input type="time" value="${esc(c.end_time || '')}" data-crew="end_time" data-eid="${c.employee_id}" aria-label="Hora de fim de ${esc(c.name)}"></td>
