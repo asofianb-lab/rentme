@@ -129,6 +129,7 @@ function render() {
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal" class="${S.menuOpen ? 'open' : ''}">
     <div class="mbar"><span>Rentcase<small>${esc(S.me.company || '')}</small></span><span class="mact"><button data-act="scan" aria-label="Ler QR code" title="Ler QR code"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 11h3V8H8zM13 8h3v3h-3zM8 13h3v3H8zM13 13h1.5M16 13v3M13 16h1"/></svg></button><button data-act="menu" aria-label="${S.menuOpen ? 'Fechar menu' : 'Abrir menu'}" aria-expanded="${!!S.menuOpen}">${S.menuOpen ? '✕' : '☰'}</button></span></div>
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>Rentcase<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
+    ${S.me.role !== 'funcionario' ? `<div class="gsearch" style="padding:0 12px 8px"><input id="gsearch" type="search" placeholder="Pesquisar (Ctrl+K)" autocomplete="off" aria-label="Pesquisa global" value="${esc(S.gq)}" style="width:100%"><div id="gres" style="max-height:50vh;overflow:auto">${gResults()}</div></div>` : ''}
     ${groups.map(([g, list]) => `<div class="navgrp">${g}</div>` + list.map(([k, l]) => `<button data-nav="${k}" ${k === S.view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k === 'inventario' && S.me.role === 'funcionario' ? 'inventario' : k]}</svg><span>${l}</span>${k === 'projetos' && nc ? `<span class="badge" title="Conflitos de stock">${nc}</span>` : ''}${k === 'projetos' && S.me.role === 'funcionario' && myAgendaTodo() ? `<span class="badge" title="Escalas por confirmar ou alteradas">${myAgendaTodo()}</span>` : ''}${k === 'parceiros' && ptPending() ? `<span class="badge" title="Por responder">${ptPending()}</span>` : ''}${k === 'avarias' && nf ? `<span class="badge" title="Avarias por resolver">${nf}</span>` : ''}${(k === 'despesas' || k === 'recibos') && S.me.role === 'admin' && pendingBy(k) ? `<span class="badge" title="Por tratar">${pendingBy(k)}</span>` : ''}</button>`).join('')).join('')}
     <div class="who"><button data-act="theme" class="btn ghost small">${THEME === 'dark' ? 'Tema claro' : 'Tema escuro'}</button><button data-act="changePw" class="btn ghost small">Alterar palavra-passe</button><button data-act="logout" class="btn ghost small">Terminar sessão</button></div></nav>
     <main>${view}</main></div>`;
@@ -171,7 +172,7 @@ function tplCard() {
 /* Avisos à equipa por WhatsApp ou SMS: a mensagem vai escrita; quem envia só carrega num botão (abre a app do telemóvel). O WhatsApp automático exigiria a API paga da Meta. */
 const waPhone = ph => { let d = String(ph || '').replace(/[^\d+]/g, ''); if (d.startsWith('+')) return d.slice(1); if (d.startsWith('00')) return d.slice(2); return /^[29]\d{8}$/.test(d) ? '351' + d : d; };
 function crewMsg(p, c) {
-  const first = String(c.name).split(' ')[0], dt = p.start === p.end ? fmtDate(p.start) : fmtDate(p.start) + ' a ' + fmtDate(p.end);
+  const first = String(c.name).split(' ')[0], dt = p.start === p.end ? fmt(p.start) : fmt(p.start) + " a " + fmt(p.end);
   return `Olá ${first}! ${c.changed ? 'ALTERAÇÃO na escala' : 'Escala'}: ${p.name}, ${dt}${c.call_time ? ', chamada às ' + c.call_time : ''}${p.location ? ', local: ' + String(p.location).split(/\r?\n/)[0] : ''}${c.vehicle ? ', viatura ' + c.vehicle : ''}. Confirma na app: ${location.origin}`;
 }
 function crewNoticeCard(p) {
@@ -181,6 +182,33 @@ function crewNoticeCard(p) {
       <td>${c.changed ? '<span class="pill warn">Alterado</span>' : c.acked_at ? '<span class="pill good">Viu ✓</span>' : '<span class="pill muted">Por confirmar</span>'}</td>
       <td class="row">${ph ? `<a class="btn small" href="https://wa.me/${ph}?text=${encodeURIComponent(m)}" target="_blank" rel="noopener">WhatsApp</a><a class="btn ghost small" href="sms:+${ph}?&body=${encodeURIComponent(m)}">SMS</a>` : '<span class="note">Falta o telefone na ficha</span>'}<button class="btn ghost small" data-act="copyMsg" data-eid="${c.employee_id}">Copiar</button></td></tr>`; }).join('')}</tbody></table></div></div>`;
 }
+/* Pesquisa global (Ctrl+K): projetos, clientes, artigos, colaboradores, artistas e fornecedores já carregados. */
+S.gq = '';
+const gNorm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function gResults() {
+  const q = gNorm(S.gq).trim(); if (q.length < 2) return '';
+  const hit = (...f) => gNorm(f.join(' ')).includes(q), top = (arr, n = 5) => arr.slice(0, n);
+  const groups = [
+    ['Projetos', 'p', top(S.projects.filter(p => hit(p.name, p.client, p.location)).map(p => [p.id, p.name, `${p.start} · ${p.status}`]))],
+    ['Clientes', 'c', top(S.clients.filter(c => hit(c.name, c.vat, c.contact, c.email, c.phone)).map(c => [c.id, c.name, c.vat || c.email || '']))],
+    ['Material', 'i', top(S.items.filter(i => hit(i.name, i.cat)).map(i => [i.id, i.name, i.cat]))],
+    ['Colaboradores', 'e', top(S.employees.filter(e => hit(e.name, e.role, e.phone)).map(e => [e.id, e.name, e.role || '']))],
+    ['Artistas', 'a', top(S.artists.filter(x => hit(x.name, x.genre)).map(x => [x.id, x.name, x.genre || '']))],
+    ['Fornecedores', 's', top(extWh().filter(w => hit(w.name, w.vat, w.contact)).map(w => [w.id, w.name, w.contact || '']))],
+  ].filter(g => g[2].length);
+  if (!groups.length) return '<p class="note" style="padding:6px 12px">Sem resultados.</p>';
+  return groups.map(([t, k, rows]) => `<div class="navgrp">${t}</div>${rows.map(([id, n, sub]) => `<button data-gs="${k}:${id}"><span>${esc(n)}<small style="display:block;opacity:.65">${esc(sub)}</small></span></button>`).join('')}`).join('');
+}
+function gGo(k, id) {
+  const m = { p: ['projetos', 'sel'], c: ['clientes', 'cSel'], i: ['inventario', 'invSel'], e: ['funcionarios', 'eSel'], a: ['artistas', 'aSel'], s: ['fornecedores', 'sSel'] }[k];
+  if (!m) return; S.view = m[0]; S[m[1]] = id; S.gq = ''; S.menuOpen = false; render(); window.scrollTo(0, 0);
+}
+document.addEventListener('input', e => { if (e.target.id === 'gsearch') { S.gq = e.target.value; const r = $('#gres'); if (r) r.innerHTML = gResults(); } });
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-gs]'); if (b) { const [k, id] = b.dataset.gs.split(':'); gGo(k, +id); } });
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && S.me && S.me.role !== 'funcionario') { e.preventDefault(); S.menuOpen = true; render(); $('#gsearch')?.focus(); }
+  if (e.key === 'Escape' && e.target.id === 'gsearch') { S.gq = ''; e.target.value = ''; const r = $('#gres'); if (r) r.innerHTML = ''; }
+});
 const onbKey = () => 'onb_' + (S.me?.slug || '');
 function onbDismissed() { try { return localStorage.getItem(onbKey()) === '1'; } catch { return false; } }
 function onboardingCard() {   // primeiros passos para administradores: some sozinho quando tudo estiver feito, ou ao dispensar
