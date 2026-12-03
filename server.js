@@ -3689,7 +3689,7 @@ function zipOf(files) {   // files: [{ name, data: Buffer }]
   return Buffer.concat([...parts, cd, end]);
 }
 const EXPORT_SKIP_TABLES = new Set(['sessions', 'settings', 'webhooks', 'company_logo', 'alert_dismissals', 'sqlite_sequence', 'project_templates']);
-const EXPORT_SKIP_COLS = /(^pw$|password|secret|token|hash|^data$|^png$|image|signature_png|clauses_hash)/i;
+const EXPORT_SKIP_COLS = /((^|_)pw($|_)|password|secret|token|hash|^data$|^png$|image|signature_png|clauses_hash)/i;
 function exportAllZip(d, companyName) {
   const csv = v => { const x = v === null || v === undefined ? '' : String(v); return /[;"\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
   const files = [], summary = [];
