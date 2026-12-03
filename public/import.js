@@ -20,7 +20,7 @@ const IMP_ALIAS = {
   funcao: 'funcao role cargo jobtitle position',
 };
 const impNorm = s => String(s ?? '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z]/g, '');
-S.imp = null;
+S.imp = null; S.impCheck = null;
 
 function csvRows(txt) {
   txt = txt.replace(/^﻿/, ''); const first = txt.split(/\r?\n/)[0] || '', sep = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : (first.includes('\t') ? '\t' : ',');
@@ -98,13 +98,16 @@ function importCard() {
     ${I ? `<p style="margin:12px 0 6px"><b>${esc(I.name)}</b>: ${I.rows.length - 1} linha(s). Confirme a correspondência das colunas:</p>
       <div class="grid2">${fields.map(([k, label, req]) => `<label>${esc(label)}${req ? ' *' : ''}<select data-imp-map="${k}"><option value="">— não importar —</option>${I.rows[0].map((h, i) => `<option value="${i}" ${String(I.map[k]) === String(i) ? 'selected' : ''}>${esc(String(h) || 'Coluna ' + (i + 1))}</option>`).join('')}</select></label>`).join('')}</div>
       ${prev.length ? `<div class="scroll" style="margin-top:10px"><table><thead><tr>${fields.filter(f => I.map[f[0]] !== undefined && I.map[f[0]] !== '').map(f => `<th>${esc(f[1].replace(/ \(.*/, ''))}</th>`).join('')}</tr></thead><tbody>${prev.map(o => `<tr>${fields.filter(f => I.map[f[0]] !== undefined && I.map[f[0]] !== '').map(([k]) => `<td>${esc(o[k] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="note">Pré-visualização das primeiras linhas.</p>` : ''}
-      <div class="row" style="margin-top:10px"><button class="btn" data-imp="go" ${okMap ? '' : 'disabled'}>Importar ${I.rows.length - 1} linha(s)</button><button class="btn ghost" data-imp="cancel">Cancelar</button></div>${okMap ? '' : '<p class="note bad">Escolha a coluna do nome.</p>'}` : ''}
-    ${S.impResult ? `<div class="ok" style="margin-top:10px">${S.impResult.created} importado(s)${S.impResult.skipped_total ? `, ${S.impResult.skipped_total} ignorado(s)` : ''}.${S.impResult.skipped.length ? `<br><span class="note">${S.impResult.skipped.map(esc).join('<br>')}</span>` : ''}</div>` : ''}</div>`;
+      <label style="display:block;margin-top:10px"><input type="checkbox" id="imp-update" ${I.update ? 'checked' : ''}> Atualizar os que já existem (pelo nome; só preenche o que vier no ficheiro e não mexe no stock)</label>
+      ${S.impCheck ? `<div class="${S.impCheck.skipped_total ? 'card' : 'ok'}" style="margin-top:10px"><b>Verificação (nada foi gravado ainda):</b> ${S.impCheck.created} novo(s)${S.impCheck.updated ? `, ${S.impCheck.updated} a atualizar` : ''}${S.impCheck.skipped_total ? `, ${S.impCheck.skipped_total} ignorado(s)` : ''}.${S.impCheck.skipped.length ? `<br><span class="note">${S.impCheck.skipped.slice(0, 10).map(esc).join('<br>')}${S.impCheck.skipped_total > 10 ? '<br>…' : ''}</span>` : ''}</div>` : ''}
+      <div class="row" style="margin-top:10px"><button class="btn ghost" data-imp="check" ${okMap ? '' : 'disabled'}>Verificar antes de importar</button><button class="btn" data-imp="go" ${okMap ? '' : 'disabled'}>Importar ${I.rows.length - 1} linha(s)</button><button class="btn ghost" data-imp="cancel">Cancelar</button></div>${okMap ? '' : '<p class="note bad">Escolha a coluna do nome.</p>'}` : ''}
+    ${S.impResult ? `<div class="ok" style="margin-top:10px">${S.impResult.created} importado(s)${S.impResult.updated ? `, ${S.impResult.updated} atualizado(s)` : ''}${S.impResult.skipped_total ? `, ${S.impResult.skipped_total} ignorado(s)` : ''}.${S.impResult.skipped.length ? `<br><span class="note">${S.impResult.skipped.map(esc).join('<br>')}</span>` : ''}</div>` : ''}</div>`;
 }
 document.addEventListener('change', async e => {
   const el = e.target;
-  if (el.id === 'imp-kind') { S.impKind = el.value; if (S.imp) { S.imp.kind = el.value; S.imp.map = impAutoMap(el.value, S.imp.rows[0]); } return render(); }
-  if (el.dataset?.impMap) { S.imp.map[el.dataset.impMap] = el.value === '' ? '' : +el.value; return render(); }
+  if (el.id === 'imp-update') { S.imp.update = el.checked; S.impCheck = null; return render(); }
+  if (el.id === 'imp-kind') { S.impCheck = null; S.impKind = el.value; if (S.imp) { S.imp.kind = el.value; S.imp.map = impAutoMap(el.value, S.imp.rows[0]); } return render(); }
+  if (el.dataset?.impMap) { S.impCheck = null; S.imp.map[el.dataset.impMap] = el.value === '' ? '' : +el.value; return render(); }
   if (el.id === 'imp-file' && el.files[0]) {
     const f = el.files[0];
     try {
@@ -112,18 +115,19 @@ document.addEventListener('change', async e => {
       if (rows.length < 2) throw new Error('O ficheiro precisa de cabeçalho e pelo menos uma linha.');
       if (rows.length - 1 > 2000) throw new Error('Máximo de 2000 linhas por importação. Divida o ficheiro.');
       const kind = $('#imp-kind').value; S.impResult = null;
-      S.imp = { kind, name: f.name, rows, map: impAutoMap(kind, rows[0]) }; render();
+      S.impCheck = null; S.imp = { kind, name: f.name, rows, map: impAutoMap(kind, rows[0]), update: false }; render();
     } catch (err) { toast(err.message || 'Não foi possível ler o ficheiro.'); }
   }
 });
 document.addEventListener('click', e => {
   const b = e.target.closest?.('[data-imp]'); if (!b) return;
-  if (b.dataset.imp === 'cancel') { S.imp = null; return render(); }
+  if (b.dataset.imp === 'cancel') { S.imp = null; S.impCheck = null; return render(); }
+  if (b.dataset.imp === 'check') return act(async () => { S.impCheck = await api('POST', '/api/import/' + S.imp.kind, { rows: impObjects(), update: !!S.imp.update, dry: true }); });
   if (b.dataset.imp === 'template') {
     const kind = $('#imp-kind').value, head = IMP_FIELDS[kind].map(f => f[1].replace(/ \(.*/, '')).join(';');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + head + '\n'], { type: 'text/csv' })); a.download = `modelo-${kind}.csv`; a.click(); return;
   }
   if (b.dataset.imp === 'go') act(async () => {
-    const kind = S.imp.kind; S.impResult = await api('POST', '/api/import/' + kind, { rows: impObjects() }); S.imp = null; toast('Importação concluída.');
+    const kind = S.imp.kind; S.impResult = await api('POST', '/api/import/' + kind, { rows: impObjects(), update: !!S.imp.update }); S.imp = null; S.impCheck = null; toast('Importação concluída.');
   });
 });

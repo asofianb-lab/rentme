@@ -1860,29 +1860,36 @@ async function api(req, res, url) {
     admin();
     need(Array.isArray(body.rows) && body.rows.length > 0 && body.rows.length <= 2000, 'O ficheiro tem de ter entre 1 e 2000 linhas.');
     const S_ = (r, k, n = 200) => String(r[k] ?? '').trim().slice(0, n), num = v => { const x = parseFloat(String(v ?? '').replace(/[€\s]/g, '').replace(',', '.')); return Number.isFinite(x) && x >= 0 ? Math.round(x * 100) : 0; };
-    let created = 0; const skipped = [], kind = parts[1];
+    let created = 0, updated = 0; const skipped = [], kind = parts[1], upd = body.update === true, dry = body.dry === true;
+    class DryRun extends Error { }
+    const ne = v => v === '' ? null : v;
     need(['clientes', 'fornecedores', 'inventario', 'colaboradores'].includes(kind), 'Tipo de importação inválido.');
-    mutate(0, () => {
+    try { mutate(0, () => {
       body.rows.forEach((r, n) => {
         const name = S_(r, 'nome', 120); const line = n + 2;
         if (!name) { skipped.push(`Linha ${line}: sem nome.`); return; }
         if (kind === 'clientes') {
-          if (db.prepare('SELECT 1 FROM clients WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const ex = db.prepare('SELECT id FROM clients WHERE name=? COLLATE NOCASE').get(name);
           const email = S_(r, 'email'); if (email && !EMAIL_RE.test(email)) { skipped.push(`Linha ${line}: email inválido.`); return; }
+          if (ex) { if (!upd) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; } db.prepare('UPDATE clients SET vat=COALESCE(?,vat), address=COALESCE(?,address), contact=COALESCE(?,contact), email=COALESCE(?,email), phone=COALESCE(?,phone), notes=COALESCE(?,notes) WHERE id=?').run(ne(S_(r, 'nif', 30)), ne(S_(r, 'morada', 300)), ne(S_(r, 'contacto')), ne(email), ne(S_(r, 'telefone', 40)), ne(S_(r, 'notas', 1000)), ex.id); updated++; return; }
           db.prepare('INSERT INTO clients(name,vat,address,contact,email,phone,notes) VALUES(?,?,?,?,?,?,?)').run(name, S_(r, 'nif', 30), S_(r, 'morada', 300), S_(r, 'contacto'), email, S_(r, 'telefone', 40), S_(r, 'notas', 1000));
         } else if (kind === 'colaboradores') {
-          if (db.prepare('SELECT 1 FROM employees WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const ex = db.prepare('SELECT id FROM employees WHERE name=? COLLATE NOCASE').get(name);
           const email = S_(r, 'email'); if (email && !EMAIL_RE.test(email)) { skipped.push(`Linha ${line}: email inválido.`); return; }
+          if (ex) { if (!upd) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; } db.prepare('UPDATE employees SET role=COALESCE(?,role), phone=COALESCE(?,phone), email=COALESCE(?,email), cost_day_cents=CASE WHEN ?>0 THEN ? ELSE cost_day_cents END, rate_day_cents=CASE WHEN ?>0 THEN ? ELSE rate_day_cents END WHERE id=?').run(ne(S_(r, 'funcao')), ne(S_(r, 'telefone', 40)), ne(email), num(r.custo), num(r.custo), num(r.preco), num(r.preco), ex.id); updated++; return; }
           let cat = null; const cn = S_(r, 'categoria', 60);
           if (cn) { const f = db.prepare('SELECT id FROM employee_categories WHERE name=? COLLATE NOCASE').get(cn); cat = f ? f.id : Number(db.prepare('INSERT INTO employee_categories(name) VALUES(?)').run(cn).lastInsertRowid); }
           const cc = db.prepare('SELECT cost_day_cents, rate_day_cents FROM employee_categories WHERE id=?').get(cat ?? -1);
           db.prepare('INSERT INTO employees(name,role,phone,email,cost_day_cents,rate_day_cents,category_id) VALUES(?,?,?,?,?,?,?)').run(name, S_(r, 'funcao'), S_(r, 'telefone', 40), email, num(r.custo) || cc?.cost_day_cents || 0, num(r.preco) || cc?.rate_day_cents || 0, cat);
         } else if (kind === 'fornecedores') {
-          if (db.prepare('SELECT 1 FROM warehouses WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const ex = db.prepare('SELECT id FROM warehouses WHERE name=? COLLATE NOCASE AND external=1').get(name);
+          if (ex) { if (!upd) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; } db.prepare('UPDATE warehouses SET contact=COALESCE(?,contact), email=COALESCE(?,email), phone=COALESCE(?,phone), address=COALESCE(?,address), vat=COALESCE(?,vat), notes=COALESCE(?,notes) WHERE id=?').run(ne(S_(r, 'contacto')), ne(S_(r, 'email')), ne(S_(r, 'telefone', 40)), ne(S_(r, 'morada', 500)), ne(S_(r, 'nif', 30)), ne(S_(r, 'notas', 1000)), ex.id); updated++; return; }
+          if (db.prepare('SELECT 1 FROM warehouses WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe (armazém próprio).`); return; }
           const id = Number(db.prepare('INSERT INTO warehouses(name,external,contact,email,phone,address) VALUES(?,1,?,?,?,?)').run(name, S_(r, 'contacto'), S_(r, 'email'), S_(r, 'telefone', 40), S_(r, 'morada', 500)).lastInsertRowid);
           db.prepare('UPDATE warehouses SET vat=?, notes=? WHERE id=?').run(S_(r, 'nif', 30), S_(r, 'notas', 1000), id);
         } else {
-          if (db.prepare('SELECT 1 FROM items WHERE name=? COLLATE NOCASE').get(name)) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; }
+          const ex = db.prepare('SELECT id FROM items WHERE name=? COLLATE NOCASE').get(name);
+          if (ex) { if (!upd) { skipped.push(`Linha ${line}: "${name}" já existe.`); return; } db.prepare('UPDATE items SET price_cents=CASE WHEN ?>0 THEN ? ELSE price_cents END, cost_cents=CASE WHEN ?>0 THEN ? ELSE cost_cents END WHERE id=?').run(num(r.preco), num(r.preco), num(r.custo), num(r.custo), ex.id); updated++; return; }
           const levels = S_(r, 'categoria', 200).split('>').map(x => x.trim()).filter(Boolean); if (!levels.length) levels.push('Importado');
           if (levels.length > MAX_DEPTH) { skipped.push(`Linha ${line}: categoria com demasiados níveis.`); return; }
           let parent = null;
@@ -1893,8 +1900,9 @@ async function api(req, res, url) {
         }
         created++;
       });
-    });
-    return send(res, 200, { created, skipped: skipped.slice(0, 50), skipped_total: skipped.length });
+      if (dry) throw new DryRun();
+    }); } catch (e) { if (!(e instanceof DryRun)) throw e; }
+    return send(res, 200, { dry, created, updated, skipped: skipped.slice(0, 50), skipped_total: skipped.length });
   }
   if (parts[0] === 'loans') {   // empréstimos de material sem projeto (cliente + material, normalmente a partir do QR)
     const today = new Date().toISOString().slice(0, 10), id = +parts[1];

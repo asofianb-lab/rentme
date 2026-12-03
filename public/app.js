@@ -161,7 +161,7 @@ function onboardingCard() {   // primeiros passos para administradores: some soz
   const c = S.onb.co || {}, steps = [
     ['Dados da empresa (nome, NIF, morada, IBAN)', !!(c.vat && c.address && c.iban), 'utilizadores', 'Preencher'],
     ['Logótipo da empresa (sai nos orçamentos)', !!c.has_logo, 'utilizadores', 'Carregar'],
-    ['Material no inventário', S.items.length > 0, 'inventario', 'Adicionar'],
+    ['Material no inventário (adicione ou importe de Excel/CSV)', S.items.length > 0, 'inventario', 'Abrir'],
     ['Primeiro cliente', S.clients.length > 0, 'clientes', 'Adicionar'],
     ['Primeiro projeto e orçamento', S.projects.length > 0, 'projetos', 'Criar'],
     ['Convidar um colega para a equipa', S.onb.users > 1, 'utilizadores', 'Convidar']];
@@ -447,7 +447,7 @@ function viewInventory() {
   const avail = S.me.role !== 'funcionario', selItem = avail && S.invSel && S.items.find(i => i.id === S.invSel && i.kind !== 'kit');
   const iFrom = S.invFrom || todayIso(), iTo = S.invTo && S.invTo >= iFrom ? S.invTo : iFrom;
   if (S.invSel) { const si = S.items.find(i => i.id === S.invSel); if (si) return viewItemDetail(si, { admin, money, avail, iFrom, iTo, reserved }); }
-  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div><div class="row">${money ? `<button class="btn ghost" data-iact="ext">${S.iExt ? 'Esconder' : 'Ver'} empresas externas</button>` : ''}${admin ? `<button class="btn ghost" data-iact="cats">Categorias</button><button class="btn" data-iact="new">Novo material</button>` : ''}</div></div>
+  return `<div class="head"><div><h1>Inventário</h1><p>Artigos soltos, caixas que saem inteiras e kits de montagem rápida.</p></div><div class="row">${admin ? '<button class="btn ghost" data-act="goImport" data-kind="inventario">Importar de Excel/CSV</button>' : ''}${money ? `<button class="btn ghost" data-iact="ext">${S.iExt ? 'Esconder' : 'Ver'} empresas externas</button>` : ''}${admin ? `<button class="btn ghost" data-iact="cats">Categorias</button><button class="btn" data-iact="new">Novo material</button>` : ''}</div></div>
   <div class="tiles"><div class="tile"><b>${S.items.length}</b><span>Referências</span></div><div class="tile"><b>${S.items.filter(i => i.kind === 'case').length}</b><span>Caixas</span></div>
     <div class="tile"><b>${S.items.filter(i => i.kind === 'kit').length}</b><span>Kits</span></div></div>
   <div class="card"><div class="tools"><input type="search" id="search" placeholder="Pesquisar material" value="${esc(S.search)}" aria-label="Pesquisar material">
@@ -599,7 +599,7 @@ function viewClients() {
   const sel = S.cSel && S.clients.find(c => c.id === S.cSel); if (sel) return viewClientDetail(sel);
   const F = S.cForm, q = S.cSearch.toLowerCase();
   const list = S.clients.filter(c => (!S.cKind || c.kind === S.cKind)).filter(c => [c.name, c.vat, c.contact, c.email, c.phone, c.address].join(' ').toLowerCase().includes(q));
-  return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div><button class="btn" data-cact="new">Novo cliente</button></div>
+  return `<div class="head"><div><h1>Clientes</h1><p>Morada, NIF e contactos. Escolha o cliente em cada projeto: os dados saem no orçamento.</p></div><div class="row">${S.me.role === 'admin' ? '<button class="btn ghost" data-act="goImport" data-kind="clientes">Importar de Excel/CSV</button>' : ''}<button class="btn" data-cact="new">Novo cliente</button></div></div>
   <div class="card"><div class="tools"><input type="search" id="c-search" placeholder="Pesquisar por nome, NIF, contacto ou email" value="${esc(S.cSearch)}" aria-label="Pesquisar cliente"></div>
   <div class="scroll"><table><thead><tr><th>Cliente</th><th>NIF</th><th>Contacto</th><th>Email</th><th>Telefone</th><th class="n">Desconto</th><th class="n">Projetos</th></tr></thead><tbody>
   ${list.map(c => `<tr class="click" data-cshow="${c.id}" tabindex="0"><td><b>${esc(c.name)}</b><br><span class="note">${esc([c.zip, c.city].filter(Boolean).join(' '))}</span></td>
@@ -1290,6 +1290,7 @@ document.addEventListener('click', e => {
     mDone: () => { const n = prompt('Notas (opcional): o que foi feito?', ''); if (n === null) return; const c = prompt('Custo em € (opcional):', ''); if (c === null) return; act(() => api('POST', `/api/maintenance/${t.dataset.mid}/done`, { notes: n, cost_cents: Math.round((parseFloat(String(c).replace(',', '.')) || 0) * 100) })); },
     mDel: () => { if (confirm('Apagar esta tarefa? O histórico já registado mantém-se.')) act(() => api('DELETE', `/api/maintenance/${t.dataset.mid}`)); },
     onbHide: () => { try { localStorage.setItem(onbKey(), '1'); } catch {} S.onb = null; render(); },
+    goImport: () => { S.impKind = t.dataset.kind; S.imp = null; S.impCheck = null; S.impResult = null; S.view = 'utilizadores'; S.sel = null; render(); setTimeout(() => document.getElementById('imp-kind')?.scrollIntoView({ block: 'center' }), 50); },
     onbGo: () => { S.view = t.dataset.v; S.sel = null; render(); window.scrollTo(0, 0); },
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
     keyGen: () => { if (S.apk?.has_key && !confirm('Gerar uma nova chave? A atual deixa de funcionar.')) return; return act(async () => { const r = await api('POST', '/api/apikey'); S.newKey = r.key; }); },
