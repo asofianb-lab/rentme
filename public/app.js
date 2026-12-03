@@ -224,7 +224,8 @@ function projectDetail(p) {
     <div class="scroll"><table><thead><tr><th>Colaborador</th><th class="n">Dias</th><th class="n">Cobrado/dia</th><th class="n">Pago/dia</th><th class="n">Ao cliente</th><th class="n">Ganho</th><th></th></tr></thead><tbody>
     ${p.crew.map(c => `<tr><td>${esc(c.name)}${clashNote(c.employee_id, p)}
         <input class="wide" value="${esc(c.role)}" data-crew="role" data-eid="${c.employee_id}" placeholder="Função no projeto" aria-label="Função de ${esc(c.name)} neste projeto">
-        <input class="wide" value="${esc(c.vehicle)}" data-crew="vehicle" data-eid="${c.employee_id}" placeholder="Viatura" aria-label="Viatura de ${esc(c.name)}"></td>
+        <input class="wide" value="${esc(c.vehicle)}" data-crew="vehicle" data-eid="${c.employee_id}" placeholder="Viatura" aria-label="Viatura de ${esc(c.name)}">
+        <span class="note">Chamada</span> <input type="time" value="${esc(c.call_time || '')}" data-crew="call_time" data-eid="${c.employee_id}" aria-label="Hora de chamada de ${esc(c.name)}"> <span class="note">até</span> <input type="time" value="${esc(c.end_time || '')}" data-crew="end_time" data-eid="${c.employee_id}" aria-label="Hora de fim de ${esc(c.name)}"></td>
       <td class="n"><input type="number" class="num" min="1" value="${c.days}" data-crew="days" data-eid="${c.employee_id}" aria-label="Dias de ${esc(c.name)}"></td>
       <td class="n"><input type="number" class="num" min="0" step="0.01" value="${(c.rate_cents / 100).toFixed(2)}" data-crew="rate_cents" data-eid="${c.employee_id}" aria-label="Valor cobrado por dia a ${esc(c.name)}"></td>
       <td class="n"><input type="number" class="num" min="0" step="0.01" value="${(c.cost_cents / 100).toFixed(2)}" data-crew="cost_cents" data-eid="${c.employee_id}" aria-label="Valor pago por dia a ${esc(c.name)}"></td>
@@ -232,6 +233,7 @@ function projectDetail(p) {
       <td><button class="btn ghost small danger" data-rmcrew="${c.employee_id}" aria-label="Retirar ${esc(c.name)}">Retirar</button></td></tr>`).join('') || '<tr><td colspan="7">Sem equipa neste projeto.</td></tr>'}</tbody></table></div>
     <div class="tools" style="margin-top:12px"><select id="add-crew" aria-label="Colaborador a adicionar">${crewOptions(p)}</select>
       <button class="btn ghost" data-act="addCrew" ${S.employees.length > p.crew.length ? '' : 'disabled'}>Adicionar à equipa</button></div>
+    ${scheduleBlock(p)}
     <h2 style="margin:18px 0 8px;font-size:16px">Deslocações</h2>
     <div class="scroll"><table><thead><tr><th>Deslocação</th><th class="n">Km</th><th class="n">Cobrado €/km</th><th class="n">Custo €/km</th><th class="n">Ao cliente</th><th class="n">Custo</th><th></th></tr></thead><tbody>
     ${p.trips.map(x => `<tr><td><input class="wide" value="${esc(x.description)}" data-trip="description" data-tid="${x.id}" placeholder="Ex.: Carrinha, Lisboa a Porto" aria-label="Descrição da deslocação">
@@ -840,6 +842,17 @@ function portalBlock(p) {
       <div class="row" style="margin-top:8px"><button class="btn small" data-act="portalMail" ${S.mail.configured ? '' : 'disabled title="O envio de email não está configurado no servidor"'}>Enviar por email</button><button class="btn ghost small" data-act="portalWa">Enviar por WhatsApp</button></div>
       <p class="note">O email sai do servidor com a ligação. O WhatsApp abre a conversa com a mensagem pronta; basta carregar em enviar.</p>` : '<button class="btn" data-act="portal" data-on="1">Criar ligação do portal</button>'}</div>`;
 }
+function scheduleBlock(p) {
+  const days = []; for (let d = new Date(p.start + 'T00:00:00Z'), e = new Date(p.end + 'T00:00:00Z'); d <= e && days.length < 62; d = new Date(d.getTime() + 864e5)) days.push(d.toISOString().slice(0, 10));
+  const F = S.schF || {};
+  return `<h2 style="margin:18px 0 8px;font-size:16px">Horários</h2><p class="note">Montagem, ensaio, evento, desmontagem... aparecem na folha de processo da equipa, com a hora de chamada de cada colaborador.</p>
+    <div class="scroll"><table><thead><tr><th>Dia</th><th>Início</th><th>Fim</th><th>Atividade</th><th></th></tr></thead><tbody>
+    ${(p.schedule || []).map(h => `<tr><td>${fmt(h.day)}</td><td><input type="time" value="${esc(h.start_time)}" data-sch="start_time" data-sid="${h.id}" aria-label="Início"></td><td><input type="time" value="${esc(h.end_time)}" data-sch="end_time" data-sid="${h.id}" aria-label="Fim"></td>
+      <td><input class="wide" value="${esc(h.label)}" maxlength="120" data-sch="label" data-sid="${h.id}" aria-label="Atividade"></td><td><button class="btn ghost small danger" data-act="delSched" data-sid="${h.id}">Retirar</button></td></tr>`).join('') || '<tr><td colspan="5">Ainda não há horários.</td></tr>'}</tbody></table></div>
+    <div class="tools" style="margin-top:12px"><select id="sc-day" aria-label="Dia">${days.map(d => `<option value="${d}" ${F.day === d ? 'selected' : ''}>${fmt(d)}</option>`).join('')}</select>
+      <input type="time" id="sc-start" value="${esc(F.start || '')}" aria-label="Hora de início"><input type="time" id="sc-end" value="${esc(F.end || '')}" aria-label="Hora de fim"><input id="sc-label" placeholder="Ex.: Montagem de som e luz" maxlength="120" style="min-width:220px" aria-label="Atividade">
+      <button class="btn ghost" data-act="addSched">Adicionar horário</button></div>`;
+}
 function viewUsers() {
   const C = S.co || {};
   return `<div class="head"><div><h1>Administração</h1><p>Dados da empresa, armazéns, preços das deslocações e utilizadores.</p></div></div>
@@ -1230,6 +1243,8 @@ document.addEventListener('click', e => {
     requestMissing: () => act(() => api('POST', `/api/projects/${pid}/request-missing`, { warehouse_id: +$('#req-wh').value })),
     addWh: () => act(() => api('POST', '/api/warehouses', { name: $('#w-name').value, external: $('#w-ext').value === '1', contact: $('#w-contact').value, email: $('#w-email').value, phone: $('#w-phone').value })),
     addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
+    addSched: () => act(async () => { const b = { day: $('#sc-day').value, start_time: $('#sc-start').value, end_time: $('#sc-end').value, label: $('#sc-label').value }; S.schF = { day: b.day, start: b.start_time, end: b.end_time }; await api('POST', `/api/projects/${pid}/schedule`, b); }),
+    delSched: () => act(() => api('DELETE', `/api/projects/${pid}/schedule/${t.dataset.sid}`)),
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
     keyGen: () => { if (S.apk?.has_key && !confirm('Gerar uma nova chave? A atual deixa de funcionar.')) return; return act(async () => { const r = await api('POST', '/api/apikey'); S.newKey = r.key; }); },
     keyRevoke: () => { if (confirm('Revogar a chave de API? As integrações que a usam deixam de funcionar.')) act(async () => { await api('DELETE', '/api/apikey'); S.newKey = ''; }); },
@@ -1278,6 +1293,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('click', e => { if (e.target.matches?.('input[readonly]')) e.target.select(); });
 document.addEventListener('change', e => {
   const el = e.target, pid = S.sel;
+  if (el.dataset?.sch) return act(() => api('PUT', `/api/projects/${pid}/schedule/${el.dataset.sid}`, { [el.dataset.sch]: el.value }));
   if (el.id === 'inv-provider') return act(async () => { S.inv = await api('PUT', '/api/invoicing', { provider: el.value }); });
   if (el.closest('[data-pid]')) {
     if (el.dataset.crew) {

@@ -284,3 +284,7 @@ Em Administração, cada empresa escolhe o programa de faturação e liga-o (Mol
 
 - **Chave de API** só de leitura (`Authorization: Bearer rc_<empresa>_<segredo>`, só o hash fica guardado, 120 pedidos/min): `GET /api/v1/projects` (filtros `status`, `from`, `to`), `/api/v1/projects/<id>`, `/api/v1/clients`, `/api/v1/ping`.
 - **Webhooks** de saída (máx. 10 por empresa) para: projeto criado, estado alterado, orçamento aprovado, contrato assinado, prestação paga. POST JSON com `X-Rentcase-Event` e `X-Rentcase-Signature: t=<hora>,v1=<HMAC-SHA256 de "hora.corpo">`. Só https para endereços públicos (bloqueia redes internas); 3 tentativas (0, 30 s, 5 min, em memória: perdem-se se o servidor reiniciar). `WEBHOOK_ALLOW_PRIVATE=1` só para testes.
+
+## Horários da equipa
+
+Em cada projeto, a secção "Horários" tem o cronograma dia a dia (montagem, ensaio, evento, desmontagem...) e, na equipa, a hora de chamada e de fim de cada colaborador. Tudo aparece na folha de processo (PDF): secção "Horários" e coluna "Chamada" na tabela da equipa.

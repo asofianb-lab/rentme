@@ -52,7 +52,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS employees(id INTEGER PRIMARY KEY, name TEXT 
 CREATE TABLE IF NOT EXISTS project_employees(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
   days INTEGER NOT NULL CHECK(days>0), rate_cents INTEGER NOT NULL CHECK(rate_cents>=0), cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,employee_id));`);
 /* Processo: local e dormidas no projeto; função e viatura de cada colaborador nesse projeto. */
-for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle']])
+for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['projects', 'meals'], ['project_employees', 'role'], ['project_employees', 'vehicle'], ['project_employees', 'call_time'], ['project_employees', 'end_time']])
   if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
 /* Regra de dias por artigo: multiplicadores do preço diário para 1, 2, 3... dias (ex.: "1;1.7;2.2"). Vazio = linear (dias x preço).
    Para dias além da lista: último valor + day_extra por cada dia a mais. */
@@ -341,6 +341,7 @@ function initSchema2() {
 
 db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS webhooks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, secret TEXT NOT NULL, events TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT, last_status TEXT NOT NULL DEFAULT '', last_event TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS project_schedule(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, day TEXT NOT NULL, start_time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '',
   km INTEGER NOT NULL CHECK(km>=0), round_trip INTEGER NOT NULL DEFAULT 1, rate_cents REAL NOT NULL DEFAULT 0 CHECK(rate_cents>=0), cost_cents REAL NOT NULL DEFAULT 0 CHECK(cost_cents>=0));`);
 }
@@ -512,7 +513,8 @@ function fullProject(p) {
     .map(l => { const factor = factorOf(l, daysOf(p)); return { ...l, external: !!l.external, cat: cp.path(l.category_id), factor, rule_applied: l.day_rule !== '', line_total: Math.round(l.qty * l.price_cents * factor), content: l.kind === 'case' ? contentOf(l.item_id) : [] }; })
     .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt') || a.warehouse.localeCompare(b.warehouse, 'pt'));
   const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
-  const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, e.phone, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(c => ({ ...c }));
+  const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, e.phone, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(c => ({ ...c }));
+  const schedule = db.prepare('SELECT id, day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(p.id).map(r => ({ ...r }));
   /* aviso (não bloqueia): o mesmo colaborador noutro projeto ativo com datas sobrepostas */
   const crewConflicts = p.status === 'Cancelado' ? [] : crew.flatMap(c => db.prepare(`SELECT o.name AS project FROM project_employees x JOIN projects o ON o.id=x.project_id
       WHERE x.employee_id=? AND o.id<>? AND o.status<>'Cancelado' AND o.start<=? AND o.end>=?`).all(c.employee_id, p.id, p.end, p.start).map(o => ({ employee: c.name, project: o.project })));
@@ -531,7 +533,7 @@ function fullProject(p) {
   const exp = db.prepare('SELECT provider, doc_id, number, total_cents, at FROM project_exports WHERE project_id=?').get(p.id);
   const payments = db.prepare('SELECT id, label, amount_cents, due_on, paid_at, paid_ref, reminded_at FROM project_payments WHERE project_id=? ORDER BY due_on, id').all(p.id).map(r => ({ ...r }));
   const sig = db.prepare('SELECT signed_by, signed_at, via FROM contract_signatures WHERE project_id=?').get(p.id);
-  return { ...p, payments, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
+  return { ...p, payments, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, schedule, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
 const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
@@ -615,6 +617,7 @@ function billingLines(full) {
   for (const x of full.expenses.filter(x => x.bill_cents > 0)) out.push({ kind: 'expense', section: 'Despesas', name: `${x.kind}${x.description ? ': ' + x.description : ''}`.slice(0, 120), summary: fmtDate(x.spent_on), qty: 1, unit_cents: x.bill_cents, discount: 0 });
   return out.filter(l => l.qty > 0);
 }
+const isTime = v => v === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 const csvCell = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 const moloniCtx = () => moloni({ sget: k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value || '', sset: (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)) });
 
@@ -745,12 +748,25 @@ async function crewSheetPdf(p) {
   block('DORMIDAS', p.lodging);
   block('REFEIÇÕES', p.meals);
 
+  if (full.schedule.length) {   // horários do projeto, dia a dia
+    head('Horários');
+    let lastDay = null;
+    for (const h of full.schedule) {
+      const lines = wrap(h.label, W - M - 220, 10); ensure(13 * lines.length + 12);
+      if (h.day !== lastDay) { lastDay = h.day; put(fmtDate(h.day), M, 10, bold); }
+      put(h.start_time ? h.start_time + (h.end_time ? ' - ' + h.end_time : '') : 'todo o dia', 130, 10, bold);
+      lines.forEach((l, i) => page.drawText(clean(l), { x: 220, y: y - i * 13, size: 10, font, color: ink }));
+      y -= 13 * lines.length + 5;
+    }
+    y -= 6;
+  }
   head('Equipa');
-  const cx = { role: 185, vehicle: 320, phone: 465 };
-  ensure(30); put('Nome', M, 9, bold, grey); put('Função', cx.role, 9, bold, grey); put('Viatura', cx.vehicle, 9, bold, grey); put('Contacto', cx.phone, 9, bold, grey); y -= 16;
+  const cx = { role: 148, call: 248, vehicle: 325, phone: 455 };
+  ensure(30); put('Nome', M, 9, bold, grey); put('Função', cx.role, 9, bold, grey); put('Chamada', cx.call, 9, bold, grey); put('Viatura', cx.vehicle, 9, bold, grey); put('Contacto', cx.phone, 9, bold, grey); y -= 16;
   for (const c of full.crew) {
     /* cada célula quebra em várias linhas em vez de cortar texto (ex.: matrículas) */
-    const cells = [[c.name, M, 125], [c.role || '-', cx.role, 125], [c.vehicle || '-', cx.vehicle, 135], [c.phone || '-', cx.phone, W - M - cx.phone]].map(([t, x, w]) => [wrap(t, w, 10), x]);
+    const callTxt = c.call_time ? c.call_time + (c.end_time ? ' - ' + c.end_time : '') : '-';
+    const cells = [[c.name, M, 100], [c.role || '-', cx.role, 95], [callTxt, cx.call, 72], [c.vehicle || '-', cx.vehicle, 125], [c.phone || '-', cx.phone, W - M - cx.phone]].map(([t, x, w]) => [wrap(t, w, 10), x]);
     const n = Math.max(...cells.map(([l]) => l.length));
     ensure(13 * n + 10);
     for (const [lines, x] of cells) lines.forEach((l, i) => page.drawText(clean(l), { x, y: y - i * 13, size: 10, font, color: ink }));
@@ -2933,6 +2949,14 @@ async function api(req, res, url) {
         }
       }
     }
+    if (parts[2] === 'schedule') {   // horários do projeto (montagem, ensaio, evento, desmontagem...), visíveis no processo
+      staff();
+      const chk = b => { need(isDate(b.day) && b.day >= p.start && b.day <= p.end, 'Escolha um dia dentro das datas do projeto.'); need(typeof b.start_time === 'string' && isTime(b.start_time) && typeof (b.end_time ?? '') === 'string' && isTime(b.end_time ?? ''), 'Hora inválida (use HH:MM).'); need(!b.end_time || !b.start_time || b.end_time >= b.start_time, 'A hora de fim é anterior à de início.'); need(str(b.label, 120), 'Indique a atividade.'); };
+      if (method === 'POST' && !parts[3]) { chk(body); need(db.prepare('SELECT COUNT(*) n FROM project_schedule WHERE project_id=?').get(id).n < 200, 'Há horários a mais neste projeto.'); db.prepare('INSERT INTO project_schedule(project_id,day,start_time,end_time,label) VALUES(?,?,?,?,?)').run(id, body.day, body.start_time, body.end_time ?? '', body.label.trim()); return send(res, 200, fullProject(getProject(id))); }
+      const sid = +parts[3], cur = sid && db.prepare('SELECT * FROM project_schedule WHERE id=? AND project_id=?').get(sid, id); if (!cur) throw new HttpError(404, 'Horário não encontrado.');
+      if (method === 'PUT') { const m = { day: cur.day, start_time: cur.start_time, end_time: cur.end_time, label: cur.label, ...body }; chk(m); db.prepare('UPDATE project_schedule SET day=?, start_time=?, end_time=?, label=? WHERE id=?').run(m.day, m.start_time, m.end_time ?? '', m.label.trim(), sid); return send(res, 200, fullProject(getProject(id))); }
+      if (method === 'DELETE') { db.prepare('DELETE FROM project_schedule WHERE id=?').run(sid); return send(res, 200, fullProject(getProject(id))); }
+    }
     if (parts[2] === 'employees' && parts[3]) {
       const eid = +parts[3];
       if (method === 'DELETE') { db.prepare('DELETE FROM project_employees WHERE project_id=? AND employee_id=?').run(id, eid); return send(res, 200, fullProject(getProject(id))); }
@@ -2942,8 +2966,10 @@ async function api(req, res, url) {
         const cur = db.prepare('SELECT * FROM project_employees WHERE project_id=? AND employee_id=?').get(id, eid);
         const days = body.days ?? cur?.days ?? daysOf(p), rate = body.rate_cents ?? cur?.rate_cents ?? e.rate_day_cents, cost = body.cost_cents ?? cur?.cost_cents ?? e.cost_day_cents;
         const role = String(body.role ?? cur?.role ?? e.role).slice(0, 200), vehicle = String(body.vehicle ?? cur?.vehicle ?? '').slice(0, 200);
+        const callT = String(body.call_time ?? cur?.call_time ?? ''), endT = String(body.end_time ?? cur?.end_time ?? '');
         need(int(days, 1, 366) && int(rate) && int(cost));
-        db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id) DO UPDATE SET days=excluded.days, rate_cents=excluded.rate_cents, cost_cents=excluded.cost_cents, role=excluded.role, vehicle=excluded.vehicle').run(id, eid, days, rate, cost, role, vehicle);
+        need(isTime(callT) && isTime(endT), 'Hora inválida (use HH:MM).');
+        db.prepare('INSERT INTO project_employees(project_id,employee_id,days,rate_cents,cost_cents,role,vehicle,call_time,end_time) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,employee_id) DO UPDATE SET days=excluded.days, rate_cents=excluded.rate_cents, cost_cents=excluded.cost_cents, role=excluded.role, vehicle=excluded.vehicle, call_time=excluded.call_time, end_time=excluded.end_time').run(id, eid, days, rate, cost, role, vehicle, callT, endT);
         return send(res, 200, fullProject(getProject(id)));
       }
     }
