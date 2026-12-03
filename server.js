@@ -628,74 +628,105 @@ const invIO = () => ({ sget: k => db.prepare('SELECT value FROM settings WHERE k
 const invCtx = () => ({ moloni: moloniCtx(), invoicexpress: invoicexpress(invIO()), vendus: vendus(invIO()) });
 function invProvider() { const v = db.prepare("SELECT value FROM settings WHERE key='inv_provider'").get()?.value; return INV_NAMES[v] ? v : 'moloni'; }
 
+/* Faixa do topo do orçamento: fundo escuro, título, logótipo num cartão branco e dados da empresa. */
+async function quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name }) {
+  const info = coInfo(), bh = 146;
+  page.drawRectangle({ x: 0, y: H - bh, width: W, height: bh, color: navy });
+  page.drawRectangle({ x: 0, y: H - bh, width: W, height: 4, color: accent });
+  page.drawRectangle({ x: 0, y: H - 8, width: W, height: 8, color: accent });
+  page.drawText('ORÇAMENTO', { x: M, y: H - 58, size: 11, font: bold, color: soft, characterSpacing: 2 });
+  let ts = 24; while (bold.widthOfTextAtSize(clean(name), ts) > 300 && ts > 13) ts--;
+  page.drawText(clean(name), { x: M, y: H - 88, size: ts, font: bold, color: white });
+  const logo = db.prepare('SELECT data,type FROM company_logo WHERE id=1').get();
+  let img = null, iw = 0, ih = 0;
+  if (logo) { try { img = logo.type === 'image/png' ? await pdf.embedPng(logo.data) : await pdf.embedJpg(logo.data); const k = Math.min(120 / img.width, 44 / img.height, 1); iw = img.width * k; ih = img.height * k; } catch { img = null; } }
+  const cn = clean(companyName()), lines = [info.vat && 'NIF ' + info.vat, info.phone, info.email].filter(Boolean).map(clean);
+  const cw = Math.max(150, iw + 24, bold.widthOfTextAtSize(cn, 10) + 24, ...lines.map(l => font.widthOfTextAtSize(l, 8) + 24)), ch = (img ? ih + 12 : 0) + 18 + lines.length * 10 + 8;
+  const cx = W - M - cw, cyTop = H - 26;
+  page.drawRectangle({ x: cx, y: cyTop - ch, width: cw, height: ch, color: white });
+  let yy = cyTop - 10;
+  if (img) { page.drawImage(img, { x: cx + (cw - iw) / 2, y: yy - ih, width: iw, height: ih }); yy -= ih + 8; }
+  page.drawText(cn, { x: cx + (cw - bold.widthOfTextAtSize(cn, 10)) / 2, y: yy - 8, size: 10, font: bold, color: navy }); yy -= 20;
+  for (const l of lines) { page.drawText(l, { x: cx + (cw - font.widthOfTextAtSize(l, 8)) / 2, y: yy, size: 8, font, color: rgb(.4, .45, .5) }); yy -= 10; }
+}
 async function quotePdf(p) {
   const full = fullProject(p), t = full.totals;
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const W = 595, H = 842, M = 48, ink = rgb(.09, .12, .17), grey = rgb(.4, .45, .5);
-  let page = pdf.addPage([W, H]), y = H - M;
+  const navy = rgb(.07, .1, .21), accent = rgb(.0, .55, .62), tint = rgb(.95, .965, .985), stripe = rgb(.915, .94, .97), white = rgb(1, 1, 1), soft = rgb(.8, .9, .94);
+  let page, y;
+  const newPage = () => { page = pdf.addPage([W, H]); page.drawRectangle({ x: 0, y: 0, width: W, height: H, color: tint }); page.drawRectangle({ x: 0, y: H - 8, width: W, height: 8, color: accent }); y = H - M; };
+  newPage();
   const text = (s, x, size = 10, f = font, color = ink) => page.drawText(clean(s), { x, y, size, font: f, color });
   const right = (s, x, size = 10, f = font) => text(s, x - f.widthOfTextAtSize(clean(s), size), size, f);
   const fit = (s, w, size) => { let o = s; while (font.widthOfTextAtSize(o, size) > w && o.length > 1) o = o.slice(0, -1); return o === s ? s : o.slice(0, -1) + '...'; };
   const cols = { qty: 330, price: 400, days: 450, sub: W - M };
   const header = () => {
-    text('Material', M, 9, bold, grey); right('Qtd.', cols.qty, 9, bold); right('EUR/dia', cols.price, 9, bold);
-    right('Dias', cols.days, 9, bold); right('Subtotal', cols.sub, 9, bold);
-    y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 16;
+    page.drawRectangle({ x: M - 8, y: y - 7, width: W - 2 * M + 16, height: 22, color: navy });
+    const hw = (s, x, r) => { const w = bold.widthOfTextAtSize(s, 9); page.drawText(s, { x: r ? x - w : x, y, size: 9, font: bold, color: white }); };
+    hw('MATERIAL', M, false); hw('QTD.', cols.qty, true); hw('EUR/DIA', cols.price, true); hw('DIAS', cols.days, true); hw('SUBTOTAL', cols.sub, true);
+    y -= 26;
   };
-  y -= await brandHeader(pdf, page, y, { M, W, font, bold, grey });
-  text('Orçamento', M, 24, bold); y -= 28;
-  text(p.name, M, 13, bold); y -= 18;
-  text(`Cliente: ${p.client || '-'}`, M); y -= 14;
-  if (full.client_info) {
-    const ci = full.client_info, extra = [ci.vat && `NIF ${ci.vat}`, ci.address, [ci.zip, ci.city].filter(Boolean).join(' '), ci.contact && `A/C ${ci.contact}`].filter(Boolean);
-    for (const s of extra) { text(s, M, 9, font, grey); y -= 12; }
-    if (extra.length) y -= 2;
-  }
-  text(`Período: ${fmtDate(p.start)} a ${fmtDate(p.end)} (${t.days} dia${t.days > 1 ? 's' : ''})`, M); y -= 14;
-  text(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}  ·  Válido por 30 dias`, M, 9, font, grey); y -= 30;
+  let ri = 0;
+  const band = (h = 16) => { if (ri++ % 2 === 0) page.drawRectangle({ x: M - 8, y: y - 5, width: W - 2 * M + 16, height: h, color: stripe }); };
+  const cat = (label) => { y -= 6; page.drawRectangle({ x: M - 8, y: y - 5, width: 4, height: 16, color: accent }); text(label.toUpperCase(), M + 2, 9.5, bold, accent); y -= 20; ri = 0; };
+  await quoteBanner(pdf, page, { M, W, H, font, bold, navy, accent, white, soft, name: p.name });
+  y = H - 170;
+  const ci = full.client_info, cliLines = ci ? [ci.vat && 'NIF ' + ci.vat, ci.address, [ci.zip, ci.city].filter(Boolean).join(' '), ci.contact && 'A/C ' + ci.contact].filter(Boolean) : [];
+  const cardH = 34 + Math.max(1, cliLines.length) * 12 + 6, cw = (W - 2 * M - 12) / 2;
+  page.drawRectangle({ x: M, y: y - cardH, width: cw, height: cardH, color: white, borderColor: soft, borderWidth: .8 });
+  page.drawRectangle({ x: M, y: y - cardH, width: 4, height: cardH, color: accent });
+  page.drawRectangle({ x: M + cw + 12, y: y - cardH, width: cw, height: cardH, color: white, borderColor: soft, borderWidth: .8 });
+  page.drawRectangle({ x: M + cw + 12, y: y - cardH, width: 4, height: cardH, color: navy });
+  let cy = y - 16; const sv = y; y = cy; text('CLIENTE', M + 14, 8, bold, accent); y -= 14; text(fit(p.client || '-', cw - 24, 12), M + 14, 12, bold); y -= 13;
+  for (const l of cliLines) { text(fit(l, cw - 24, 9), M + 14, 9, font, grey); y -= 12; }
+  y = cy; const x2 = M + cw + 26; text('PERÍODO', x2, 8, bold, navy); y -= 14; text(`${fmtDate(p.start)} a ${fmtDate(p.end)}`, x2, 12, bold); y -= 13;
+  text(`${t.days} dia${t.days > 1 ? 's' : ''} de aluguer`, x2, 9, font, grey); y -= 12;
+  text(`Emitido em ${fmtDate(new Date().toISOString().slice(0, 10))}  ·  Válido por 30 dias`, x2, 9, font, grey);
+  y = sv - cardH - 26;
   header();
   let lastCat = null;
   const merged = new Map();   // o cliente não vê armazéns: junta as linhas do mesmo artigo
   for (const l of full.lines) { const m = merged.get(l.item_id); if (m) { m.qty += l.qty; m.line_total += l.line_total; } else merged.set(l.item_id, { ...l }); }
   for (const l of merged.values()) {
-    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    if (y < 150) { newPage(); header(); }
     if (l.cat !== lastCat) {   // material agrupado por categoria
-      if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); }
-      lastCat = l.cat; y -= 4; text(l.cat.toUpperCase(), M, 9, bold, grey); y -= 15;
+      if (y < 170) { newPage(); header(); }
+      lastCat = l.cat; cat(l.cat);
     }
-    text(fit(l.name, 270, 10), M); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price);
+    band(l.rule_applied || l.content.length ? 16 : 16); text(fit(l.name, 270, 10), M); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price);
     right(t.days, cols.days); right(eur(l.line_total), cols.sub); y -= 14;
     if (l.rule_applied) { text(`Tarifa de ${t.days} dia${t.days > 1 ? 's' : ''}: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}x o preço diário`, M + 8, 8, font, grey); y -= 12; }
     if (l.content.length) { text('Contém: ' + fit(l.content.map(c => `${c.qty}x ${c.name}`).join(', '), 440, 8), M + 8, 8, font, grey); y -= 12; }
     y -= 4;
   }
-  if (full.artists.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('ARTISTAS', M, 9, bold, grey); y -= 15; }
+  if (full.artists.length) { if (y < 170) { newPage(); header(); } cat('Artistas'); }
   for (const a of full.artists) {
-    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
-    text(fit(a.name, 270, 10), M); right(1, cols.qty); right(eur(a.fee_cents), cols.price); right('-', cols.days); right(eur(a.fee_cents), cols.sub); y -= 18;
+    if (y < 150) { newPage(); header(); }
+    band(); text(fit(a.name, 270, 10), M); right(1, cols.qty); right(eur(a.fee_cents), cols.price); right('-', cols.days); right(eur(a.fee_cents), cols.sub); y -= 18;
   }
-  if (full.crew.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('EQUIPA', M, 9, bold, grey); y -= 15; }
+  if (full.crew.length) { if (y < 170) { newPage(); header(); } cat('Equipa'); }
   for (const c of full.crew) {
-    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
-    text(fit(c.role || c.name, 270, 10), M); right(1, cols.qty); right(eur(c.rate_cents), cols.price); right(c.days, cols.days); right(eur(c.days * c.rate_cents), cols.sub); y -= 18;
+    if (y < 150) { newPage(); header(); }
+    band(); text(fit(c.role || c.name, 270, 10), M); right(1, cols.qty); right(eur(c.rate_cents), cols.price); right(c.days, cols.days); right(eur(c.days * c.rate_cents), cols.sub); y -= 18;
   }
   const billTrips = full.trips.filter(x => x.rev > 0);
-  if (billTrips.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('DESLOCAÇÕES', M, 9, bold, grey); y -= 15; }
+  if (billTrips.length) { if (y < 170) { newPage(); header(); } cat('Deslocações'); }
   for (const x of billTrips) {
-    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
+    if (y < 150) { newPage(); header(); }
     const km = `${x.km_total.toLocaleString('pt-PT')} km${x.round_trip ? ' (ida e volta)' : ''} x ${eur(x.rate_cents)}/km`;
-    text(fit((x.description || 'Deslocação') + ' - ' + km, 330, 10), M); right(1, cols.qty); right(eur(x.rev), cols.price); right('-', cols.days); right(eur(x.rev), cols.sub); y -= 18;
+    band(); text(fit((x.description || 'Deslocação') + ' - ' + km, 330, 10), M); right(1, cols.qty); right(eur(x.rev), cols.price); right('-', cols.days); right(eur(x.rev), cols.sub); y -= 18;
   }
   const billExp = full.expenses.filter(x => x.bill_cents > 0);
-  if (billExp.length) { if (y < 170) { page = pdf.addPage([W, H]); y = H - M; header(); } y -= 4; text('DESPESAS', M, 9, bold, grey); y -= 15; }
+  if (billExp.length) { if (y < 170) { newPage(); header(); } cat('Despesas'); }
   for (const x of billExp) {
-    if (y < 150) { page = pdf.addPage([W, H]); y = H - M; header(); }
-    text(fit(`${x.kind}${x.description ? ' - ' + x.description : ''}`, 330, 10), M); right(1, cols.qty); right(eur(x.bill_cents), cols.price); right('-', cols.days); right(eur(x.bill_cents), cols.sub); y -= 18;
+    if (y < 150) { newPage(); header(); }
+    band(); text(fit(`${x.kind}${x.description ? ' - ' + x.description : ''}`, 330, 10), M); right(1, cols.qty); right(eur(x.bill_cents), cols.price); right('-', cols.days); right(eur(x.bill_cents), cols.sub); y -= 18;
   }
-  if (y < 170) { page = pdf.addPage([W, H]); y = H - M; }
-  y -= 8; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: .7, color: grey }); y -= 20;
-  const row = (label, val, f = font, size = 10) => { text(label, 330, size, f); right(val, cols.sub, size, f); y -= 16; };
+  if (y < 230) newPage();
+  y -= 10;
+  const row = (label, val, f2 = font, size = 10) => { text(label, 330, size, f2, grey); right(val, cols.sub, size, f2); y -= 16; };
   row(t.art_fee || t.crew_rev || t.trip_rev || t.exp_rev ? 'Subtotal equipamento' : 'Subtotal', eur(t.sub));
   if (p.discount) row(`Desconto ${p.discount}%`, '- ' + eur(t.disc));
   if (t.art_fee) row('Artistas', eur(t.art_fee));
@@ -703,15 +734,18 @@ async function quotePdf(p) {
   if (t.trip_rev) row('Deslocações', eur(t.trip_rev));
   if (t.exp_rev) row('Despesas', eur(t.exp_rev));
   row('Base tributável', eur(t.base)); row('IVA 23%', eur(t.vat));
-  y -= 4; row('Total', eur(t.total), bold, 13);
+  y -= 16; page.drawRectangle({ x: 318, y: y - 12, width: W - M + 8 - 318, height: 34, color: accent });
+  y += 2; text('TOTAL', 330, 11, bold, white); page.drawText(clean(eur(t.total)), { x: cols.sub - 4 - bold.widthOfTextAtSize(clean(eur(t.total)), 16), y, size: 16, font: bold, color: white }); y -= 40;
   const ci2 = coInfo(), foot = [];
   if (p.approved_at) foot.push(['Aprovado', `Aprovado online por ${p.approved_by} em ${fmtDate(p.approved_at.slice(0, 10))}.`]);
   if (ci2.terms) foot.push(['Condições', ci2.terms]);
   if (ci2.iban) foot.push(['Pagamento por transferência', `IBAN ${ci2.iban}`]);
   for (const [lab, txt] of foot) {
     const lines = []; for (const para of String(txt).split(/\r?\n/)) { let ln = ''; for (const w of clean(para).split(' ')) { const x = ln ? ln + ' ' + w : w; if (font.widthOfTextAtSize(x, 9) > W - 2 * M && ln) { lines.push(ln); ln = w; } else ln = x; } lines.push(ln); }
-    if (y < 60 + lines.length * 12) { page = pdf.addPage([W, H]); y = H - M; }
-    y -= 14; text(lab.toUpperCase(), M, 8, bold, grey); y -= 13; for (const l of lines) { text(l, M, 9); y -= 12; }
+    if (y < 70 + lines.length * 12) { newPage(); }
+    const ch = 30 + lines.length * 12;
+    y -= 6; page.drawRectangle({ x: M, y: y - ch + 14, width: W - 2 * M, height: ch, color: white, borderColor: soft, borderWidth: .8 }); page.drawRectangle({ x: M, y: y - ch + 14, width: 4, height: ch, color: accent });
+    y -= 4; text(lab.toUpperCase(), M + 14, 8, bold, accent); y -= 14; for (const l of lines) { text(l, M + 14, 9); y -= 12; } y -= 6;
   }
   return Buffer.from(await pdf.save());
 }
