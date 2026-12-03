@@ -80,6 +80,7 @@ if (!db.prepare('PRAGMA table_info(lines)').all().some(c => c.name === 'warehous
     DROP TABLE lines; ALTER TABLE lines_new RENAME TO lines; COMMIT;`);
 }
 /* Material de empresas externas: sem custo por dia; em cada projeto indica-se só o valor final pago a cada empresa (sem IVA). */
+db.exec(`CREATE TABLE IF NOT EXISTS project_templates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
 db.exec(`CREATE TABLE IF NOT EXISTS project_company_costs(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
   cost_cents INTEGER NOT NULL CHECK(cost_cents>=0), PRIMARY KEY(project_id,warehouse_id));`);
 /* Clientes: ficha com dados fiscais e de contacto. O projeto guarda client_id e o nome em projects.client (compatível com projetos antigos de texto livre). */
@@ -898,6 +899,34 @@ async function crewSheetPdf(p) {
   return Buffer.from(await pdf.save());
 }
 
+/* Modelos de projeto: guardam a "receita" de um evento (material, equipa, artistas, deslocações, horários, local) para recriar noutras datas. Não levam valores de execução (despesas, pagamentos, contrato, aprovação). */
+const SNAP = { lines: { skip: ['id', 'project_id'] }, project_artists: { skip: ['project_id'] }, project_employees: { skip: ['project_id', 'ack_at', 'ack_sig'] }, project_trips: { skip: ['id', 'project_id'] }, project_company_costs: { skip: ['project_id'] } };
+const dayAdd = (iso, n) => new Date(new Date(iso + 'T00:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10);
+const dayDiffIso = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
+function snapshotProject(p) {
+  const out = { discount: p.discount || 0, location: p.location || '', lodging: p.lodging || '', meals: p.meals || '', span: dayDiffIso(p.start, p.end), tables: {}, schedule: [] };
+  for (const [t, o] of Object.entries(SNAP)) out.tables[t] = db.prepare(`SELECT * FROM ${t} WHERE project_id=?`).all(p.id).map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !o.skip.includes(k))));
+  out.schedule = db.prepare('SELECT day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(p.id).map(r => ({ off: dayDiffIso(p.start, r.day), start_time: r.start_time, end_time: r.end_time, label: r.label }));
+  return out;
+}
+/* Cria um projeto novo (Rascunho) a partir de um snapshot, nas datas indicadas. Itens, colaboradores, artistas e armazéns que entretanto foram apagados são ignorados. */
+function projectFromSnapshot(snap, { name, client, client_id, start }) {
+  const pid = Number(db.prepare('INSERT INTO projects(name,client,client_id,start,end,discount) VALUES(?,?,?,?,?,?)').run(name, client || '', client_id || null, start, dayAdd(start, Math.max(0, snap.span || 0)), snap.discount || 0).lastInsertRowid);
+  db.prepare('UPDATE projects SET location=?, lodging=?, meals=? WHERE id=?').run(snap.location || '', snap.lodging || '', snap.meals || '', pid);
+  const has = (t, id) => !!db.prepare(`SELECT 1 FROM ${t} WHERE id=?`).get(id);
+  const exists = { lines: r => has('items', r.item_id) && has('warehouses', r.warehouse_id), project_artists: r => has('artists', r.artist_id), project_employees: r => has('employees', r.employee_id), project_trips: () => true, project_company_costs: r => has('warehouses', r.warehouse_id) };
+  let skipped = 0;
+  for (const [t, rows] of Object.entries(snap.tables || {})) {
+    if (!SNAP[t]) continue;
+    for (const r of rows) {
+      if (!exists[t](r)) { skipped++; continue; }
+      const cols = Object.keys(r).filter(k => /^[a-z_]+$/.test(k));
+      db.prepare(`INSERT INTO ${t}(project_id,${cols.join(',')}) VALUES(?,${cols.map(() => '?').join(',')})`).run(pid, ...cols.map(k => r[k]));
+    }
+  }
+  for (const h of snap.schedule || []) db.prepare('INSERT INTO project_schedule(project_id,day,start_time,end_time,label) VALUES(?,?,?,?,?)').run(pid, dayAdd(start, h.off), h.start_time, h.end_time, h.label);
+  return { pid, skipped };
+}
 /* Texto-modelo das condições gerais: cláusulas por tipo (aluguer, serviços, artistas); só entram as que se aplicam ao projeto. Genérico: deve ser revisto por um advogado. */
 const CLAUSES = {
   objeto: ['Objeto', 'O Locador fornece ao Cliente, para o evento, local e datas indicados neste contrato, o material e/ou os serviços descritos, nas condições do orçamento aceite, que faz parte integrante deste contrato.'],
@@ -3012,6 +3041,27 @@ async function api(req, res, url) {
     return send(res, 200, out);
   }
 
+  if (parts[0] === 'templates') {   // modelos de projeto
+    staff();
+    if (method === 'GET' && !parts[1]) return send(res, 200, db.prepare('SELECT id, name, data, created_by, created_at FROM project_templates ORDER BY name').all().map(r => { const d = JSON.parse(r.data), n = t => (d.tables?.[t] || []).length; return { id: r.id, name: r.name, created_by: r.created_by, created_at: r.created_at, days: (d.span || 0) + 1, items: n('lines'), crew: n('project_employees'), artists: n('project_artists') }; }));
+    if (method === 'POST' && !parts[1]) {   // guardar um projeto como modelo
+      const src = getProject(+body.project_id); need(src, 'Projeto não encontrado.');
+      const name = String(body.name || src.name).trim().slice(0, 120); need(name, 'Indique o nome do modelo.');
+      need(db.prepare('SELECT COUNT(*) n FROM project_templates').get().n < 100, 'Há modelos a mais. Apague alguns.');
+      const r = db.prepare('INSERT INTO project_templates(name,data,created_by,created_at) VALUES(?,?,?,?)').run(name, JSON.stringify(snapshotProject(src)), me.name, new Date().toISOString());
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+    const tp = parts[1] && db.prepare('SELECT * FROM project_templates WHERE id=?').get(+parts[1]);
+    if (!tp) throw new HttpError(404, 'Modelo não encontrado.');
+    if (method === 'DELETE' && !parts[2]) { db.prepare('DELETE FROM project_templates WHERE id=?').run(tp.id); return send(res, 200, { ok: true }); }
+    if (method === 'POST' && parts[2] === 'use') {   // novo projeto a partir do modelo
+      need(isDate(body.start), 'Indique a data de início.');
+      const name = String(body.name || tp.name).trim().slice(0, 120); need(name, 'Indique o nome do projeto.');
+      const out = mutate(0, () => projectFromSnapshot(JSON.parse(tp.data), { name, client: String(body.client || '').slice(0, 200), start: body.start }));
+      emit('project.created', { project: projectBrief(getProject(out.pid)) });
+      return send(res, 201, { ...fullProject(getProject(out.pid)), skipped: out.skipped });
+    }
+  }
   if (parts[0] === 'projects') {
     const id = parts[1] && +parts[1];
     if (!id) {
@@ -3026,6 +3076,13 @@ async function api(req, res, url) {
     }
     const p = getProject(id);
     if (!p) throw new HttpError(404, 'Projeto não encontrado.');
+    if (parts[2] === 'duplicate' && method === 'POST') {   // duplicar o projeto para novas datas (Rascunho, sem valores de execução)
+      staff(); need(isDate(body.start), 'Indique a data de início.');
+      const name = String(body.name || p.name + ' (cópia)').trim().slice(0, 120);
+      const out = mutate(0, () => projectFromSnapshot(snapshotProject(p), { name, client: body.keep_client === false ? '' : p.client, client_id: body.keep_client === false ? null : p.client_id, start: body.start }));
+      emit('project.created', { project: projectBrief(getProject(out.pid)) });
+      return send(res, 201, { ...fullProject(getProject(out.pid)), skipped: out.skipped });
+    }
     if (parts[2] === 'portal' && method === 'POST') {   // ligação do portal do cliente (ver orçamento, aprovar, estado do pagamento)
       staff();
       db.prepare('UPDATE projects SET portal_token=? WHERE id=?').run(body.enable === false ? '' : (p.portal_token || crypto.randomBytes(18).toString('base64url')), id);

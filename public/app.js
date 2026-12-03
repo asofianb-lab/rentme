@@ -50,6 +50,7 @@ async function load() {
   }
   await loadChecks(); await loadLoans(); await loadPartners(); S.billing = S.me.role === 'admin' ? await api('GET', '/api/billing').catch(() => null) : null; S.alerts = await api('GET', '/api/alerts').catch(() => []);
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
+  S.tpls = await api('GET', '/api/templates').catch(() => []);
   S.onb = S.me.role === 'admin' && !onbDismissed() ? { co: await api('GET', '/api/company').catch(() => ({})), users: (await api('GET', '/api/users').catch(() => [])).length } : null;
   S.maint = S.me.role === 'funcionario' ? [] : await api('GET', '/api/maintenance').catch(() => []);
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists').catch(() => []), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
@@ -154,6 +155,18 @@ function alertsCard() {
   if (!al.length) return '';
   return `<div class="card" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><h2>Alertas (${al.length})</h2><button class="btn ghost small" data-dismiss="${al.map(a => a.key).join(',')}">Dispensar todos</button></div><ul class="alerts" style="list-style:none;margin:0;padding:0">${al.slice(0, 12).map(a => `<li class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${a.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(a.text)}</span><span class="row" style="gap:6px;flex-wrap:nowrap">${a.view === 'projetos' ? `<button class="btn ghost small" data-proj="${a.pid}">Ver</button>` : `<button class="btn ghost small" data-nav="${a.view}">Abrir</button>`}<button class="btn ghost small" data-dismiss="${a.key}" title="Esconder este alerta" aria-label="Dispensar alerta">Dispensar</button></span></li>`).join('')}</ul>${al.length > 12 ? `<p class="note">E mais ${al.length - 12}…</p>` : ''}</div>`;
 }
+S.tpls = []; S.tplOpen = null;
+function tplCard() {
+  if (!S.tplOpen) return '';
+  const pre = S.tplOpen.src || '', projs = [...S.projects].sort((x, y) => y.start.localeCompare(x.start));
+  return `<div class="card" style="margin-bottom:16px"><div class="tools"><h2 style="margin:0;flex:1">Novo projeto a partir de modelo ou cópia</h2><button class="btn ghost small" data-act="tplClose">Fechar</button></div>
+    <p class="note">Copia o material, a equipa, os artistas, as deslocações, o local e os horários, nas novas datas. Não leva despesas, pagamentos, contrato nem aprovação. Fica em Rascunho.</p>
+    <div class="grid2"><label class="span2">Copiar de<select id="tp-src"><option value="">Escolha…</option>${S.tpls.length ? `<optgroup label="Modelos guardados">${S.tpls.map(t => `<option value="t:${t.id}" ${pre === 't:' + t.id ? 'selected' : ''}>${esc(t.name)} (${t.items} artigos, ${t.crew} pessoas, ${t.days} dia${t.days > 1 ? 's' : ''})</option>`).join('')}</optgroup>` : ''}
+      <optgroup label="Projetos anteriores">${projs.map(p => `<option value="p:${p.id}" ${pre === 'p:' + p.id ? 'selected' : ''}>${esc(p.name)} (${p.start})</option>`).join('')}</optgroup></select></label>
+      <label>Nome do novo projeto<input id="tp-name" maxlength="120" placeholder="(igual ao original)"></label><label>Data de início<input id="tp-start" type="date" value="${todayIso()}"></label></div>
+    <div class="row" style="margin-top:10px"><button class="btn" data-act="tplGo">Criar projeto</button></div>
+    ${S.tpls.length ? `<h2 style="margin:16px 0 6px;font-size:14px">Modelos guardados</h2>${S.tpls.map(t => `<div class="row" style="justify-content:space-between;padding:4px 0"><span>${esc(t.name)} <span class="note">· ${t.items} artigos · ${t.crew} pessoas · ${t.days} dia${t.days > 1 ? 's' : ''}</span></span><button class="btn ghost small danger" data-act="tplDel" data-id="${t.id}">Apagar</button></div>`).join('')}` : ''}</div>`;
+}
 const onbKey = () => 'onb_' + (S.me?.slug || '');
 function onbDismissed() { try { return localStorage.getItem(onbKey()) === '1'; } catch { return false; } }
 function onboardingCard() {   // primeiros passos para administradores: some sozinho quando tudo estiver feito, ou ao dispensar
@@ -174,7 +187,8 @@ function viewProjects() {
   const p = S.projects.find(x => x.id === S.sel);
   const live = S.projects.filter(x => x.status !== 'Cancelado');
   const sum = list => list.reduce((s, x) => s + x.totals.total, 0);
-  const head = `<div class="head"><div><h1>Projetos</h1><p>Eventos, material reservado e orçamentos.</p></div><button class="btn" data-act="newProj">Novo projeto</button></div>
+  const head = `<div class="head"><div><h1>Projetos</h1><p>Eventos, material reservado e orçamentos.</p></div><div class="row"><button class="btn ghost" data-act="tplOpen" data-src="">A partir de modelo ou cópia</button><button class="btn" data-act="newProj">Novo projeto</button></div></div>
+  ${tplCard()}
   <div class="tiles">
     <div class="tile"><b>${live.length}</b><span>Projetos ativos</span></div>
     <div class="tile"><b>${S.projects.reduce((s, x) => s + x.conflicts.length, 0)}</b><span>Conflitos de stock</span></div></div>`;
@@ -307,6 +321,7 @@ function projectDetail(p) {
     ${partnerBlock(p)}
     <div class="row" style="margin-top:14px"><a class="btn" href="/api/projects/${p.id}/quote.pdf" target="_blank" rel="noopener">Orçamento em PDF</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Folha de processo e carga (PDF)</a>
+      <button class="btn ghost" data-act="tplOpen" data-src="p:${p.id}">Duplicar projeto</button><button class="btn ghost" data-act="tplSave">Guardar como modelo</button>
       <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
       <button class="btn ghost" data-act="exportMoloni" ${S.settings.inv_connected ? '' : `disabled title="Ligue o programa de faturação em Administração"`}>${p.moloni_export ? 'Exportar de novo para o ' : 'Exportar para o '}${esc(S.settings.inv_name || 'Moloni')}</button>
       ${p.sub_company_id ? `<a class="btn ghost" href="/api/projects/${p.id}/ordem-servico.pdf" target="_blank" rel="noopener">Ordem de serviço: ${esc(p.sub_company_name)} (PDF)</a>` : ''}
@@ -1290,6 +1305,17 @@ document.addEventListener('click', e => {
     mDone: () => { const n = prompt('Notas (opcional): o que foi feito?', ''); if (n === null) return; const c = prompt('Custo em € (opcional):', ''); if (c === null) return; act(() => api('POST', `/api/maintenance/${t.dataset.mid}/done`, { notes: n, cost_cents: Math.round((parseFloat(String(c).replace(',', '.')) || 0) * 100) })); },
     mDel: () => { if (confirm('Apagar esta tarefa? O histórico já registado mantém-se.')) act(() => api('DELETE', `/api/maintenance/${t.dataset.mid}`)); },
     onbHide: () => { try { localStorage.setItem(onbKey(), '1'); } catch {} S.onb = null; render(); },
+    tplOpen: () => { S.tplOpen = { src: t.dataset.src || '' }; S.sel = null; S.view = 'projetos'; render(); window.scrollTo(0, 0); },
+    tplClose: () => { S.tplOpen = null; render(); },
+    tplGo: () => act(async () => {
+      const src = $('#tp-src').value; if (!src) throw new Error('Escolha o modelo ou o projeto a copiar.');
+      const start = $('#tp-start').value; if (!start) throw new Error('Indique a data de início.');
+      const name = $('#tp-name').value.trim(), [k, id] = src.split(':');
+      const p = k === 't' ? await api('POST', `/api/templates/${id}/use`, { name, start }) : await api('POST', `/api/projects/${id}/duplicate`, { name, start });
+      S.tplOpen = null; S.sel = p.id; S.view = 'projetos'; toast(p.skipped ? `Projeto criado. ${p.skipped} linha(s) ignorada(s) porque já não existem.` : 'Projeto criado.');
+    }),
+    tplDel: () => { if (confirm('Apagar este modelo?')) act(() => api('DELETE', '/api/templates/' + t.dataset.id)); },
+    tplSave: () => { const n = prompt('Nome do modelo:', S.projects.find(x => x.id === S.sel)?.name || ''); if (n) act(async () => { await api('POST', '/api/templates', { project_id: S.sel, name: n }); toast('Modelo guardado.'); }); },
     goImport: () => { S.impKind = t.dataset.kind; S.imp = null; S.impCheck = null; S.impResult = null; S.view = 'utilizadores'; S.sel = null; render(); setTimeout(() => document.getElementById('imp-kind')?.scrollIntoView({ block: 'center' }), 50); },
     onbGo: () => { S.view = t.dataset.v; S.sel = null; render(); window.scrollTo(0, 0); },
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
