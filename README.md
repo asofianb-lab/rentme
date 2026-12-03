@@ -298,3 +298,6 @@ Os administradores veem no ecrã de Projetos uma lista "Primeiros passos" (dados
 
 ## App da equipa (perfil colaborador)
 Ecrã **Hoje** com o próximo trabalho (chamada, viatura, local, horários do dia, como chegar, ligar ao escritório, folha de processo e carga). Cada colaborador confirma a escala ("Confirmo que vi a escala"); se datas, local, horários ou chamada mudarem depois, aparece **Alterado** até voltar a confirmar. Sem valores monetários.
+
+## Painel de superutilizador (/super)
+Métricas e empresas em risco; saúde do sistema (erros, disco, cópias); "Gerir" por empresa: entrar como a empresa (sessão de suporte de 2 h, com barra visível e registo), prolongar teste, faturas Stripe, módulos desativados, limite de projetos, domínio próprio (`/api/public/host-company`), restaurar cópia diária e apagar dados (RGPD, 30 dias em quarentena em `deleted/`); avisos dentro da app; email em massa; pedidos de suporte (`SUPPORT_EMAIL` opcional para notificação); registo de ações do superutilizador.

@@ -59,7 +59,7 @@ async function load() {
   await loadWork(); await loadPayroll(); await loadAbsences();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
-  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); if (S.me.plan !== 'essencial' && S.me.plan !== 'profissional') { S.wh = await api('GET', '/api/webhooks'); S.apk = await api('GET', '/api/apikey'); } S.ical = (await api('GET', '/api/ical')).token; }
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); if (S.me.plan !== 'essencial' && S.me.plan !== 'profissional') { S.wh = await api('GET', '/api/webhooks'); S.apk = await api('GET', '/api/apikey'); } S.ical = (await api('GET', '/api/ical')).token; S.support = await api('GET', '/api/support').catch(() => []); }
   applyScan();
 }
 
@@ -950,6 +950,10 @@ function viewUsers() {
       ${C.has_logo ? '<button class="btn ghost small danger" data-act="rmLogo">Remover logótipo</button>' : ''}</div>
     <p class="note">Logótipo em PNG ou JPG; é reduzido automaticamente. Fundo transparente fica melhor (PNG).</p>
     <button class="btn" data-act="saveCompany">Guardar dados da empresa</button></div>
+  <div class="card" style="margin-top:16px"><h2>Suporte</h2><p class="note">Precisa de ajuda ou quer pedir uma alteração à sua conta? Escreva-nos e respondemos por email e aqui.</p>
+    <div class="grid2"><label class="span2">Assunto<input id="sp-s" maxlength="120"></label><label class="span2">Mensagem<textarea id="sp-m" rows="4" maxlength="4000"></textarea></label></div>
+    <button class="btn" data-act="sendSupport">Enviar pedido</button>
+    ${(S.support || []).length ? `<h3 style="margin-top:14px">Os seus pedidos</h3>${S.support.map(x => `<div class="card" style="margin:8px 0;background:var(--bg)"><b>${esc(x.subject)}</b> <span class="pill ${x.status === 'aberto' ? 'warn' : x.status === 'fechado' ? 'muted' : 'good'}">${esc(x.status)}</span><div class="note">${esc(String(x.created).slice(0, 10))}</div><p style="white-space:pre-wrap">${esc(x.message)}</p>${x.reply ? `<p style="white-space:pre-wrap"><b>Resposta:</b> ${esc(x.reply)}</p>` : ''}</div>`).join('')}` : ''}</div>
   <div class="card" style="margin-top:16px"><h2>Deslocações: preço por km</h2><p class="note">Valores por defeito ao adicionar uma deslocação a um projeto. Cada deslocação pode depois ser ajustada.</p>
     <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
@@ -1049,6 +1053,7 @@ function renderLogin() {
     try { S.me = await api('POST', '/api/login', { email: $('#l-email').value, password: $('#l-pw').value, company: $('#l-co').value }); S.me = await api('GET', '/api/me'); S.showErr = ''; S.needCo = false; await load(); render(); }
     catch (err) { S.showErr = err.message; $('#l-err').textContent = err.message; if (err.data?.need_company) { S.needCo = true; $('#l-co-wrap').hidden = false; $('#l-co').focus(); } }
   };
+  if (!S.coCode) fetch('/api/public/host-company').then(r => r.json()).then(d => { if (d.slug && $('#l-co')) $('#l-co').value = d.slug; }).catch(() => { });
   startLoginBg();
 }
 
@@ -1329,6 +1334,7 @@ document.addEventListener('click', e => {
       await api('POST', '/api/faults', { item_id: +F.item_id || 0, unit: F.unit, description: F.description, severity: F.severity });
       S.fForm = { item_id: '', unit: '', description: '', severity: 'media' }; toast('Avaria enviada.');
     }),
+    sendSupport: () => act(async () => { await api('POST', '/api/support', { subject: $('#sp-s').value, message: $('#sp-m').value }); S.support = await api('GET', '/api/support'); toast('Pedido enviado. Obrigado!'); }),
     saveCompany: () => act(async () => {
       await api('PUT', '/api/company', { name: $('#co-name').value, address: $('#co-address').value, vat: $('#co-vat').value, phone: $('#co-phone').value, email: $('#co-email').value, iban: $('#co-iban').value, color: $('#co-color').value, color_dark: $('#co-color-dark').value, terms: $('#co-terms').value, contract: $('#co-contract').value, deposit_pct: +$('#co-dep').value || 30, balance_days: $('#co-bal').value === '' ? 30 : +$('#co-bal').value, reminders: $('#co-rem').checked });
       S.me = await api('GET', '/api/me'); toast('Dados da empresa guardados.');
@@ -1549,6 +1555,26 @@ document.addEventListener('change', async e => {
   if (S.form === F && F.suggFor === name) render();
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
+/* Barra do sistema: sessão de suporte (superutilizador) e avisos da plataforma */
+const impName = () => { const m = /(?:^|; )imp=([^;]*)/.exec(document.cookie); return m ? decodeURIComponent(m[1]) : ''; };
+async function sysBar() {
+  let bar = document.getElementById('sysbar');
+  if (!S.me) { bar?.remove(); return; }
+  if (S.ann === undefined) { S.ann = []; api('GET', '/api/announcements').then(a => { S.ann = a; sysBar(); }).catch(() => { }); }
+  let seen = []; try { seen = JSON.parse(localStorage.getItem('annSeen') || '[]'); } catch { }
+  const parts = [];
+  if (impName()) parts.push(`<div class="sysb" style="background:#b45309;color:#fff"><span><b>Sessão de suporte</b>: está a ver ${esc(impName())} como superutilizador. As suas ações ficam registadas.</span><button class="btn small" data-sys="endimp">Terminar</button></div>`);
+  for (const a of S.ann || []) if (!seen.includes(a.id)) parts.push(`<div class="sysb" style="background:${a.level === 'warn' ? '#92400e' : '#1e3a5f'};color:#fff"><span>${esc(a.text)}</span><button class="btn ghost small" data-sys="ann" data-id="${a.id}" style="color:#fff">Fechar</button></div>`);
+  if (!parts.length) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'sysbar'; bar.style.cssText = 'position:sticky;top:0;z-index:60'; document.body.prepend(bar); }
+  bar.innerHTML = parts.join('');
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-sys]'); if (!b) return;
+  if (b.dataset.sys === 'ann') { let seen = []; try { seen = JSON.parse(localStorage.getItem('annSeen') || '[]'); } catch { } seen.push(+b.dataset.id); try { localStorage.setItem('annSeen', JSON.stringify(seen.slice(-50))); } catch { } sysBar(); }
+  if (b.dataset.sys === 'endimp') { try { await api('POST', '/api/logout'); } catch { } document.cookie = 'imp=; Path=/; Max-Age=0'; window.close(); location.href = '/super'; }
+});
+const render1 = render; render = function () { render1(); sysBar(); };
 (async () => {
   try { S.me = await api('GET', '/api/me'); await load(); } catch { S.me = null; }
   render();

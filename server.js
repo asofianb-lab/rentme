@@ -334,6 +334,7 @@ function initSchema2() {
   db.exec(`CREATE TABLE IF NOT EXISTS employee_bonuses(id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
     month TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
   if (!db.prepare('PRAGMA table_info(employees)').all().some(x => x.name === 'access_pw')) db.exec("ALTER TABLE employees ADD COLUMN access_pw TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare('PRAGMA table_info(sessions)').all().some(x => x.name === 'imp')) db.exec("ALTER TABLE sessions ADD COLUMN imp TEXT NOT NULL DEFAULT ''");
   db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS project_checks(project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, out_qty INTEGER NOT NULL DEFAULT 0, in_qty INTEGER NOT NULL DEFAULT 0, out_by TEXT NOT NULL DEFAULT '', out_at TEXT, in_by TEXT NOT NULL DEFAULT '', in_at TEXT, PRIMARY KEY(project_id,item_id))`);
   db.exec('CREATE TABLE IF NOT EXISTS company_logo(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, type TEXT NOT NULL)');
@@ -1284,8 +1285,15 @@ function ensurePartnerRecords(slug, name) {
   return { warehouse_id: w.id, client_id: c.id };
 }
 /* ---------- Subscrições: página de preços, registo automático depois do pagamento (Stripe Checkout) ---------- */
-for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', "TEXT NOT NULL DEFAULT ''"], ['stripe_sub', "TEXT NOT NULL DEFAULT ''"], ['sub_status', "TEXT NOT NULL DEFAULT ''"], ['period_end', "TEXT NOT NULL DEFAULT ''"], ['max_users', 'INTEGER NOT NULL DEFAULT 0'], ['extra_users', 'INTEGER NOT NULL DEFAULT 0'], ['stripe_extra_item', "TEXT NOT NULL DEFAULT ''"]])
+for (const [c, d] of [['plan', "TEXT NOT NULL DEFAULT ''"], ['stripe_customer', "TEXT NOT NULL DEFAULT ''"], ['stripe_sub', "TEXT NOT NULL DEFAULT ''"], ['sub_status', "TEXT NOT NULL DEFAULT ''"], ['period_end', "TEXT NOT NULL DEFAULT ''"], ['max_users', 'INTEGER NOT NULL DEFAULT 0'], ['extra_users', 'INTEGER NOT NULL DEFAULT 0'], ['stripe_extra_item', "TEXT NOT NULL DEFAULT ''"], ['flags', "TEXT NOT NULL DEFAULT ''"], ['max_projects', 'INTEGER NOT NULL DEFAULT 0'], ['domain', "TEXT NOT NULL DEFAULT ''"]])
   if (!master.prepare('PRAGMA table_info(companies)').all().some(x => x.name === c)) master.exec(`ALTER TABLE companies ADD COLUMN ${c} ${d}`);
+master.exec(`CREATE TABLE IF NOT EXISTS super_audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, slug TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, text TEXT NOT NULL, level TEXT NOT NULL DEFAULT 'info', created TEXT NOT NULL, until TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS support_requests(id INTEGER PRIMARY KEY, slug TEXT NOT NULL, user_name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'aberto', reply TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, replied TEXT NOT NULL DEFAULT '');`);
+const saudit = (who, action, slug = '', detail = '') => { try { master.prepare('INSERT INTO super_audit(at,who,action,slug,detail) VALUES(?,?,?,?,?)').run(new Date().toISOString(), who, action, slug, String(detail).slice(0, 300)); master.prepare('DELETE FROM super_audit WHERE id<=(SELECT MAX(id)-3000 FROM super_audit)').run(); } catch { } };
+const ERRLOG = []; const logErr = (where, msg) => { ERRLOG.unshift({ at: new Date().toISOString(), where: String(where).slice(0, 120), msg: String(msg).slice(0, 300) }); ERRLOG.length = Math.min(ERRLOG.length, 50); };
+process.on('uncaughtException', e => { console.error(e); logErr('uncaught', e.message); });
+process.on('unhandledRejection', e => { console.error(e); logErr('unhandled', e?.message || e); });
 master.exec(`CREATE TABLE IF NOT EXISTS signups(id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL, company_name TEXT NOT NULL, admin_name TEXT NOT NULL, admin_email TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pendente', slug TEXT NOT NULL DEFAULT '', temp_pw TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`);
 /* Planos (preços em cêntimos, sem IVA). Podem ser alterados com a variável PLANS_JSON. Anual = 10 meses. */
@@ -1602,7 +1610,7 @@ function superFrom(req) {
 function userFrom(req) {
   const m = /^\d+\.([a-f0-9]{64})$/.exec(cookieOf(req, 'sid'));
   if (!m || !als.getStore()) return null;
-  return db.prepare('SELECT u.id,u.email,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?').get(sha(m[1]), Date.now()) || null;
+  return db.prepare('SELECT u.id,u.email,u.name,u.role,s.imp FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?').get(sha(m[1]), Date.now()) || null;
 }
 const need = (cond, msg = 'Dados inválidos.') => { if (!cond) throw new HttpError(400, msg); };
 const int = (v, min = 0, max = 1e9) => Number.isInteger(v) && v >= min && v <= max;
@@ -1735,6 +1743,11 @@ async function api(req, res, url) {
 
   /* ----- Público: planos, subscrição e estado do registo ----- */
   if (parts[0] === 'public') {
+    if (parts[1] === 'host-company' && method === 'GET') {   // domínio próprio: o login já sabe a empresa
+      const h = String(req.headers.host || '').split(':')[0].toLowerCase();
+      const r = h && master.prepare("SELECT slug,name FROM companies WHERE domain=? AND domain<>'' AND active=1").get(h);
+      return send(res, 200, r ? { slug: r.slug, name: r.name } : {});
+    }
     if (parts[1] === 'plans' && method === 'GET') return send(res, 200, { plans: PLANS, payments: !!STRIPE().key, trial_days: +process.env.TRIAL_DAYS || 0 });
     if (parts[1] === 'checkout' && method === 'POST') {
       const ip = req.socket.remoteAddress, now = Date.now(), hits = (signupHits.get(ip) || []).filter(t => now - t < 3600e3);
@@ -1771,7 +1784,8 @@ async function api(req, res, url) {
       const ip = req.socket.remoteAddress;
       if (tooMany(ip)) throw new HttpError(429, 'Demasiadas tentativas. Tente novamente dentro de 15 minutos.');
       const u = str(body.email) && str(body.password, 500) && master.prepare('SELECT * FROM supers WHERE email=?').get(body.email.trim().toLowerCase());
-      if (!u || !checkPw(body.password, u.pw)) { attempts.get(ip).push(Date.now()); throw new HttpError(401, 'Email ou palavra-passe incorretos.'); }
+      if (!u || !checkPw(body.password, u.pw)) { attempts.get(ip).push(Date.now()); saudit(String(body.email || '').slice(0, 100), 'login falhado', '', ip); throw new HttpError(401, 'Email ou palavra-passe incorretos.'); }
+      saudit(u.email, 'login', '', ip);
       const token = crypto.randomBytes(32).toString('hex');
       master.prepare('DELETE FROM super_sessions WHERE expires<?').run(Date.now());
       master.prepare('INSERT INTO super_sessions(token,super_id,expires) VALUES(?,?,?)').run(sha(token), u.id, Date.now() + 7 * 864e5);
@@ -1791,7 +1805,7 @@ async function api(req, res, url) {
         const lastLogin = als.run(c, () => { const m = db.prepare('SELECT MAX(expires) m FROM sessions').get().m; return m ? new Date(m - SESSION_DAYS * 864e5).toISOString().slice(0, 10) : ''; });
         const recent = als.run(c, () => db.prepare("SELECT COUNT(*) n FROM projects WHERE start>=date('now','-30 day')").get().n);
         let size = 0; try { size = fs.statSync(r.file).size; } catch { }
-        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', max_users: r.max_users || 0, sub_status: r.sub_status || '', period_end: r.period_end || '', extra_users: r.extra_users || 0, last_login: lastLogin, recent_projects: recent, size, month_cents: PLANS.find(p => p.id === r.plan)?.month || 0, ...n };
+        return { id: r.id, slug: r.slug, name: r.name, active: !!r.active, created: r.created, plan: r.plan || '', max_users: r.max_users || 0, sub_status: r.sub_status || '', period_end: r.period_end || '', extra_users: r.extra_users || 0, flags: r.flags || '[]', max_projects: r.max_projects || 0, domain: r.domain || '', last_login: lastLogin, recent_projects: recent, size, month_cents: PLANS.find(p => p.id === r.plan)?.month || 0, ...n };
       }));
     }
     if (parts[1] === 'backups' && method === 'GET') {   // cópias diárias no servidor
@@ -1799,7 +1813,7 @@ async function api(req, res, url) {
       try { days = fs.readdirSync(root).sort().reverse().map(d => ({ day: d, files: fs.readdirSync(path.join(root, d)).length, size: fs.readdirSync(path.join(root, d)).reduce((a, f) => a + fs.statSync(path.join(root, d, f)).size, 0) })); } catch { }
       return send(res, 200, days);
     }
-    if (parts[1] === 'backups' && method === 'POST') { backupAll(true); return send(res, 200, { ok: true }); }
+    if (parts[1] === 'backups' && method === 'POST') { backupAll(true); saudit(sup.email, 'cópia manual'); return send(res, 200, { ok: true }); }
     if (parts[1] === 'companies' && parts[2] && parts[3] === 'backup' && method === 'GET') {
       const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]); if (!row) throw new HttpError(404, 'Empresa não encontrada.');
       const tmp = path.join(os.tmpdir(), `bk-${crypto.randomBytes(6).toString('hex')}.db`);
@@ -1810,6 +1824,72 @@ async function api(req, res, url) {
     if (parts[1] === 'companies' && parts[2] && parts[3] === 'export.zip' && method === 'GET') {
       const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]); if (!row) throw new HttpError(404, 'Empresa não encontrada.');
       return send(res, 200, exportAllZip(openCompany(row).db, row.name), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="dados-${row.slug}-${new Date().toISOString().slice(0, 10)}.zip"` });
+    }
+    const A = (action, slug = '', detail = '') => saudit(sup.email, action, slug, detail);
+    if (parts[1] === 'audit' && method === 'GET') return send(res, 200, master.prepare('SELECT at,who,action,slug,detail FROM super_audit ORDER BY id DESC LIMIT 200').all());
+    if (parts[1] === 'health' && method === 'GET') {
+      let disk = null; try { const st = fs.statfsSync(DATA_DIR); disk = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }; } catch { }
+      let lastBk = null; try { const d = fs.readdirSync(path.join(DATA_DIR, 'backups')).sort().pop(); if (d) lastBk = { day: d, at: fs.statSync(path.join(DATA_DIR, 'backups', d, 'master.db')).mtime.toISOString() }; } catch { }
+      let masterSize = 0; try { masterSize = fs.statSync(path.join(DATA_DIR, "master.db")).size; } catch { }
+      const mem = process.memoryUsage();
+      return send(res, 200, { uptime: Math.round(process.uptime()), node: process.version, rss: mem.rss, heap: mem.heapUsed, disk, master_size: masterSize, last_backup: lastBk, stripe: !!STRIPE().key, mail: (() => { try { return als.run(openCompany(master.prepare('SELECT * FROM companies ORDER BY id LIMIT 1').get()), () => mailConfig().configured); } catch { return false; } })(), errors: ERRLOG });
+    }
+    if (parts[1] === 'metrics' && method === 'GET') {
+      const cos = master.prepare('SELECT * FROM companies').all(), months = [];
+      for (let i = 5; i >= 0; i--) { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - i); months.push(d.toISOString().slice(0, 7)); }
+      const proj = Object.fromEntries(months.map(m => [m, 0])), newCo = Object.fromEntries(months.map(m => [m, 0])); let act30 = 0, totalUsers = 0, ptot = 0;
+      for (const r of cos) {
+        if (newCo[r.created.slice(0, 7)] !== undefined) newCo[r.created.slice(0, 7)]++;
+        try { als.run(openCompany(r), () => {
+          for (const x of db.prepare("SELECT substr(start,1,7) m, COUNT(*) n FROM projects GROUP BY 1").all()) if (proj[x.m] !== undefined) proj[x.m] += x.n;
+          ptot += db.prepare('SELECT COUNT(*) n FROM projects').get().n; totalUsers += db.prepare('SELECT COUNT(*) n FROM users').get().n;
+          act30 += db.prepare('SELECT COUNT(DISTINCT user_id) n FROM sessions WHERE expires>=?').get(Date.now() + (SESSION_DAYS - 30) * 864e5).n;
+        }); } catch { }
+      }
+      const st = k => cos.filter(c => c.sub_status === k).length, today = new Date().toISOString().slice(0, 10), in7 = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+      const everSubs = st('active') + st('canceled') + st('past_due');
+      const lastSeen = r => als.run(openCompany(r), () => { const m = db.prepare('SELECT MAX(expires) m FROM sessions').get().m; return m ? new Date(m - SESSION_DAYS * 864e5).toISOString().slice(0, 10) : ''; });
+      const risk = cos.filter(c => c.active || c.sub_status).map(r => {
+        const why = []; if (r.sub_status === 'past_due') why.push('pagamento em atraso'); if (r.sub_status === 'canceled') why.push('subscrição cancelada');
+        if (r.sub_status === 'trialing' && r.period_end && r.period_end <= in7) why.push(r.period_end < today ? 'teste terminado' : 'teste termina em ' + r.period_end);
+        const l = r.active ? lastSeen(r) : ''; if (r.active && (!l || l < new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))) why.push('sem acesso há mais de 30 dias');
+        return why.length ? { slug: r.slug, name: r.name, why: why.join(' · ') } : null;
+      }).filter(Boolean);
+      return send(res, 200, { months, projects: months.map(m => proj[m]), new_companies: months.map(m => newCo[m]), active_users_30d: act30, users: totalUsers, projects_total: ptot,
+        funnel: { signups: master.prepare('SELECT COUNT(*) n FROM signups').get().n, activated: master.prepare("SELECT COUNT(*) n FROM signups WHERE status='ativa'").get().n, trialing: st('trialing'), paid: st('active'), lost: st('canceled') + st('past_due') },
+        conversion_pct: everSubs + st('trialing') ? Math.round(100 * st('active') / (everSubs + st('trialing'))) : null, risk });
+    }
+    if (parts[1] === 'announcements') {
+      if (method === 'GET') return send(res, 200, master.prepare('SELECT * FROM announcements ORDER BY id DESC LIMIT 30').all());
+      if (method === 'POST') {
+        need(str(body.text, 500), 'Escreva a mensagem (até 500 caracteres).');
+        const level = ['info', 'warn'].includes(body.level) ? body.level : 'info', until = /^\d{4}-\d{2}-\d{2}$/.test(body.until || '') ? body.until : '';
+        master.prepare('INSERT INTO announcements(text,level,created,until) VALUES(?,?,?,?)').run(body.text.trim(), level, new Date().toISOString().slice(0, 10), until);
+        A('aviso na app', '', body.text.trim().slice(0, 100)); return send(res, 201, { ok: true });
+      }
+      if (method === 'DELETE' && parts[2]) { master.prepare('DELETE FROM announcements WHERE id=?').run(+parts[2]); A('aviso removido', '', parts[2]); return send(res, 200, { ok: true }); }
+    }
+    if (parts[1] === 'broadcast' && method === 'POST') {   // email em massa aos administradores das empresas ativas
+      need(str(body.subject, 150) && str(body.text, 6000), 'Indique o assunto e o texto.');
+      const first = master.prepare('SELECT * FROM companies ORDER BY id LIMIT 1').get();
+      const cfg = als.run(openCompany(first), () => mailConfig()); need(cfg.configured, 'O envio de email não está configurado no servidor.');
+      const to = new Set(); const sel = master.prepare('SELECT * FROM companies WHERE active=1').all().filter(c => !body.plan || c.plan === body.plan);
+      for (const r of sel) try { als.run(openCompany(r), () => { for (const u of db.prepare("SELECT email FROM users WHERE role='admin'").all()) if (EMAIL_RE.test(u.email)) to.add(u.email); }); } catch { }
+      if (body.dry) return send(res, 200, { recipients: to.size });
+      let ok = 0, fail = 0; for (const e of to) { try { await sendText({ ...cfg, fromName: 'Rentcase' }, e, body.subject.trim(), body.text.trim()); ok++; } catch (x) { fail++; console.error('Broadcast:', x.message); } }
+      A('email em massa', '', `${body.subject.trim().slice(0, 80)} (${ok} enviados, ${fail} falhas)`); return send(res, 200, { sent: ok, failed: fail });
+    }
+    if (parts[1] === 'support') {
+      if (method === 'GET') return send(res, 200, master.prepare('SELECT s.*, c.name company FROM support_requests s LEFT JOIN companies c ON c.slug=s.slug ORDER BY (s.status=\'fechado\'), s.id DESC LIMIT 100').all());
+      if (method === 'POST' && parts[2] && parts[3] === 'reply') {
+        const r = master.prepare('SELECT * FROM support_requests WHERE id=?').get(+parts[2]); if (!r) throw new HttpError(404, 'Pedido não encontrado.');
+        need(str(body.reply, 4000), 'Escreva a resposta.');
+        master.prepare("UPDATE support_requests SET reply=?, status=?, replied=? WHERE id=?").run(body.reply.trim(), body.close ? 'fechado' : 'respondido', new Date().toISOString(), r.id);
+        A('resposta a suporte', r.slug, r.subject.slice(0, 80));
+        if (EMAIL_RE.test(r.email)) { try { const first = master.prepare('SELECT * FROM companies ORDER BY id LIMIT 1').get(); const cfg = als.run(openCompany(first), () => mailConfig()); if (cfg.configured) await sendText({ ...cfg, fromName: 'Rentcase' }, r.email, 'Re: ' + r.subject, body.reply.trim()); } catch (e) { console.error('Suporte:', e.message); } }
+        return send(res, 200, { ok: true });
+      }
+      if (method === 'POST' && parts[2] && parts[3] === 'close') { master.prepare("UPDATE support_requests SET status='fechado' WHERE id=?").run(+parts[2]); return send(res, 200, { ok: true }); }
     }
     if (parts[1] === 'companies' && method === 'POST' && !parts[2]) {
       need(str(body.name, 100), 'Indique o nome da empresa.');
@@ -1822,6 +1902,7 @@ async function api(req, res, url) {
       const pl = PLANS.find(p => p.id === body.plan); if (pl) master.prepare('UPDATE companies SET plan=?, max_users=? WHERE id=?').run(pl.id, pl.users || 0, row.id);
       const c = openCompany(row);
       als.run(c, () => seedAdmin(body.admin_email.trim().toLowerCase(), str(body.admin_name, 100) ? body.admin_name.trim() : 'Administrador', pw));
+      A('empresa criada', slug, row.name);
       return send(res, 201, { id: row.id, slug, name: row.name, plan: pl?.name || '', admin_email: body.admin_email.trim().toLowerCase(), password: pw });
     }
     if (parts[1] === 'demo' && method === 'POST') {   // cria a empresa de demonstração (idempotente)
@@ -1831,24 +1912,77 @@ async function api(req, res, url) {
     if (parts[1] === 'companies' && parts[2]) {
       const row = master.prepare('SELECT * FROM companies WHERE id=?').get(+parts[2]);
       if (!row) throw new HttpError(404, 'Empresa não encontrada.');
+      if (parts[3] === 'impersonate' && method === 'POST') {   // entrar como a empresa (suporte), sessão de 2 h com registo
+        if (!row.active) throw new HttpError(400, 'A empresa está suspensa.');
+        const c = openCompany(row);
+        const u = als.run(c, () => (str(body.email, 200) ? db.prepare("SELECT * FROM users WHERE email=?").get(body.email.trim().toLowerCase()) : db.prepare("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1").get()));
+        if (!u) throw new HttpError(404, 'Utilizador não encontrado.');
+        const token = crypto.randomBytes(32).toString('hex');
+        als.run(c, () => db.prepare('INSERT INTO sessions(token,user_id,expires,imp) VALUES(?,?,?,?)').run(sha(token), u.id, Date.now() + 2 * 36e5, sup.email));
+        A('entrou como empresa', row.slug, u.email);
+        return send(res, 200, { ok: true, slug: row.slug, email: u.email }, { 'Set-Cookie': [sessionCookie(req, 'sid', `${c.id}.${token}`, 7200), `imp=${encodeURIComponent(row.name)}; Path=/; SameSite=Lax; Max-Age=7200`] });
+      }
+      if (parts[3] === 'flags' && method === 'PUT') {   // módulos desativados, limite de projetos e domínio próprio
+        const ok = ['financeiro', 'artistas', 'compras', 'parceiros', 'importacao', 'faturacao', 'api', 'despesas'];
+        const off = Array.isArray(body.off) ? body.off.filter(k => ok.includes(k)) : [];
+        const mp = Number.isInteger(body.max_projects) && body.max_projects >= 0 && body.max_projects <= 1e6 ? body.max_projects : 0;
+        const dom = String(body.domain || '').trim().toLowerCase();
+        need(!dom || /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(dom), 'Domínio inválido.');
+        if (dom && master.prepare('SELECT 1 FROM companies WHERE domain=? AND id<>?').get(dom, row.id)) throw new HttpError(409, 'Esse domínio já está atribuído a outra empresa.');
+        master.prepare('UPDATE companies SET flags=?, max_projects=?, domain=? WHERE id=?').run(JSON.stringify(off), mp, dom, row.id);
+        A('controlo da empresa', row.slug, `desativados: ${off.join(',') || '—'}; projetos: ${mp || '∞'}; domínio: ${dom || '—'}`); return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'trial' && method === 'POST') {   // prolonga o período de teste
+        need(Number.isInteger(body.days) && body.days >= 1 && body.days <= 365, 'Indique entre 1 e 365 dias.');
+        const today = new Date().toISOString().slice(0, 10), base = row.period_end && row.period_end > today ? row.period_end : today;
+        const end = new Date(Date.parse(base) + body.days * 864e5).toISOString().slice(0, 10);
+        if (row.stripe_sub && STRIPE().key) await stripeCall(`/v1/subscriptions/${row.stripe_sub}`, { trial_end: Math.floor(Date.parse(end) / 1000), proration_behavior: 'none' });
+        master.prepare("UPDATE companies SET period_end=?, sub_status=CASE WHEN sub_status IN ('','canceled','past_due') THEN 'trialing' ELSE sub_status END, active=1 WHERE id=?").run(end, row.id);
+        A('teste prolongado', row.slug, `+${body.days} dias, até ${end}`); return send(res, 200, { ok: true, period_end: end });
+      }
+      if (parts[3] === 'invoices' && method === 'GET') {
+        if (!row.stripe_customer || !STRIPE().key) return send(res, 200, []);
+        const r = await stripeCall('/v1/invoices', { customer: row.stripe_customer, limit: 12 }, 'GET');
+        return send(res, 200, (r.data || []).map(i => ({ number: i.number || i.id, date: i.created ? new Date(i.created * 1000).toISOString().slice(0, 10) : '', status: i.status, amount_cents: i.amount_due ?? i.total ?? 0, paid: !!i.paid, url: i.hosted_invoice_url || '' })));
+      }
+      if (parts[3] === 'restore' && method === 'POST') {   // repõe a empresa a partir de uma cópia diária
+        need(typeof body.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.day), 'Dia inválido.');
+        need(body.confirm === row.slug, 'Escreva o código da empresa para confirmar.');
+        const src = path.join(DATA_DIR, 'backups', body.day, row.slug + '.db'); if (!fs.existsSync(src)) throw new HttpError(404, 'Não há cópia dessa empresa nesse dia.');
+        const keep = path.join(DATA_DIR, 'backups', `antes-restauro-${row.slug}-${Date.now()}.db`);
+        openCompany(row).db.exec(`VACUUM INTO '${keep.replace(/'/g, "''")}'`);
+        const o = opened.get(row.id); try { o?.db.close(); } catch { } opened.delete(row.id);
+        for (const x of ['-wal', '-shm']) fs.rmSync(row.file + x, { force: true });
+        fs.copyFileSync(src, row.file); openCompany(row);
+        A('restauro', row.slug, `cópia de ${body.day}`); return send(res, 200, { ok: true });
+      }
+      if (parts[3] === 'delete' && method === 'POST') {   // RGPD: apagar todos os dados da empresa (fica 30 dias em quarentena)
+        need(body.confirm === row.slug, 'Escreva o código da empresa para confirmar.');
+        const o = opened.get(row.id); try { o?.db.close(); } catch { } opened.delete(row.id);
+        const qd = path.join(DATA_DIR, 'deleted'); fs.mkdirSync(qd, { recursive: true });
+        for (const x of ['', '-wal', '-shm']) try { fs.renameSync(row.file + x, path.join(qd, `${row.slug}-${new Date().toISOString().slice(0, 10)}.db${x}`)); } catch { }
+        master.prepare('DELETE FROM partner_links WHERE slug_a=? OR slug_b=?').run(row.slug, row.slug);
+        master.prepare('DELETE FROM companies WHERE id=?').run(row.id);
+        A('empresa apagada', row.slug, row.name); return send(res, 200, { ok: true });
+      }
       if (parts[3] === 'active' && method === 'PUT') {
-        master.prepare('UPDATE companies SET active=? WHERE id=?').run(body.active ? 1 : 0, row.id);
+        master.prepare('UPDATE companies SET active=? WHERE id=?').run(body.active ? 1 : 0, row.id); A(body.active ? 'empresa reativada' : 'empresa suspensa', row.slug);
         if (!body.active) opened.delete(row.id);
         return send(res, 200, { ok: true });
       }
       if (parts[3] === 'max-users' && method === 'PUT') {   // limite de utilizadores à medida (0 = sem limite)
         need(Number.isInteger(body.max_users) && body.max_users >= 0 && body.max_users <= 100000, 'Indique um número inteiro (0 = sem limite).');
-        master.prepare('UPDATE companies SET max_users=? WHERE id=?').run(body.max_users, row.id);
+        master.prepare('UPDATE companies SET max_users=? WHERE id=?').run(body.max_users, row.id); A('limite de utilizadores', row.slug, body.max_users);
         return send(res, 200, { ok: true });
       }
       if (parts[3] === 'plan' && method === 'PUT') {   // muda o plano (ou tira o plano: sem limites)
         const pl = PLANS.find(p => p.id === body.plan); need(pl || body.plan === '', 'Plano inválido.');
         master.prepare('UPDATE companies SET plan=?, max_users=? WHERE id=?').run(pl ? pl.id : '', pl ? (pl.users || 0) + (pl.id === 'profissional' ? row.extra_users || 0 : 0) : 0, row.id);
-        return send(res, 200, { ok: true });
+        A('plano alterado', row.slug, body.plan || 'sem plano'); return send(res, 200, { ok: true });
       }
       if (parts[3] === 'rename' && method === 'PUT') {
         need(str(body.name, 100), 'Indique o nome.');
-        master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), row.id);
+        master.prepare('UPDATE companies SET name=? WHERE id=?').run(body.name.trim(), row.id); A('empresa renomeada', row.slug, body.name.trim());
         return send(res, 200, { ok: true });
       }
       if (parts[3] === 'reset-admin' && method === 'POST') {   // gera nova palavra-passe para um administrador da empresa
@@ -1856,7 +1990,7 @@ async function api(req, res, url) {
         const pw = crypto.randomBytes(9).toString('base64url');
         const done = als.run(openCompany(row), () => db.prepare("UPDATE users SET pw=? WHERE email=? AND role='admin'").run(hashPw(pw), body.email.trim().toLowerCase()).changes);
         if (!done) throw new HttpError(404, 'Administrador não encontrado nessa empresa.');
-        return send(res, 200, { password: pw });
+        A('nova palavra-passe de administrador', row.slug, body.email.trim()); return send(res, 200, { password: pw });
       }
     }
     throw new HttpError(404, 'Não encontrado.');
@@ -1896,11 +2030,15 @@ async function api(req, res, url) {
     const plan = master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan;
     const base = ['loans', 'partners', 'purchases', 'purchase-files', 'bonuses', 'payroll', 'forecast', 'finance', 'artists', 'artist-files', 'absences', 'moloni', 'invoicing', 'webhooks', 'apikey', 'ical', 'import'];
     const closed = plan === 'essencial' ? [...base, 'receipts', 'expenses'] : plan === 'profissional' ? base : [];
+    const FLAGS = { financeiro: ['finance', 'forecast', 'payroll', 'bonuses'], artistas: ['artists', 'artist-files'], compras: ['purchases', 'purchase-files'], parceiros: ['partners'], importacao: ['import'], faturacao: ['moloni', 'invoicing'], api: ['apikey', 'webhooks'], despesas: ['expenses', 'receipts'] };
+    let off = []; try { off = JSON.parse(master.prepare('SELECT flags FROM companies WHERE slug=?').get(als.getStore().slug)?.flags || '[]'); } catch { }
+    for (const k of off) if ((FLAGS[k] || []).includes(parts[0])) throw new HttpError(403, 'Este módulo está desativado para a sua empresa. Fale com o suporte.');
+    if (me.imp && parts[0] === 'password') throw new HttpError(403, 'Não é possível alterar a palavra-passe numa sessão de suporte.');
     if (closed.includes(parts[0]) || (closed.length && ['projects', 'clients'].includes(parts[0]) && ['portal', 'portal-send', 'invoicing', 'moloni'].includes(parts[2])))
       throw new HttpError(403, `Este módulo não está incluído no plano ${plan === 'essencial' ? 'Essencial' : 'Profissional'}.`);
   }
   if (method !== 'GET' && parts[0] !== 'logout') {   // registo de alterações: quem fez o quê (sem conteúdo dos pedidos)
-    const co = als.getStore(), who = { n: me.name, r: me.role }, pth = '/' + parts.join('/');
+    const co = als.getStore(), who = { n: me.name + (me.imp ? ' [superutilizador]' : ''), r: me.role }, pth = '/' + parts.join('/');
     res.on('finish', () => { if (res.statusCode < 400) als.run(co, () => { try {
       db.prepare('INSERT INTO audit(at,user_name,role,method,path,status) VALUES(?,?,?,?,?,?)').run(new Date().toISOString(), who.n, who.r, method, pth, res.statusCode);
       db.prepare('DELETE FROM audit WHERE id<=(SELECT MAX(id)-5000 FROM audit)').run();
@@ -2047,7 +2185,23 @@ async function api(req, res, url) {
     if (u.employee_id) db.prepare("UPDATE employees SET access_pw='' WHERE id=?").run(u.employee_id);   // a palavra-passe impressa deixa de valer
     return send(res, 200, { ok: true });
   }
-  if (parts[0] === 'me') return send(res, 200, { ...me, company: companyName(), slug: als.getStore().slug, plan: master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan || '' });
+  if (parts[0] === 'announcements' && method === 'GET') {
+    const today = new Date().toISOString().slice(0, 10);
+    return send(res, 200, master.prepare("SELECT id,text,level FROM announcements WHERE active=1 AND (until='' OR until>=?) ORDER BY id DESC LIMIT 5").all(today));
+  }
+  if (parts[0] === 'support') {
+    const slug = als.getStore().slug;
+    if (method === 'GET') return send(res, 200, master.prepare('SELECT id,subject,message,status,reply,created,replied FROM support_requests WHERE slug=? ORDER BY id DESC LIMIT 30').all(slug));
+    if (method === 'POST') {
+      need(str(body.subject, 120) && str(body.message, 4000), 'Indique o assunto e a mensagem.');
+      if (master.prepare("SELECT COUNT(*) n FROM support_requests WHERE slug=? AND created>=?").get(slug, new Date(Date.now() - 864e5).toISOString()).n >= 10) throw new HttpError(429, 'Demasiados pedidos hoje.');
+      const r = master.prepare('INSERT INTO support_requests(slug,user_name,email,subject,message,created) VALUES(?,?,?,?,?,?)').run(slug, me.name, me.email, body.subject.trim(), body.message.trim(), new Date().toISOString());
+      const to = process.env.SUPPORT_EMAIL || '';
+      if (to && EMAIL_RE.test(to)) { const cfg = mailConfig(); if (cfg.configured) sendText({ ...cfg, fromName: 'Rentcase' }, to, `Pedido de suporte: ${body.subject.trim()} (${slug})`, `${me.name} <${me.email}> · ${companyName()}\n\n${body.message.trim()}`).catch(e => console.error('Suporte:', e.message)); }
+      return send(res, 201, { id: Number(r.lastInsertRowid) });
+    }
+  }
+  if (parts[0] === 'me') return send(res, 200, { ...me, imp: !!me.imp, company: companyName(), slug: als.getStore().slug, plan: master.prepare('SELECT plan FROM companies WHERE slug=?').get(als.getStore().slug)?.plan || '' });
 
   /* O perfil "funcionario" só vê material (sem preços) e trabalha com avarias. */
   if (me.role === 'funcionario') {
@@ -3103,6 +3257,8 @@ async function api(req, res, url) {
       if (method === 'GET') return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY start').all().map(p => fullProject({ ...p })));
       if (method === 'POST') {
         need(str(body.name) && isDate(body.start) && isDate(body.end) && body.start <= body.end);
+        { const lim = master.prepare('SELECT max_projects FROM companies WHERE slug=?').get(als.getStore().slug)?.max_projects || 0;
+          if (lim && db.prepare('SELECT COUNT(*) n FROM projects').get().n >= lim) throw new HttpError(403, `Atingiu o limite de ${lim} projetos da sua conta. Fale com o suporte para o aumentar.`); }
         const r = db.prepare('INSERT INTO projects(name,client,start,end,created_by) VALUES(?,?,?,?,?)')
           .run(body.name.trim(), String(body.client || '').slice(0, 200), body.start, body.end, me.id);
         emit('project.created', { project: projectBrief(getProject(Number(r.lastInsertRowid))) });
@@ -3715,6 +3871,7 @@ function backupAll(force) {
     for (const r of master.prepare('SELECT * FROM companies').all()) { try { openCompany(r).db.exec(`VACUUM INTO '${q(path.join(dir, r.slug + '.db'))}'`); } catch (e) { console.error('Backup falhou para', r.slug, e.message); } }
     const root = path.join(DATA_DIR, 'backups');
     for (const d of fs.readdirSync(root).sort().slice(0, -14)) fs.rmSync(path.join(root, d), { recursive: true, force: true });
+    try { const qd = path.join(DATA_DIR, 'deleted'); for (const f of fs.readdirSync(qd)) if (Date.now() - fs.statSync(path.join(qd, f)).mtimeMs > 30 * 864e5) fs.rmSync(path.join(qd, f), { force: true }); } catch { }
     console.log('Backup diário feito:', day);
   } catch (e) { console.error('Backup falhou:', e.message); }
 }
@@ -3838,6 +3995,6 @@ http.createServer(async (req, res) => {
     return send(res, 200, f, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': /\.(js|css|html|webmanifest)$/.test(name) ? 'no-cache' : 'public, max-age=300' });
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.extra || {}) });
-    console.error(e); send(res, 500, { error: 'Erro interno.' });
+    console.error(e); logErr(req.method + ' ' + String(req.url).split('?')[0], e && e.message || e); send(res, 500, { error: 'Erro interno.' });
   }
 }).listen(PORT, () => console.log(`Rentcase em http://localhost:${PORT}`));
