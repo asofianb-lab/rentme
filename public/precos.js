@@ -6,6 +6,9 @@ const eur = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency
 const VIDEOS = [
   { id: 'orcamento', title: 'Do orçamento ao cliente', text: 'Abra um projeto, veja o orçamento com totais e IVA, a equipa, as deslocações e o resumo interno de lucro.' },
   { id: 'material-qr', title: 'Saída de uma caixa com um QR', text: 'Leia o QR da caixa com o telemóvel e dê saída a tudo o que está lá dentro, com o cliente indicado.', mobile: true },
+  { id: 'app-equipa', title: 'App da equipa: o dia de cada colaborador', text: 'Escala de hoje, confirmação de presença, como chegar e folha de processo e carga, tudo no telemóvel.', mobile: true },
+  { id: 'portal-cliente', title: 'Portal do cliente', text: 'O cliente vê o orçamento com as cores da sua empresa e aprova online, sem registo.', mobile: true },
+  { id: 'importar-modelos', title: 'Importar dados e criar de modelos', text: 'Importe clientes de Excel/CSV com verificação prévia e crie projetos novos a partir de modelos.' },
   { id: 'financeiro', title: 'Calendário, inventário e financeiro', text: 'Disponibilidade de material, stock livre e reservado, faturação, custos e lucro num só sítio.' }];
 const SHOTS = [
   { id: 'orcamento', title: 'Orçamento com totais', text: 'Equipamento, desconto do cliente, equipa, deslocações e IVA.' },
@@ -14,6 +17,14 @@ const SHOTS = [
   { id: 'inventario', title: 'Inventário', text: 'Artigos, caixas e kits com stock livre por data.' },
   { id: 'saidas', title: 'Saídas avulsas', text: 'Empréstimos e saídas com valor, sem projeto.' },
   { id: 'financeiro', title: 'Financeiro', text: 'Faturado, recebido, custos e lucro líquido.' },
+  { id: 'documentos', title: 'Documentos com identidade', text: 'Orçamento do cliente com as cores da empresa; folha de processo interna, diferente à primeira vista.' },
+  { id: 'equipa', title: 'App da equipa', text: 'Hoje, horários, confirmação de presença e avisos de alterações.' },
+  { id: 'portal', title: 'Portal do cliente', text: 'Totais, estado, pagamento e orçamento em PDF, no telemóvel.' },
+  { id: 'pesquisa', title: 'Pesquisa global', text: 'Ctrl+K encontra projetos, clientes e material.' },
+  { id: 'importacao', title: 'Importação guiada', text: 'Associe colunas, veja o que entra antes de gravar.' },
+  { id: 'modelos', title: 'Modelos de projeto', text: 'Duplique um evento tipo com novas datas.' },
+  { id: 'rentabilidade', title: 'Rentabilidade por projeto', text: 'Receita, custos e margem de cada projeto.' },
+  { id: 'avisos', title: 'Avisos à equipa', text: 'Mensagem pronta por WhatsApp ou SMS e quem já confirmou.' },
   { id: 'etiqueta', title: 'Etiqueta de caixa', text: 'QR com o conteúdo da caixa e o logo da empresa.' }];
 const P = { plans: [], payments: false, trial: 0, interval: 'month', plan: '', err: '', busy: false };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 4000); };
@@ -25,7 +36,7 @@ function render() {
   const mo = P.interval === 'month';
   root.innerHTML = `<section class="phero"><h1>Gestão de aluguer de equipamento e eventos, numa só app</h1>
     <p>Orçamentos, inventário com QR, calendário, equipa, financeiro e pedidos entre empresas parceiras. Em português, no telemóvel e no computador.</p></section>
-  <div class="pfeat"><div><b>Orçamentos em minutos</b>PDF com a sua marca e portal para o cliente aprovar online.</div><div><b>Material sob controlo</b>QR em cada peça e caixa, saídas, devoluções e conflitos de stock.</div><div><b>Equipa e financeiro</b>Colaboradores, recibos, compras, lucro por projeto.</div><div><b>Parceiros Rentcase</b>Troque pedidos de material com outras empresas, sem emails.</div></div>
+  <div class="pfeat"><div><b>Orçamentos em minutos</b>PDF com a sua marca e portal para o cliente aprovar online.</div><div><b>Material sob controlo</b>QR em cada peça e caixa, saídas, devoluções e conflitos de stock.</div><div><b>Equipa e financeiro</b>App da equipa com confirmação de presença, recibos, compras, rentabilidade por projeto.</div><div><b>Parceiros Rentcase</b>Troque pedidos de material com outras empresas, sem emails.</div></div>
   <section class="pmedia" aria-labelledby="pm-h"><h2 id="pm-h">Veja a app a funcionar</h2>
     <div class="pvids">${VIDEOS.map(v => `<figure class="pvid ${v.mobile ? 'mob' : ''}"><video controls preload="none" playsinline poster="/media/poster-${v.id}.jpg" aria-label="${esc(v.title)}"><source src="/media/${v.id}.mp4" type="video/mp4"></video><figcaption><b>${esc(v.title)}</b>${esc(v.text)}</figcaption></figure>`).join('')}</div>
     <div class="pshots">${SHOTS.map(s => `<figure><button type="button" data-shot="${s.id}" aria-label="Ampliar: ${esc(s.title)}"><img src="/media/shot-${s.id}.jpg" alt="${esc(s.title)}" loading="lazy"></button><figcaption><b>${esc(s.title)}</b>${esc(s.text)}</figcaption></figure>`).join('')}</div></section>
