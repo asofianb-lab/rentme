@@ -50,6 +50,7 @@ async function load() {
   }
   await loadChecks(); await loadLoans(); await loadPartners(); S.billing = S.me.role === 'admin' ? await api('GET', '/api/billing').catch(() => null) : null; S.alerts = await api('GET', '/api/alerts').catch(() => []);
   S.faults = await api('GET', '/api/faults' + (S.fAll ? '?all=1' : ''));
+  S.onb = S.me.role === 'admin' && !onbDismissed() ? { co: await api('GET', '/api/company').catch(() => ({})), users: (await api('GET', '/api/users').catch(() => [])).length } : null;
   S.maint = S.me.role === 'funcionario' ? [] : await api('GET', '/api/maintenance').catch(() => []);
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists').catch(() => []), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
@@ -153,6 +154,22 @@ function alertsCard() {
   if (!al.length) return '';
   return `<div class="card" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><h2>Alertas (${al.length})</h2><button class="btn ghost small" data-dismiss="${al.map(a => a.key).join(',')}">Dispensar todos</button></div><ul class="alerts" style="list-style:none;margin:0;padding:0">${al.slice(0, 12).map(a => `<li class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span>${a.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(a.text)}</span><span class="row" style="gap:6px;flex-wrap:nowrap">${a.view === 'projetos' ? `<button class="btn ghost small" data-proj="${a.pid}">Ver</button>` : `<button class="btn ghost small" data-nav="${a.view}">Abrir</button>`}<button class="btn ghost small" data-dismiss="${a.key}" title="Esconder este alerta" aria-label="Dispensar alerta">Dispensar</button></span></li>`).join('')}</ul>${al.length > 12 ? `<p class="note">E mais ${al.length - 12}…</p>` : ''}</div>`;
 }
+const onbKey = () => 'onb_' + (S.me?.slug || '');
+function onbDismissed() { try { return localStorage.getItem(onbKey()) === '1'; } catch { return false; } }
+function onboardingCard() {   // primeiros passos para administradores: some sozinho quando tudo estiver feito, ou ao dispensar
+  if (!S.onb || S.me.role !== 'admin') return '';
+  const c = S.onb.co || {}, steps = [
+    ['Dados da empresa (nome, NIF, morada, IBAN)', !!(c.vat && c.address && c.iban), 'utilizadores', 'Preencher'],
+    ['Logótipo da empresa (sai nos orçamentos)', !!c.has_logo, 'utilizadores', 'Carregar'],
+    ['Material no inventário', S.items.length > 0, 'inventario', 'Adicionar'],
+    ['Primeiro cliente', S.clients.length > 0, 'clientes', 'Adicionar'],
+    ['Primeiro projeto e orçamento', S.projects.length > 0, 'projetos', 'Criar'],
+    ['Convidar um colega para a equipa', S.onb.users > 1, 'utilizadores', 'Convidar']];
+  const done = steps.filter(x => x[1]).length; if (done === steps.length) return '';
+  return `<div class="card" style="margin-bottom:16px"><div class="tools"><h2 style="margin:0;flex:1">Primeiros passos (${done} de ${steps.length})</h2><button class="btn ghost small" data-act="onbHide">Dispensar</button></div>
+    <div style="height:8px;background:var(--line,#e5e8ee);border-radius:99px;margin:10px 0"><div style="height:8px;width:${Math.round(done / steps.length * 100)}%;background:var(--accent,#e8590c);border-radius:99px"></div></div>
+    ${steps.map(([t, ok, v, b]) => `<div class="row" style="justify-content:space-between;padding:6px 0">${ok ? '✔' : '○'} <span style="flex:1;${ok ? 'text-decoration:line-through;opacity:.6' : ''}">${esc(t)}</span>${ok ? '' : `<button class="btn ghost small" data-act="onbGo" data-v="${v}">${b}</button>`}</div>`).join('')}</div>`;
+}
 function viewProjects() {
   const p = S.projects.find(x => x.id === S.sel);
   const live = S.projects.filter(x => x.status !== 'Cancelado');
@@ -166,7 +183,7 @@ function viewProjects() {
     ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
-  return head + alertsCard() + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
+  return head + onboardingCard() + alertsCard() + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
 }
 
 /* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */
@@ -1272,6 +1289,8 @@ document.addEventListener('click', e => {
     mAdd: () => act(async () => { const b = { item_id: +$('#m-item').value || 0, title: $('#m-title').value, unit: $('#m-unit').value, every_days: parseInt($('#m-every').value, 10) || 0, next_due: $('#m-next').value || null }; S.mForm = { item_id: b.item_id, every: b.every_days }; await api('POST', '/api/maintenance', b); S.mForm = { every: b.every_days }; }),
     mDone: () => { const n = prompt('Notas (opcional): o que foi feito?', ''); if (n === null) return; const c = prompt('Custo em € (opcional):', ''); if (c === null) return; act(() => api('POST', `/api/maintenance/${t.dataset.mid}/done`, { notes: n, cost_cents: Math.round((parseFloat(String(c).replace(',', '.')) || 0) * 100) })); },
     mDel: () => { if (confirm('Apagar esta tarefa? O histórico já registado mantém-se.')) act(() => api('DELETE', `/api/maintenance/${t.dataset.mid}`)); },
+    onbHide: () => { try { localStorage.setItem(onbKey(), '1'); } catch {} S.onb = null; render(); },
+    onbGo: () => { S.view = t.dataset.v; S.sel = null; render(); window.scrollTo(0, 0); },
     whClose: () => { S.newKey = ''; S.newSecret = ''; render(); },
     keyGen: () => { if (S.apk?.has_key && !confirm('Gerar uma nova chave? A atual deixa de funcionar.')) return; return act(async () => { const r = await api('POST', '/api/apikey'); S.newKey = r.key; }); },
     keyRevoke: () => { if (confirm('Revogar a chave de API? As integrações que a usam deixam de funcionar.')) act(async () => { await api('DELETE', '/api/apikey'); S.newKey = ''; }); },

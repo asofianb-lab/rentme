@@ -292,3 +292,6 @@ Em cada projeto, a secção "Horários" tem o cronograma dia a dia (montagem, en
 ## Manutenção programada
 
 Em "Avarias e manutenção", os administradores agendam tarefas por material (revisão, teste, limpeza), com periodicidade em dias (0 = uma vez) e próxima data; a equipa marca-as como feitas (notas e custo opcionais), o que regista no histórico e calcula a próxima data. Tarefas em atraso ou a menos de 7 dias aparecem nos avisos e no resumo diário. Na ficha de cada material há o histórico de manutenções e avarias. Não disponível para o perfil de colaborador.
+
+## Primeiros passos (onboarding)
+Os administradores veem no ecrã de Projetos uma lista "Primeiros passos" (dados da empresa, logótipo, artigos, cliente, projeto, convidar colega) com barra de progresso; pode ser dispensada. O teste grátis usa a variável `TRIAL_DAYS` (ex.: 14) no checkout Stripe.
