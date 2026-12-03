@@ -55,7 +55,7 @@ async function load() {
   await loadWork(); await loadPayroll(); await loadAbsences();
   if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
-  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.ical = (await api('GET', '/api/ical')).token; }
+  if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); S.ical = (await api('GET', '/api/ical')).token; }
   applyScan();
 }
 
@@ -289,11 +289,11 @@ function projectDetail(p) {
       <a class="btn ghost" href="/api/projects/${p.id}/load-sheet.pdf" target="_blank" rel="noopener">Folha de carga (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/processo.pdf" target="_blank" rel="noopener">Processo da equipa (PDF)</a>
       <a class="btn ghost" href="/api/projects/${p.id}/export.csv" title="Linhas do orçamento para importar noutro programa de faturação">Orçamento em CSV</a>
-      <button class="btn ghost" data-act="exportMoloni" ${S.settings.moloni_connected ? '' : 'disabled title="Ligue ao Moloni em Administração"'}>${p.moloni_export ? 'Exportar de novo para o Moloni' : 'Exportar para o Moloni'}</button>
+      <button class="btn ghost" data-act="exportMoloni" ${S.settings.inv_connected ? '' : `disabled title="Ligue o programa de faturação em Administração"`}>${p.moloni_export ? 'Exportar de novo para o ' : 'Exportar para o '}${esc(S.settings.inv_name || 'Moloni')}</button>
       ${p.sub_company_id ? `<a class="btn ghost" href="/api/projects/${p.id}/ordem-servico.pdf" target="_blank" rel="noopener">Ordem de serviço: ${esc(p.sub_company_name)} (PDF)</a>` : ''}
       ${extWh().filter(w => p.lines.some(l => l.warehouse_id === w.id)).map(w => `<a class="btn ghost" href="/api/projects/${p.id}/pedido.pdf?warehouse=${w.id}" target="_blank" rel="noopener">Pedido de material: ${esc(w.name)} (PDF)</a>`).join('')}
       <button class="btn ghost danger" data-act="delProj">Apagar projeto</button></div>
-    ${p.moloni_export ? `<p class="note" style="margin-top:8px">Exportado para o Moloni em ${new Date(p.moloni_export.at).toLocaleString('pt-PT')} (orçamento ${esc(p.moloni_export.number || p.moloni_export.doc_id)}, ${eur(p.moloni_export.total_cents)} com IVA). Fica como rascunho no Moloni.</p>` : ''}</div>`;
+    ${p.moloni_export ? `<p class="note" style="margin-top:8px">Exportado para o ${esc({ moloni: 'Moloni', invoicexpress: 'InvoiceXpress', vendus: 'Vendus' }[p.moloni_export.provider] || 'programa de faturação')} em ${new Date(p.moloni_export.at).toLocaleString('pt-PT')} (orçamento ${esc(p.moloni_export.number || p.moloni_export.doc_id)}, ${eur(p.moloni_export.total_cents)} com IVA). Verifique-o no programa antes de o enviar ao cliente.</p>` : ''}</div>`;
 }
 
 /* Convites de agenda por email (colaboradores e empresas externas do projeto) */
@@ -772,6 +772,24 @@ function viewEmployees() {
   ${admin ? '' : '<p class="note">Só os administradores podem editar colaboradores e valores.</p>'}</div>`;
 }
 
+function invoicingCard() {
+  const I = S.inv || { provider: 'moloni', providers: [], invoicexpress: {}, vendus: {} }, cur = I.provider;
+  const head = `<div class="card" style="margin-top:16px"><h2>Programa de faturação</h2><p class="note">Escolha o programa que a sua empresa usa. Em cada projeto, o botão de exportar cria o orçamento nesse programa (como rascunho).</p>
+    <label>Programa<select id="inv-provider">${I.providers.map(p => `<option value="${p.id}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.connected ? ' (ligado)' : ''}</option>`).join('')}</select></label></div>`;
+  if (cur === 'moloni') return head + moloniCard();
+  if (cur === 'invoicexpress') {
+    const X = I.invoicexpress || {};
+    return head + (X.connected ? `<div class="card" style="margin-top:16px"><h2>Faturação: InvoiceXpress</h2><p class="ok">Ligado ao InvoiceXpress: <b>${esc(X.account)}</b> · IVA ${esc(X.tax || 'IVA23')}.</p>
+      <p class="note">O botão "Exportar para o InvoiceXpress" cria um orçamento em rascunho, com o cliente (criado pelo nome e NIF se ainda não existir) e as linhas do projeto.</p><button class="btn ghost danger" data-act="invDisconnect" data-p="invoicexpress">Desligar do InvoiceXpress</button></div>`
+      : `<div class="card" style="margin-top:16px"><h2>Faturação: InvoiceXpress</h2><p class="note">No InvoiceXpress, vá a Conta → Integrações → API e copie o <b>nome da conta</b> e a <b>chave de API</b>. A chave fica guardada só nesta empresa.</p>
+      <div class="grid2"><label>Nome da conta<input id="ix-account" autocomplete="off" placeholder="minhaempresa"></label><label>Chave de API<input id="ix-key" type="password" autocomplete="off"></label></div><button class="btn" data-act="ixConnect">Ligar ao InvoiceXpress</button></div>`);
+  }
+  const V = I.vendus || {};
+  return head + (V.connected ? `<div class="card" style="margin-top:16px"><h2>Faturação: Vendus</h2><p class="ok">Ligado ao Vendus${V.register_name ? ': caixa <b>' + esc(V.register_name) + '</b>' : ' (caixa ' + esc(V.register) + ')'}.</p>
+    <p class="note">O botão "Exportar para o Vendus" cria um orçamento no Vendus com o cliente e as linhas do projeto. Os preços seguem o IVA normal de 23%.</p><button class="btn ghost danger" data-act="invDisconnect" data-p="vendus">Desligar do Vendus</button></div>`
+    : `<div class="card" style="margin-top:16px"><h2>Faturação: Vendus</h2><p class="note">No Vendus, vá a Apps → API e copie a <b>chave de API</b>. Se tiver várias caixas, indique o ID da caixa que deve emitir os orçamentos (senão usamos a primeira).</p>
+    <div class="grid2"><label>Chave de API<input id="vd-key" type="password" autocomplete="off"></label><label>ID da caixa (opcional)<input id="vd-reg" inputmode="numeric" autocomplete="off"></label></div><button class="btn" data-act="vdConnect">Ligar ao Vendus</button></div>`);
+}
 function moloniCard() {
   const M = S.mo || {};
   if (M.connected) return `<div class="card" style="margin-top:16px"><h2>Faturação: Moloni</h2>
@@ -827,7 +845,7 @@ function viewUsers() {
     <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
     <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
-  ${moloniCard()}
+  ${invoicingCard()}
   <div class="card" style="margin-top:16px"><h2>Calendário no telemóvel (iCal)</h2><p class="note">Subscreva esta ligação no Google Calendar, Apple Calendar ou Outlook para ver os projetos no seu calendário. Quem tiver a ligação vê os projetos, por isso trate-a como uma palavra-passe.</p>
     ${S.ical ? `<div class="row"><input readonly value="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}" aria-label="Ligação iCal" style="flex:1" onclick="this.select()"><button class="btn ghost small" data-act="copyPortal" data-url="${esc(location.origin + '/ical/' + S.me.slug + '/' + S.ical + '.ics')}">Copiar</button><button class="btn ghost small" data-act="ical" data-on="1">Renovar</button><button class="btn ghost small danger" data-act="ical" data-on="0">Revogar</button></div>` : '<button class="btn" data-act="ical" data-on="1">Criar ligação do calendário</button>'}</div>
   ${importCard()}
@@ -1192,6 +1210,9 @@ document.addEventListener('click', e => {
     requestMissing: () => act(() => api('POST', `/api/projects/${pid}/request-missing`, { warehouse_id: +$('#req-wh').value })),
     addWh: () => act(() => api('POST', '/api/warehouses', { name: $('#w-name').value, external: $('#w-ext').value === '1', contact: $('#w-contact').value, email: $('#w-email').value, phone: $('#w-phone').value })),
     addTrip: () => act(() => api('POST', `/api/projects/${pid}/trips`, { km: 0, round_trip: true })),
+    ixConnect: () => act(async () => { S.inv = await api('POST', '/api/invoicing/invoicexpress', { account: $('#ix-account').value, api_key: $('#ix-key').value }); toast('Ligado ao InvoiceXpress.'); }),
+    vdConnect: () => act(async () => { S.inv = await api('POST', '/api/invoicing/vendus', { api_key: $('#vd-key').value, register_id: $('#vd-reg').value }); toast('Ligado ao Vendus.'); }),
+    invDisconnect: () => { const n = t.dataset.p === 'vendus' ? 'Vendus' : 'InvoiceXpress'; if (confirm(`Desligar do ${n}? Os orçamentos já criados mantêm-se.`)) act(() => api('DELETE', '/api/invoicing/' + t.dataset.p)); },
     moConnect: () => act(async () => {
       const r = await api('POST', '/api/moloni/connect', { client_id: $('#mo-id').value, client_secret: $('#mo-secret').value, username: $('#mo-user').value, password: $('#mo-pass').value });
       if (r.need_company) { S.moCompanies = r.need_company; return; }
@@ -1204,12 +1225,12 @@ document.addEventListener('click', e => {
     moDisconnect: () => { if (confirm('Desligar do Moloni? Os orçamentos já criados no Moloni mantêm-se.')) act(() => api('DELETE', '/api/moloni')); },
     exportMoloni: () => act(async () => {
       const go = async force => {
-        try { return await api('POST', `/api/projects/${pid}/moloni`, force ? { force: true } : {}); }
+        try { return await api('POST', `/api/projects/${pid}/invoicing`, force ? { force: true } : {}); }
         catch (e) { if (/já foi exportado/.test(e.message) && confirm(e.message + '\n\nCriar um orçamento novo?')) return go(true); throw e; }
       };
-      if (!confirm('Criar este orçamento no Moloni (como rascunho)?')) return;
+      if (!confirm(`Criar este orçamento no ${S.settings.inv_name || 'Moloni'}?`)) return;
       const r = await go(false);
-      if (r) toast(r.warning || `Orçamento criado no Moloni (nº ${r.number || r.doc_id}).`);
+      if (r) toast(r.warning || `Orçamento criado no ${S.settings.inv_name || 'Moloni'} (nº ${r.number || r.doc_id}).`);
     }),
     saveSettings: () => act(() => api('PUT', '/api/settings', { km_rate_cents: perKm($('#s-rate').value), km_cost_cents: perKm($('#s-cost').value) })),
     addUser: () => act(() => api('POST', '/api/users', { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pw').value, employee_id: $('#u-emp').value ? +$('#u-emp').value : null })),
@@ -1228,6 +1249,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target, pid = S.sel;
+  if (el.id === 'inv-provider') return act(async () => { S.inv = await api('PUT', '/api/invoicing', { provider: el.value }); });
   if (el.closest('[data-pid]')) {
     if (el.dataset.crew) {
       const k = el.dataset.crew, v = (k === 'role' || k === 'vehicle') ? el.value : k === 'days' ? Math.max(1, parseInt(el.value) || 1) : euros(el.value) || 0;
