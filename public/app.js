@@ -283,10 +283,12 @@ function projectDetail(p) {
       <td class="n">${eur(l.price_cents)}</td><td class="n">${eur(l.line_total)}${l.rule_applied ? `<br><span class="note">Tarifa ${t.days}d: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}×</span>` : ''}</td>
       <td><button class="btn ghost small danger" data-rm="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Remover ${esc(l.name)}">Remover</button></td></tr>`).join('') || '<tr><td colspan="6">Sem material. Adicione abaixo.</td></tr>'}
     </tbody></table></div>
-    <div class="tools" style="margin-top:12px"><select id="add-item" aria-label="Material a adicionar">${addOptions(addable)}</select>
+    <div class="tools" style="margin-top:12px"><button class="btn" data-act="posOpen" style="font-size:16px;padding:12px 22px">Adicionar material (modo caixa)</button><span class="note">Mosaicos grandes: toque para somar.</span></div>
+    <details style="margin-top:8px"><summary class="note" style="cursor:pointer">Adicionar por lista (modo clássico)</summary>
+    <div class="tools" style="margin-top:8px"><select id="add-item" aria-label="Material a adicionar">${addOptions(addable)}</select>
       <select id="add-wh" aria-label="Armazém de origem">${whOpts(S.addWh ?? intWh()[0]?.id)}</select>
       <input type="number" id="add-qty" class="num" min="1" value="1" aria-label="Quantidade a adicionar">
-      <button class="btn ghost" data-act="addLine" ${addable.length ? '' : 'disabled'}>Adicionar</button></div>
+      <button class="btn ghost" data-act="addLine" ${addable.length ? '' : 'disabled'}>Adicionar</button></div></details>
     ${extWh().filter(w => w.id !== p.sub_company_id && p.lines.some(l => l.warehouse_id === w.id)).map(w => `<div class="tools" style="margin-top:12px"><label>Valor final a pagar a ${esc(w.name)} pelo material (sem IVA, €)
       <input type="number" class="num" min="0" step="0.01" value="${((p.company_costs.find(c => c.warehouse_id === w.id)?.cost_cents || 0) / 100).toFixed(2)}" data-cc="${w.id}" aria-label="Valor final a pagar a ${esc(w.name)}"></label></div>`).join('')}
     <h2 style="margin:18px 0 8px;font-size:16px">Artistas</h2>
