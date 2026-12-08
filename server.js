@@ -359,7 +359,7 @@ CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTE
 }
 const EXPENSE_KINDS = ['Combustível', 'Portagens', 'Refeição', 'Alojamento', 'Material', 'Outro'];
 const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
-const settingsOf = () => ({ maps_key: process.env.GOOGLE_MAPS_KEY || '', km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
+const settingsOf = () => ({ bg: db.prepare("SELECT value FROM settings WHERE key='bg'").get()?.value || 'dinamico', maps_key: process.env.GOOGLE_MAPS_KEY || '', km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
   moloni_connected: !!(db.prepare("SELECT value FROM settings WHERE key='moloni_refresh_token'").get()?.value && db.prepare("SELECT value FROM settings WHERE key='moloni_company_id'").get()?.value),
   inv_provider: invProvider(), inv_name: INV_NAMES[invProvider()], inv_connected: invCtx()[invProvider()].connected() });
 const STATUSES = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
@@ -2636,6 +2636,10 @@ async function api(req, res, url) {
       for (const k of ['km_rate_cents', 'km_cost_cents']) if (body[k] !== undefined) {
         need(typeof body[k] === 'number' && body[k] >= 0 && body[k] <= 100000, 'Valor por km inválido.');
         db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(body[k]));
+      }
+      if (body.bg !== undefined) {   // fundo da app escolhido pela empresa: predefinição ou cor própria
+        need(typeof body.bg === 'string' && /^(dinamico|aurora|por-do-sol|floresta|oceano|solido|#[0-9a-fA-F]{6})$/.test(body.bg), 'Fundo inválido.');
+        db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('bg', body.bg.toLowerCase());
       }
       return send(res, 200, settingsOf());
     }

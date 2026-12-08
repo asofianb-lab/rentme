@@ -967,7 +967,7 @@ function viewUsers() {
   <div class="card" style="margin-top:16px"><h2>Deslocações: preço por km</h2><p class="note">Valores por defeito ao adicionar uma deslocação a um projeto. Cada deslocação pode depois ser ajustada.</p>
     <div class="grid2"><label>Cobrado ao cliente (€/km)<input type="number" min="0" step="0.001" id="s-rate" value="${kmFmt(S.settings.km_rate_cents)}"></label>
     <label>Custo para a empresa (€/km)<input type="number" min="0" step="0.001" id="s-cost" value="${kmFmt(S.settings.km_cost_cents)}"></label></div>
-    <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>
+    <button class="btn" data-act="saveSettings">Guardar preços por km</button></div>${bgCard()}
   ${invoicingCard()}
   ${integrationsCard()}
   <div class="card" style="margin-top:16px"><h2>Calendário no telemóvel (iCal)</h2><p class="note">Subscreva esta ligação no Google Calendar, Apple Calendar ou Outlook para ver os projetos no seu calendário. Quem tiver a ligação vê os projetos, por isso trate-a como uma palavra-passe.</p>

@@ -23,3 +23,26 @@ try { const sv = JSON.parse(localStorage.getItem('rc_filters') || '{}'); for (co
     });
   };
 })();
+
+/* Fundo da app: escolhido pela empresa (Administração) e igual para todos os utilizadores dela */
+const BG_PRESETS = [['dinamico', 'Dinâmico', '255,140,26', '88,130,255'], ['aurora', 'Aurora', '56,189,248', '52,211,153'], ['por-do-sol', 'Pôr do sol', '251,113,133', '251,146,60'], ['floresta', 'Floresta', '52,211,153', '132,204,22'], ['oceano', 'Oceano', '59,130,246', '34,211,238'], ['solido', 'Liso', '', '']];
+function applyBg(v) {
+  const r = document.documentElement; v = v || 'dinamico';
+  if (/^#[0-9a-f]{6}$/i.test(v)) {
+    const n = parseInt(v.slice(1), 16), c = [n >> 16, (n >> 8) & 255, n & 255], mix = (k, t) => c.map((x, i) => Math.round(x + (t[i] - x) * k)).join(',');
+    r.dataset.bg = 'custom'; r.style.setProperty('--g1', c.join(',')); r.style.setProperty('--g2', mix(.35, [255, 255, 255])); r.style.setProperty('--g3', mix(.4, [0, 0, 0])); r.style.setProperty('--g4', mix(.6, [255, 255, 255]));
+  } else { r.dataset.bg = v; ['--g1', '--g2', '--g3', '--g4'].forEach(k => r.style.removeProperty(k)); }
+}
+function bgCard() {
+  if (S.me?.role !== 'admin') return '';
+  const cur = S.settings?.bg || 'dinamico', custom = /^#/.test(cur);
+  return `<div class="card" style="margin-top:16px"><h2>Fundo da aplicação</h2><p class="note">Escolha o fundo que todos os utilizadores da empresa vão ver.</p>
+    <div class="bgpick">${BG_PRESETS.map(([k, l, a, b]) => `<button type="button" class="bgopt ${cur === k ? 'on' : ''}" data-bg="${k}" aria-pressed="${cur === k}"><i style="background:${a ? `radial-gradient(circle at 25% 30%,rgb(${a}),transparent 65%),radial-gradient(circle at 75% 70%,rgb(${b}),transparent 65%),var(--bg)` : 'var(--bg)'}"></i><span>${l}</span></button>`).join('')}</div>
+    <div class="row"><label>Cor própria <input type="color" id="bg-color" value="${custom ? cur : '#ff8c1a'}"></label><button class="btn ghost" data-bg="custom">Usar esta cor${custom ? ' ✓' : ''}</button></div></div>`;
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-bg]'); if (!t) return;
+  const v = t.dataset.bg === 'custom' ? document.getElementById('bg-color').value : t.dataset.bg;
+  act(() => api('PUT', '/api/settings', { bg: v }));
+});
+(function () { const r0 = render; render = function () { if (S.settings) applyBg(S.settings.bg); r0(); }; })();

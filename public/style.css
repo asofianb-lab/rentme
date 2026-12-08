@@ -369,3 +369,23 @@ tr[class*="rs-"] > td:first-child{box-shadow:inset 4px 0 0 var(--sc)}
   .rcards td input.num{width:90px}
   tr[class*="rs-"] > td:first-child{box-shadow:none}.rcards tr[class*="rs-"]{border-left:4px solid var(--sc)}
 }
+/* fundo dinâmico: brilhos suaves que se deslocam devagar (respeita "reduzir movimento"); cada empresa escolhe o seu */
+:root{--g1:255,140,26;--g2:88,130,255;--g3:168,92,255;--g4:40,200,160;--gk:1}
+html[data-theme=light]{--gk:.85}
+html[data-bg=aurora]{--g1:56,189,248;--g2:52,211,153;--g3:129,140,248;--g4:45,212,191}
+html[data-bg=por-do-sol]{--g1:251,113,133;--g2:251,146,60;--g3:192,132,252;--g4:250,204,21}
+html[data-bg=floresta]{--g1:52,211,153;--g2:132,204,22;--g3:45,212,191;--g4:250,204,21}
+html[data-bg=oceano]{--g1:59,130,246;--g2:14,165,233;--g3:99,102,241;--g4:34,211,238}
+body::before{content:'';position:fixed;inset:-20%;z-index:-1;pointer-events:none;
+  background:radial-gradient(48% 42% at 18% 22%,rgba(var(--g1),calc(.16*var(--gk))),transparent 70%),radial-gradient(42% 40% at 82% 16%,rgba(var(--g2),calc(.15*var(--gk))),transparent 70%),radial-gradient(50% 46% at 70% 88%,rgba(var(--g3),calc(.13*var(--gk))),transparent 70%),radial-gradient(40% 36% at 14% 84%,rgba(var(--g4),calc(.11*var(--gk))),transparent 70%);
+  animation:bgdrift 38s ease-in-out infinite alternate;will-change:transform}
+html[data-bg=solido] body::before{display:none}
+@keyframes bgdrift{0%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(3%,-2%,0) scale(1.06)}100%{transform:translate3d(-3%,3%,0) scale(1.02)}}
+@media(prefers-reduced-motion:reduce){body::before{animation:none}}
+.card{background:color-mix(in srgb,var(--surface) 90%,transparent)}
+@media print{body::before{display:none}}
+.bgpick{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+.bgopt{all:unset;cursor:pointer;width:104px;border:2px solid var(--line2);border-radius:12px;overflow:hidden;text-align:center;font-size:12px;background:var(--surface)}
+.bgopt i{display:block;height:54px}
+.bgopt span{display:block;padding:5px 2px}
+.bgopt.on{border-color:var(--accent)}.bgopt:focus-visible{outline:2px solid var(--accent)}
