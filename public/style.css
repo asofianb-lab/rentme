@@ -164,6 +164,7 @@ html[data-theme=light] body.loginmode .login{background:rgba(255,255,255,.96)}
   .mbar .mact{display:flex;gap:4px}
   .mbar button:focus-visible{outline:2px solid var(--accent)}
   nav>*:not(.mbar){display:none}
+  nav:not(.open)>button[data-nav]{display:none}
   nav.open{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:0 10px 12px;max-height:62dvh;box-shadow:0 0 0 100vmax rgba(0,0,0,.4);border-radius:0 0 16px 16px}
   nav.open>.mbar{grid-column:1/-1;margin:0 -10px}
   nav.open>.navgrp{display:block;grid-column:1/-1;padding:8px 4px 0}
