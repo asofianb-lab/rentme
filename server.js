@@ -2712,6 +2712,13 @@ async function api(req, res, url) {
     admin();
     need(db.prepare('SELECT 1 FROM items WHERE id=?').get(iid), 'Artigo não encontrado.');
     if (method === 'PUT') {
+      if (typeof body.data === 'string') {   // enviada do dispositivo (já reduzida no browser)
+        const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(body.data); need(m, 'Imagem inválida. Use JPEG, PNG ou WebP.');
+        const buf = Buffer.from(m[2], 'base64'); need(buf.length > 0 && buf.length <= 1.5e6, 'A imagem é demasiado grande.');
+        need(m[1] === 'image/png' ? buf[0] === 0x89 && buf[1] === 0x50 : m[1] === 'image/jpeg' ? buf[0] === 0xff && buf[1] === 0xd8 : buf.slice(0, 4).toString() === 'RIFF', 'O conteúdo não corresponde ao tipo de imagem.');
+        db.prepare("UPDATE items SET image=?, image_type=?, image_credit='Foto própria' WHERE id=?").run(buf, m[1], iid);
+        return send(res, 200, { ok: true });
+      }
       need(typeof body.url === 'string' && body.url.length < 2000);
       const { buf, type } = await fetchImage(body.url);
       db.prepare('UPDATE items SET image=?, image_type=?, image_credit=? WHERE id=?').run(buf, type, String(body.credit || '').slice(0, 400), iid);

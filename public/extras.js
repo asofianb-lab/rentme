@@ -249,29 +249,32 @@ document.addEventListener('click', e => {
 })();
 
 /* Foto do artista: carregar do computador/telemóvel, colar endereço, pesquisar em bancos de imagens ou abrir o Google Imagens */
-function artistPhotoDialog(a) {
+function artistPhotoDialog(a) { return photoDialog({ title: 'Foto de ' + a.name, name: a.name, extra: a.genre, has: a.has_image, ep: `/api/artists/${a.id}/image` }); }
+function photoDialog(o) {
   const ov = document.createElement('div'); ov.className = 'overlay';
-  const q0 = encodeURIComponent(a.name + (a.genre ? ' ' + a.genre : ''));
-  ov.innerHTML = `<div class="card pick" role="dialog" aria-label="Foto do artista"><h2>Foto de ${esc(a.name)}</h2>
+  const q0 = encodeURIComponent(o.name + (o.extra ? ' ' + o.extra : ''));
+  ov.innerHTML = `<div class="card pick" role="dialog" aria-label="Foto do artista"><h2>${esc(o.title)}</h2>
     <div class="grid2"><label>Carregar do computador ou telemóvel<input id="ap-file" type="file" accept="image/jpeg,image/png,image/webp"></label>
     <label>Ou colar o endereço de uma imagem<input id="ap-url" type="url" placeholder="https://…"><button class="btn ghost small" id="ap-useurl" type="button" style="margin-top:6px">Usar este endereço</button></label></div>
-    <div class="tools"><input id="ap-q" value="${esc(a.name)}" aria-label="Pesquisar imagem"><button class="btn" id="ap-go" type="button">Pesquisar</button><a class="btn ghost" id="ap-g" target="_blank" rel="noopener noreferrer" href="https://www.google.com/search?tbm=isch&q=${q0}">Abrir Google Imagens</a></div>
+    <div class="tools"><input id="ap-q" value="${esc(o.name)}" aria-label="Pesquisar imagem"><button class="btn" id="ap-go" type="button">Pesquisar</button><a class="btn ghost" id="ap-g" target="_blank" rel="noopener noreferrer" href="https://www.google.com/search?tbm=isch&q=${q0}">Abrir Google Imagens</a></div>
     <p class="note">No Google Imagens, abra a imagem, guarde-a no computador (botão direito → Guardar imagem) e carregue-a acima; ou copie o endereço da imagem e cole-o. A pesquisa aqui usa bancos de imagens livres.</p>
     <div id="ap-res" class="sugs"></div>
-    <div class="row">${a.has_image ? '<button class="btn ghost danger" id="ap-rm" type="button">Remover foto</button>' : ''}<button class="btn ghost" id="ap-x" type="button">Fechar</button></div></div>`;
+    <div class="row">${o.has ? '<button class="btn ghost danger" id="ap-rm" type="button">Remover foto</button>' : ''}<button class="btn ghost" id="ap-x" type="button">Fechar</button></div></div>`;
   document.body.appendChild(ov);
   let results = [];
-  const done = async () => { S.aiv = Date.now(); ov.remove(); try { await load(); } catch { } render(); if (S.apos) aposDraw(); };
-  const put = async body => { try { await api('PUT', `/api/artists/${a.id}/image`, body); toast('Foto guardada.'); await done(); } catch (e) { toast(e.message); } };
+  const done = async () => { S.aiv = Date.now(); S.iiv = S.aiv; ov.remove(); try { await load(); } catch { } render(); if (S.apos) aposDraw(); if (S.pos) posDraw(); };
+  const put = async body => { try { await api('PUT', o.ep, body); toast('Foto guardada.'); await done(); } catch (e) { toast(e.message); } };
   const run = async () => { const box = ov.querySelector('#ap-res'); box.innerHTML = '<p class="note">A procurar…</p>'; try { results = await searchImg(ov.querySelector('#ap-q').value); box.innerHTML = results.length ? thumbStrip(results, '', 'data-pk') : '<p class="note">Sem resultados. Tente outro nome.</p>'; } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; } };
   ov.addEventListener('click', ev => {
     if (ev.target === ov || ev.target.id === 'ap-x') return ov.remove();
     if (ev.target.id === 'ap-go') return run();
     if (ev.target.id === 'ap-useurl') { const u = ov.querySelector('#ap-url').value.trim(); return u ? put({ url: u }) : toast('Cole o endereço da imagem.'); }
-    if (ev.target.id === 'ap-rm') return api('DELETE', `/api/artists/${a.id}/image`).then(done).catch(e => toast(e.message));
+    if (ev.target.id === 'ap-rm') return api('DELETE', o.ep).then(done).catch(e => toast(e.message));
     const b = ev.target.closest('[data-pk]'); if (b) return put({ url: results[+b.dataset.pk].url });
   });
   ov.querySelector('#ap-q').addEventListener('keydown', ev => { if (ev.key === 'Enter') run(); });
   ov.querySelector('#ap-file').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { put({ data: await shrink(f, 640) }); } catch (x) { toast(x.message); } };
 }
 document.addEventListener('click', e => { const t = e.target.closest('[data-act="artPhoto"]'); if (!t) return; const a = S.artists.find(x => x.id === +t.dataset.id); if (a) artistPhotoDialog(a); });
+
+document.addEventListener('click', e => { const t = e.target.closest('[data-img]'); if (!t || !S.items) return; const it = S.items.find(x => x.id === +t.dataset.img); if (!it) return; e.stopPropagation(); e.preventDefault(); photoDialog({ title: 'Foto de ' + it.name, name: it.name, has: it.has_image, ep: `/api/items/${it.id}/image` }); }, true);

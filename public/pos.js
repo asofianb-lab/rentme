@@ -35,7 +35,7 @@ function posTiles(p) {
     const low = free !== null && free <= 0;
     return `<div class="pos-tile ${n ? 'sel' : ''} ${low ? 'low' : ''}" style="--c:${col}" data-pos="add" data-id="${i.id}" tabindex="0" role="button" aria-label="Adicionar ${esc(i.name)}">
       ${n ? `<span class="pos-badge">${n}</span>` : ''}
-      ${i.has_image ? `<img src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" loading="lazy">` : `<span class="pos-ph">${esc(i.name.trim().slice(0, 2).toUpperCase())}</span>`}
+      ${i.has_image ? `<img src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}${S.iiv || ''}" alt="" loading="lazy">` : `<span class="pos-ph">${esc(i.name.trim().slice(0, 2).toUpperCase())}</span>`}
       <b>${esc(i.name)}</b>
       <span class="pos-meta">${i.kind === 'kit' ? 'Kit · adiciona o conteúdo' : i.kind === 'case' ? 'Caixa' : ''}</span>
       <span class="pos-free ${low ? 'bad' : ''}">${free === null ? '' : free <= 0 ? (free < 0 ? 'Falta ' + -free : 'Esgotado') : free + ' livres'}</span>

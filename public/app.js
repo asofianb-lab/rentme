@@ -483,7 +483,7 @@ function viewItemDetail(i, { admin, money, avail, iFrom, iTo, reserved }) {
   const total = i.kind === 'kit' ? null : Object.values(i.stock).reduce((s, n) => s + n, 0);
   const row = (label, view, editor) => `<tr><th>${label}</th><td>${ed && editor !== undefined ? editor : (view || '<span class="note">—</span>')}</td></tr>`;
   const a = avail && i.kind !== 'kit' ? invAvail(i, iFrom, iTo) : null;
-  const img = i.has_image ? `<img class="thumb" style="width:72px;height:72px" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="">` : '';
+  const img = i.has_image ? `<img class="thumb" style="width:72px;height:72px" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}${S.iiv || ''}" alt="">` : '';
   return `<div class="head"><div><p><button class="btn ghost small" data-invact="close">← Inventário</button></p><h1>${esc(i.name)}</h1><p class="note">${esc(i.cat)} · ${kindLabel[i.kind]}${i.open_faults ? ` · <span class="pill bad">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</p></div>
     <div class="row"><button class="btn ghost" data-fault="${i.id}">Reportar avaria</button>${admin ? `<button class="btn ghost" data-qr="${i.id}">Etiqueta QR</button><button class="btn ghost danger" data-delitem="${i.id}">Apagar</button>` : ''}</div></div>
   <div class="tiles">${total === null ? '' : `<div class="tile"><b>${total}</b><span>Em stock</span></div>`}${i.kind === 'simple' ? `<div class="tile"><b>${i.usable}</b><span>Alugável solto</span></div>` : ''}
@@ -521,7 +521,7 @@ function viewInventory() {
     ${S.me.role !== 'funcionario' ? '<button class="btn ghost" data-act="labelsList">Etiquetas QR da lista</button>' : ''}</div>
     <div class="scroll"><table><thead><tr><th>Material</th><th>Tipo</th><th class="n">Stock</th><th class="n">Alugável solto</th>${avail ? `<th class="n">Livre ${iFrom === iTo ? fmt(iFrom) : fmt(iFrom) + '–' + fmt(iTo)}</th>` : ''}${money ? '<th class="n">Reservado</th><th class="n">€/dia</th>' : ''}</tr></thead><tbody>
     ${list.map(i => {
-      const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="">` : '<span class="thumb ph"></span>';
+      const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}${S.iiv || ''}" alt="">` : '<span class="thumb ph"></span>';
       const total = i.kind === 'kit' ? '—' : Object.values(i.stock).reduce((s, n) => s + n, 0);
       return `<tr class="click ${S.scanned?.id === i.id ? 'sel' : ''}" data-item="${i.id}" tabindex="0"><td><div class="namecell">${img}<div><b>${esc(i.name)}</b><br><span class="note">${esc(i.cat)}</span>${i.open_faults ? ` <span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</div></div></td>
       <td><span class="pill ${i.kind === 'simple' ? 'muted' : i.kind === 'case' ? 'warn' : 'good'}">${kindLabel[i.kind]}</span></td>
