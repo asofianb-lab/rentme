@@ -39,6 +39,7 @@ function bgCard() {
   return `<div class="card" style="margin-top:16px"><h2>Fundo da aplicação</h2><p class="note">Escolha o fundo que todos os utilizadores da empresa vão ver.</p>
     <div class="bgpick">${BG_PRESETS.map(([k, l, a, b]) => `<button type="button" class="bgopt ${cur === k ? 'on' : ''}" data-bg="${k}" aria-pressed="${cur === k}"><i style="background:${a ? `radial-gradient(circle at 25% 30%,rgb(${a}),transparent 65%),radial-gradient(circle at 75% 70%,rgb(${b}),transparent 65%),var(--bg)` : 'var(--bg)'}"></i><span>${l}</span></button>`).join('')}</div>
     <div class="row"><label>Cor própria <input type="color" id="bg-color" value="${custom ? cur : '#ff8c1a'}"></label><button class="btn ghost" data-bg="custom">Usar esta cor${custom ? ' ✓' : ''}</button></div></div>
+  <div class="card" style="margin-top:16px"><h2>Orçamento em PDF</h2><label class="chk"><input type="checkbox" id="qp-photos" ${S.settings?.quote_photos !== false ? 'checked' : ''}> Mostrar a foto de cada artigo no orçamento</label><p class="note">Usa a cor e o logótipo da empresa (Dados da empresa). Só entram fotos leves, para o PDF não ficar pesado.</p></div>
   <div class="card" style="margin-top:16px"><h2>Cor dos botões</h2><p class="note">Cor dos botões, separadores e destaques para todos os utilizadores da empresa.</p>
     <div class="bgpick">${ACCENTS.map(([c, l]) => `<button type="button" class="bgopt ${(S.settings?.accent || '') === c ? 'on' : ''}" data-accent="${c}" aria-pressed="${(S.settings?.accent || '') === c}"><i style="background:${c || '#ff8c1a'}"></i><span>${l}</span></button>`).join('')}</div>
     <div class="row"><label>Cor própria <input type="color" id="ac-color" value="${/^#/.test(S.settings?.accent || '') ? S.settings.accent : '#ff8c1a'}"></label><button class="btn ghost" data-accent="custom">Usar esta cor</button></div></div>`;
@@ -64,3 +65,5 @@ document.addEventListener('click', e => {
   act(() => api('PUT', '/api/settings', { accent: v }));
 });
 (function () { const r0 = render; render = function () { if (S.settings) applyAccent(S.settings.accent); r0(); }; })();
+
+document.addEventListener('change', e => { if (e.target.id === 'qp-photos') act(() => api('PUT', '/api/settings', { quote_photos: e.target.checked })); });

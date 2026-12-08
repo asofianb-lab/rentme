@@ -359,7 +359,7 @@ CREATE TABLE IF NOT EXISTS project_trips(id INTEGER PRIMARY KEY, project_id INTE
 }
 const EXPENSE_KINDS = ['Combustível', 'Portagens', 'Refeição', 'Alojamento', 'Material', 'Outro'];
 const getSetting = k => +(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? 0) || 0;
-const settingsOf = () => ({ accent: db.prepare("SELECT value FROM settings WHERE key='accent'").get()?.value || '', bg: db.prepare("SELECT value FROM settings WHERE key='bg'").get()?.value || 'dinamico', maps_key: process.env.GOOGLE_MAPS_KEY || '', km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
+const settingsOf = () => ({ quote_photos: db.prepare("SELECT value FROM settings WHERE key='quote_photos'").get()?.value !== '0', accent: db.prepare("SELECT value FROM settings WHERE key='accent'").get()?.value || '', bg: db.prepare("SELECT value FROM settings WHERE key='bg'").get()?.value || 'dinamico', maps_key: process.env.GOOGLE_MAPS_KEY || '', km_rate_cents: getSetting('km_rate_cents'), km_cost_cents: getSetting('km_cost_cents'),
   moloni_connected: !!(db.prepare("SELECT value FROM settings WHERE key='moloni_refresh_token'").get()?.value && db.prepare("SELECT value FROM settings WHERE key='moloni_company_id'").get()?.value),
   inv_provider: invProvider(), inv_name: INV_NAMES[invProvider()], inv_connected: invCtx()[invProvider()].connected() });
 const STATUSES = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
@@ -709,13 +709,35 @@ async function quotePdf(p) {
   let lastCat = null;
   const merged = new Map();   // o cliente não vê armazéns: junta as linhas do mesmo artigo
   for (const l of full.lines) { const m = merged.get(l.item_id); if (m) { m.qty += l.qty; m.line_total += l.line_total; } else merged.set(l.item_id, { ...l }); }
+  /* fotos dos artigos (opcional, por empresa): só JPEG/PNG leves, para o PDF não ficar pesado */
+  const photos = new Map();
+  if (db.prepare("SELECT value FROM settings WHERE key='quote_photos'").get()?.value !== '0') {
+    let bytes = 0;
+    for (const id of merged.keys()) {
+      const r = db.prepare('SELECT image, image_type FROM items WHERE id=?').get(id);
+      if (!r?.image || r.image.length > 400e3 || bytes + r.image.length > 8e6) continue;
+      try { photos.set(id, r.image_type === 'image/png' ? await pdf.embedPng(r.image) : await pdf.embedJpg(r.image)); bytes += r.image.length; } catch { }
+    }
+  }
   for (const l of merged.values()) {
     if (y < 150) { newPage(); header(); }
     if (l.cat !== lastCat) {   // material agrupado por categoria
       if (y < 170) { newPage(); header(); }
       lastCat = l.cat; cat(l.cat);
     }
-    band(l.rule_applied || l.content.length ? 16 : 16); text(fit(l.name, 270, 10), M); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price);
+    const ph = photos.get(l.item_id), tx = ph ? M + 40 : M;
+    if (ph) {
+      const y0 = y; y -= 12; band(34);
+      page.drawRectangle({ x: M, y: y - 2, width: 30, height: 30, color: white, borderColor: soft, borderWidth: .6 });
+      const k = Math.min(28 / ph.width, 28 / ph.height); page.drawImage(ph, { x: M + 1 + (28 - ph.width * k) / 2, y: y - 1 + (28 - ph.height * k) / 2, width: ph.width * k, height: ph.height * k });
+      y = y0 - 4;   // texto centrado na faixa
+      text(fit(l.name, 230, 10), tx); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price); right(t.days, cols.days); right(eur(l.line_total), cols.sub);
+      let sub = y - 11;
+      if (l.rule_applied) { page.drawText(clean(`Tarifa de ${t.days} dia${t.days > 1 ? 's' : ''}: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}x o preço diário`), { x: tx, y: sub, size: 8, font, color: grey }); sub -= 10; }
+      if (l.content.length) page.drawText(clean('Contém: ' + fit(l.content.map(c => `${c.qty}x ${c.name}`).join(', '), 400, 8)), { x: tx, y: sub, size: 8, font, color: grey });
+      y = y0 - 38; continue;
+    }
+    band(16); text(fit(l.name, 270, 10), M); right(l.qty, cols.qty); right(eur(l.price_cents), cols.price);
     right(t.days, cols.days); right(eur(l.line_total), cols.sub); y -= 14;
     if (l.rule_applied) { text(`Tarifa de ${t.days} dia${t.days > 1 ? 's' : ''}: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}x o preço diário`, M + 8, 8, font, grey); y -= 12; }
     if (l.content.length) { text('Contém: ' + fit(l.content.map(c => `${c.qty}x ${c.name}`).join(', '), 440, 8), M + 8, 8, font, grey); y -= 12; }
@@ -767,6 +789,8 @@ async function quotePdf(p) {
     y -= 6; page.drawRectangle({ x: M, y: y - ch + 14, width: W - 2 * M, height: ch, color: white, borderColor: soft, borderWidth: .8 }); page.drawRectangle({ x: M, y: y - ch + 14, width: 4, height: ch, color: accent });
     y -= 4; text(lab.toUpperCase(), M + 14, 8, bold, accent); y -= 14; for (const l of lines) { text(l, M + 14, 9); y -= 12; } y -= 6;
   }
+  const pgs = pdf.getPages(), fcn = clean([companyName(), ci2.phone, ci2.email].filter(Boolean).join('  ·  '));
+  pgs.forEach((pg, i) => { pg.drawText(fcn, { x: M, y: 24, size: 7.5, font, color: grey }); const n = `Página ${i + 1} de ${pgs.length}`; pg.drawText(n, { x: W - M - font.widthOfTextAtSize(n, 7.5), y: 24, size: 7.5, font, color: grey }); });
   return Buffer.from(await pdf.save());
 }
 
@@ -2636,6 +2660,10 @@ async function api(req, res, url) {
       for (const k of ['km_rate_cents', 'km_cost_cents']) if (body[k] !== undefined) {
         need(typeof body[k] === 'number' && body[k] >= 0 && body[k] <= 100000, 'Valor por km inválido.');
         db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(body[k]));
+      }
+      if (body.quote_photos !== undefined) {
+        need(typeof body.quote_photos === 'boolean', 'Valor inválido.');
+        db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('quote_photos', body.quote_photos ? '1' : '0');
       }
       if (body.accent !== undefined) {   // cor dos botões e destaques ('' = cor original)
         need(typeof body.accent === 'string' && /^(#[0-9a-fA-F]{6})?$/.test(body.accent), 'Cor inválida.');
