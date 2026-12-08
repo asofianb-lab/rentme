@@ -37,7 +37,7 @@ function posTiles(p) {
       ${n ? `<span class="pos-badge">${n}</span>` : ''}
       ${i.has_image ? `<img src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" loading="lazy">` : `<span class="pos-ph">${esc(i.name.trim().slice(0, 2).toUpperCase())}</span>`}
       <b>${esc(i.name)}</b>
-      <span class="pos-meta">${i.kind === 'kit' ? 'Kit' : i.kind === 'case' ? 'Caixa' : ''}${i.kind !== 'kit' ? ` ${eur(i.price_cents)}/dia` : ' adiciona o conteúdo'}</span>
+      <span class="pos-meta">${i.kind === 'kit' ? 'Kit · adiciona o conteúdo' : i.kind === 'case' ? 'Caixa' : ''}</span>
       <span class="pos-free ${low ? 'bad' : ''}">${free === null ? '' : free <= 0 ? (free < 0 ? 'Falta ' + -free : 'Esgotado') : free + ' livres'}</span>
       ${n && i.kind !== 'kit' ? `<span class="pos-step"><button type="button" data-pos="dec" data-id="${i.id}" aria-label="Menos um">−</button><button type="button" data-pos="inc" data-id="${i.id}" aria-label="Mais um">+</button></span>` : ''}
     </div>`;
@@ -124,3 +124,49 @@ document.addEventListener('change', e => {
   if (e.target.dataset?.pos === 'lset') posSet(+e.target.dataset.id, +e.target.dataset.wh, parseInt(e.target.value, 10) || 0);
 });
 document.addEventListener('click', e => { if (e.target.closest('[data-act="posOpen"]')) posOpen(); });
+
+/* Modo caixa para artistas: mosaicos para juntar ao projeto, talão com o valor ao cliente editável */
+S.apos = null;
+const aposProj = () => S.projects.find(p => p.id === S.sel);
+function aposDraw() {
+  const p = aposProj(); if (!p || !S.apos) return;
+  let el = document.getElementById('apos'); if (!el) { el = document.createElement('div'); el.id = 'apos'; document.body.appendChild(el); }
+  const q = S.apos.q.trim().toLowerCase(), prev = { g: el.querySelector('.pos-grid')?.scrollTop || 0, f: document.activeElement?.id === 'apos-q' };
+  const list = S.artists.filter(a => !q || (a.name + ' ' + (a.genre || '')).toLowerCase().includes(q));
+  const on = id => p.artists.find(x => x.artist_id === id);
+  const tiles = list.map((a, k) => { const sel = on(a.id), col = POS_COLORS[k % POS_COLORS.length];
+    return `<div class="pos-tile ${sel ? 'sel' : ''}" style="--c:${col}" data-apos="tog" data-id="${a.id}" tabindex="0" role="button" aria-pressed="${!!sel}" aria-label="${sel ? 'Retirar' : 'Adicionar'} ${esc(a.name)}">
+      ${sel ? '<span class="pos-badge">✓</span>' : ''}<span class="pos-ph">${esc(a.name.trim().slice(0, 2).toUpperCase())}</span><b>${esc(a.name)}</b>
+      <span class="pos-meta">${esc(a.genre || 'Artista')}</span></div>`; }).join('') || '<p class="note" style="grid-column:1/-1;padding:20px">Nenhum artista encontrado. Crie artistas no menu Artistas.</p>';
+  const tk = p.artists.map(a => `<div class="pos-line"><div class="pos-ln"><b>${esc(a.name)}</b><span class="note">${esc(a.genre || '')} · comissão ${eur(a.commission_cents)}</span></div>
+      <div class="pos-lt"><input class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}" data-apos="fee" data-id="${a.artist_id}" aria-label="Valor ao cliente de ${esc(a.name)}" style="width:110px"></div>
+      <button type="button" class="pos-x" data-apos="rm" data-id="${a.artist_id}" aria-label="Retirar ${esc(a.name)}">✕</button></div>`).join('') || '<p class="note" style="padding:14px">Toque num artista para o juntar ao projeto.</p>';
+  const tot = p.artists.reduce((s, a) => s + a.fee_cents, 0);
+  el.innerHTML = `<div class="pos-top"><div class="pos-title"><b>${esc(p.name)}</b><span class="note">Artistas</span></div>
+    <input id="apos-q" type="search" placeholder="Procurar artista ou género..." value="${esc(S.apos.q)}" autocomplete="off" aria-label="Procurar artista">
+    <button type="button" class="btn" data-apos="done">Concluído</button></div>
+    <div class="pos-body"><div class="pos-main"><div class="pos-grid">${tiles}</div></div>
+    <aside class="pos-ticket ${S.apos.ticket ? 'open' : ''}"><div class="pos-ticket-h"><b>Artistas do projeto</b><span class="note">${p.artists.length} artista${p.artists.length === 1 ? '' : 's'}</span></div><div class="pos-lines">${tk}</div>
+    <div class="pos-tot" style="padding:12px 14px;display:flex;justify-content:space-between"><span>Total artistas</span><b>${eur(tot)}</b></div></aside></div>
+    <button type="button" class="pos-bar" data-apos="ticket"><span>${p.artists.length} artista${p.artists.length === 1 ? '' : 's'}</span><b>${eur(tot)}</b><span>${S.apos.ticket ? 'Fechar lista' : 'Ver lista'}</span></button>`;
+  el.querySelector('.pos-grid').scrollTop = prev.g;
+  if (prev.f) { const i = el.querySelector('#apos-q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+async function aposApi(m, id, body) {
+  const p = aposProj();
+  try { const full = await api(m, `/api/projects/${p.id}/artists/${id}`, body); const i = S.projects.findIndex(x => x.id === p.id); if (i >= 0 && full?.artists) S.projects[i] = full; else { const f = await api('GET', `/api/projects/${p.id}`); S.projects[i] = f; } }
+  catch (e) { toast(e.message); }
+  aposDraw();
+}
+document.addEventListener('click', async e => {
+  const o = e.target.closest('[data-act="aposOpen"]'); if (o) { S.apos = { q: '', ticket: false }; document.body.style.overflow = 'hidden'; return aposDraw(); }
+  const t = e.target.closest('[data-apos]'); if (!t || !S.apos) return;
+  const a = t.dataset.apos, id = +t.dataset.id, p = aposProj();
+  if (a === 'tog') return aposApi(p.artists.some(x => x.artist_id === id) ? 'DELETE' : 'PUT', id, p.artists.some(x => x.artist_id === id) ? undefined : {});
+  if (a === 'rm') return aposApi('DELETE', id);
+  if (a === 'ticket') { S.apos.ticket = !S.apos.ticket; return aposDraw(); }
+  if (a === 'done') { S.apos = null; document.getElementById('apos')?.remove(); document.body.style.overflow = document.querySelector('.pm-box') ? 'hidden' : ''; try { await load(); } catch { } render(); }
+}, true);
+document.addEventListener('change', e => { const t = e.target; if (S.apos && t.dataset?.apos === 'fee') aposApi('PUT', +t.dataset.id, { fee_cents: euros(t.value) || 0 }); });
+document.addEventListener('input', e => { if (S.apos && e.target.id === 'apos-q') { S.apos.q = e.target.value; aposDraw(); } });
+document.addEventListener('keydown', e => { if (!S.apos) return; if (e.key === 'Escape') { e.stopPropagation(); document.querySelector('[data-apos="done"]')?.click(); } else if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset?.apos === 'tog') { e.preventDefault(); e.target.click(); } }, true);
