@@ -241,7 +241,7 @@ function viewProjects() {
     <div class="tile"><b>${S.projects.reduce((s, x) => s + x.conflicts.length, 0)}</b><span>Conflitos de stock</span></div></div>`;
   const shown = S.projects.filter(x => !S.stFilter || x.status === S.stFilter);
   const list = `<div class="card"><h2>Lista</h2><div class="tools"><select id="st-filter" aria-label="Filtrar por estado"><option value="">Todos os estados</option>${statuses.map(s => `<option ${s === S.stFilter ? 'selected' : ''}>${s}</option>`).join('')}</select></div><div class="scroll"><table><thead><tr><th>Projeto</th><th>Datas</th><th>Estado</th><th class="n">Total</th></tr></thead><tbody>
-    ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
+    ${shown.map(x => `<tr class="click rs-${statusCls(x.status)} ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
   return head + onboardingCard() + alertsCard() + viewSwitch() + (S.pv === 'quadro' ? kanbanView() : S.pv === 'agenda' ? agendaView() : list) + projModal(p);
@@ -279,7 +279,7 @@ function projectDetail(p) {
       : '<p class="note">Para pedir o que falta a outra empresa, crie-a em Administração, em Armazéns, como armazém externo.</p>') : '<div class="ok">Todo o material está disponível nestas datas.</div>'}
     ${p.crew_conflicts.map(c => `<div class="conflict">${esc(c.employee)} também está em "${esc(c.project)}" nestas datas.</div>`).join('')}
     <div class="scroll"><table><thead><tr><th>Material</th><th>Armazém</th><th class="n">Quantidade</th><th class="n">€/dia</th><th class="n">Subtotal</th><th></th></tr></thead><tbody>
-    ${p.lines.map(l => `<tr><td>${esc(l.name)}${l.kind === 'case' ? `<br><span class="note">Caixa fechada. Contém ${esc(contentText(l.content))}</span>` : ''}</td>
+    ${p.lines.map(l => `<tr><td>${catDot(l.cat)}${esc(l.name)}${l.kind === 'case' ? `<br><span class="note">Caixa fechada. Contém ${esc(contentText(l.content))}</span>` : ''}</td>
       <td><select data-linewh="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Armazém de ${esc(l.name)}">${whOpts(l.warehouse_id)}</select>${l.external ? `${S.items.some(i => i.ext_stock?.[l.warehouse_id]) ? (l.ext_listed == null ? '<br><span class="err">Não consta do inventário da empresa</span>' : l.qty > l.ext_listed ? `<br><span class="err">A empresa tem ${l.ext_listed} listados</span>` : '') : ''}` : ''}</td>
       <td class="n"><input type="number" class="num" min="1" value="${l.qty}" data-line="${l.item_id}" data-wh="${l.warehouse_id}" aria-label="Quantidade de ${esc(l.name)}"></td>
       <td class="n">${eur(l.price_cents)}</td><td class="n">${eur(l.line_total)}${l.rule_applied ? `<br><span class="note">Tarifa ${t.days}d: ${(Math.round(l.factor * 100) / 100).toLocaleString('pt-PT')}×</span>` : ''}</td>
@@ -525,7 +525,7 @@ function viewInventory() {
     ${list.map(i => {
       const img = i.has_image ? `<img class="thumb" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}${S.iiv || ''}" alt="">` : '<span class="thumb ph"></span>';
       const total = i.kind === 'kit' ? '—' : Object.values(i.stock).reduce((s, n) => s + n, 0);
-      return `<tr class="click ${S.scanned?.id === i.id ? 'sel' : ''}" data-item="${i.id}" tabindex="0"><td><div class="namecell">${img}<div><b>${esc(i.name)}</b><br><span class="note">${esc(i.cat)}</span>${i.open_faults ? ` <span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</div></div></td>
+      return `<tr class="click ${S.scanned?.id === i.id ? 'sel' : ''}" data-item="${i.id}" tabindex="0"><td><div class="namecell">${img}<div><b>${esc(i.name)}</b><br><span class="note">${catDot(i.cat)}${esc(i.cat)}</span>${i.open_faults ? ` <span class="pill bad" title="Avarias por resolver">${i.open_faults} avaria${i.open_faults > 1 ? 's' : ''}</span>` : ''}</div></div></td>
       <td><span class="pill ${i.kind === 'simple' ? 'muted' : i.kind === 'case' ? 'warn' : 'good'}">${kindLabel[i.kind]}</span></td>
       <td class="n">${total}</td><td class="n">${i.kind !== 'simple' ? '—' : i.usable}</td>${avail ? `<td class="n">${i.kind === 'kit' ? '—' : (f => `<b class="${f < 0 ? 'bad' : ''}">${f}</b>`)(invAvail(i, iFrom, iTo).free)}</td>` : ''}${money ? `<td class="n">${i.kind === 'kit' ? '—' : reserved(i.id)}</td><td class="n">${eur(i.price_cents)}</td>` : ''}</tr>`;
     }).join('') || '<tr><td colspan="7">Nenhum material encontrado.</td></tr>'}</tbody></table></div>

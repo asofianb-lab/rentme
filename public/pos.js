@@ -29,7 +29,7 @@ function posTiles(p) {
   else if (P.cat === 'kits') list = list.filter(i => i.kind === 'kit');
   else if (P.cat === 'sel') list = list.filter(i => posQty(p, i.id) > 0);
   else if (P.cat !== 'all') list = list.filter(i => posTop(i.cat) === P.cat && i.kind !== 'kit');
-  const colorOf = c => POS_COLORS[[...new Set(S.items.map(i => posTop(i.cat)))].indexOf(posTop(c)) % POS_COLORS.length];
+  const colorOf = c => catColor(c);
   return list.map(i => {
     const n = posQty(p, i.id, i.kind === 'kit' ? null : P.wh), free = posFree(i, p, P.wh), col = colorOf(i.cat);
     const low = free !== null && free <= 0;
@@ -59,7 +59,7 @@ function posDraw() {
   if (!el) { el = document.createElement('div'); el.id = 'pos'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Adicionar material'); document.body.appendChild(el); }
   const tops = [...new Set(S.items.filter(i => i.kind !== 'kit').map(i => posTop(i.cat)))].sort((a, b) => a.localeCompare(b, 'pt'));
   const nsel = new Set(p.lines.map(l => l.item_id)).size, qtyAll = p.lines.reduce((s, l) => s + l.qty, 0);
-  const tab = (k, label, extra = '') => `<button type="button" class="pos-tab ${P.cat === k && !P.q ? 'on' : ''}" data-pos="cat" data-k="${esc(k)}">${esc(label)}${extra}</button>`;
+  const tab = (k, label, extra = '') => `<button type="button" class="pos-tab ${P.cat === k && !P.q ? 'on' : ''}" data-pos="cat" data-k="${esc(k)}">${tops.includes(k) ? catDot(k) : ''}${esc(label)}${extra}</button>`;
   el.innerHTML = `<div class="pos-top"><div class="pos-title"><b>${esc(p.name)}</b><span class="note">${p.client ? esc(p.client) + ' · ' : ''}Material</span></div>
       <input id="pos-q" type="search" placeholder="Procurar artigo..." value="${esc(P.q)}" autocomplete="off" aria-label="Procurar artigo">
       <select id="pos-wh" aria-label="Armazém de origem">${whOpts(P.wh)}</select>

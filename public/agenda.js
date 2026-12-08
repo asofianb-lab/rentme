@@ -30,7 +30,7 @@ function progBar(p) {
 function kanbanView() {
   const cols = statuses.map(st => {
     const list = S.projects.filter(p => p.status === st).sort((a, b) => a.start.localeCompare(b.start));
-    return `<section class="kb-col" data-kbcol="${esc(st)}" aria-label="${esc(st)}"><h3><span class="pill ${projColor(st)}">${esc(st)}</span><b>${list.length}</b></h3>
+    return `<section class="kb-col rs-${projColor(st)}" data-kbcol="${esc(st)}" aria-label="${esc(st)}"><h3><span class="pill ${projColor(st)}">${esc(st)}</span><b>${list.length}</b></h3>
       ${list.map(p => `<div class="kb-card ${p.id === S.sel && S.pOpen ? 'sel' : ''}" draggable="true" data-kbid="${p.id}">
         <div data-proj="${p.id}" tabindex="0" class="kb-main"><b>${esc(p.name)}</b><span class="note">${esc(p.client || 'Sem cliente')}</span><span class="note">${fmt(p.start)}${p.end !== p.start ? ' – ' + fmt(p.end) : ''}</span>
         <span class="kb-foot"><b>${eur(p.totals.total)}</b>${p.conflicts.length ? '<span class="pill bad">Conflito</span>' : ''}${p.progress?.out && !p.progress.back ? '<span class="pill warn">Fora</span>' : ''}</span></div>
@@ -65,7 +65,7 @@ function agendaView() {
 function viewToday() {
   const today = todayIso(), tom = addDays(today, 1), live = S.projects.filter(p => p.status !== 'Cancelado');
   const firm = live.filter(p => ['Confirmado', 'Pendente', 'Efetuado'].includes(p.status));
-  const row = (p, tag, cls = '') => `<tr class="click" data-proj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b><br><span class="note">${esc(p.client || '')}</span></td><td>${fmt(p.start)}${p.end !== p.start ? ' – ' + fmt(p.end) : ''}</td><td><span class="pill ${cls || projColor(p.status)}">${esc(tag)}</span></td></tr>`;
+  const row = (p, tag, cls = '') => `<tr class="click rs-${cls || projColor(p.status)}" data-proj="${p.id}" tabindex="0"><td><b>${esc(p.name)}</b><br><span class="note">${esc(p.client || '')}</span></td><td>${fmt(p.start)}${p.end !== p.start ? ' – ' + fmt(p.end) : ''}</td><td><span class="pill ${cls || projColor(p.status)}">${esc(tag)}</span></td></tr>`;
   const card = (title, list, empty, cols) => `<div class="card hoje-card"><h2>${title} <span class="note">(${list.length})</span></h2>${list.length ? `<div class="scroll"><table><tbody>${list.map(cols).join('')}</tbody></table></div>` : `<p class="note">${empty}</p>`}</div>`;
   const outT = firm.filter(p => p.start === today || p.start === tom).sort((a, b) => a.start.localeCompare(b.start));
   const backT = live.filter(p => p.end <= tom && p.progress?.out && !p.progress.back).sort((a, b) => a.end.localeCompare(b.end));
