@@ -59,6 +59,8 @@ for (const [t, c] of [['projects', 'location'], ['projects', 'lodging'], ['proje
    Para dias além da lista: último valor + day_extra por cada dia a mais. */
 for (const [c, d] of [['image', 'BLOB'], ['image_type', 'TEXT'], ['image_credit', "TEXT NOT NULL DEFAULT ''"]])
   if (!db.prepare('PRAGMA table_info(items)').all().some(x => x.name === c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${d}`);
+for (const [c, d] of [['image', 'BLOB'], ['image_type', 'TEXT']])
+  if (!db.prepare('PRAGMA table_info(artists)').all().some(x => x.name === c)) db.exec(`ALTER TABLE artists ADD COLUMN ${c} ${d}`);
 if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'day_rule')) db.exec("ALTER TABLE items ADD COLUMN day_rule TEXT NOT NULL DEFAULT ''");
 if (!db.prepare('PRAGMA table_info(items)').all().some(c => c.name === 'day_extra')) db.exec('ALTER TABLE items ADD COLUMN day_extra REAL NOT NULL DEFAULT 1');
 /* Categorias em árvore (qualquer nível, até MAX_DEPTH). Cada artigo pertence a uma categoria que já tem de existir.
@@ -527,7 +529,7 @@ function fullProject(p) {
   const lines = db.prepare(`SELECT l.item_id, l.warehouse_id, w.name AS warehouse, w.external, l.qty, l.cost_override, (SELECT s.qty FROM item_stock s WHERE s.item_id=l.item_id AND s.warehouse_id=l.warehouse_id AND w.external=1) AS ext_listed, i.name, i.category_id, i.price_cents, CASE WHEN w.external=1 THEN 0 ELSE i.cost_cents END AS cost_cents, i.cost_cents AS item_cost_cents, i.kind, i.day_rule, i.day_extra FROM lines l JOIN items i ON i.id=l.item_id JOIN warehouses w ON w.id=l.warehouse_id WHERE l.project_id=?`).all(p.id)
     .map(l => { const factor = factorOf(l, daysOf(p)); return { ...l, external: !!l.external, cat: cp.path(l.category_id), factor, rule_applied: l.day_rule !== '', line_total: Math.round(l.qty * l.price_cents * factor), content: l.kind === 'case' ? contentOf(l.item_id) : [] }; })
     .sort((a, b) => a.cat.localeCompare(b.cat, 'pt') || a.name.localeCompare(b.name, 'pt') || a.warehouse.localeCompare(b.warehouse, 'pt'));
-  const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
+  const artists = db.prepare('SELECT pa.artist_id, a.name, a.genre, (a.image IS NOT NULL) has_image, pa.fee_cents, pa.commission_cents FROM project_artists pa JOIN artists a ON a.id=pa.artist_id WHERE pa.project_id=? ORDER BY a.name').all(p.id).map(a => ({ ...a }));
   const crew = db.prepare(`SELECT pe.employee_id, e.name, COALESCE(NULLIF(pe.role,''), e.role) AS role, pe.vehicle, pe.call_time, pe.end_time, e.phone, pe.ack_at, pe.ack_sig, pe.days, pe.rate_cents, pe.cost_cents FROM project_employees pe JOIN employees e ON e.id=pe.employee_id WHERE pe.project_id=? ORDER BY e.name`).all(p.id).map(({ ack_sig, ack_at, ...c }) => ({ ...c, acked_at: ack_at || null, changed: !!ack_at && ack_sig !== crewSig(p.id, c.employee_id) }));
   const schedule = db.prepare('SELECT id, day, start_time, end_time, label FROM project_schedule WHERE project_id=? ORDER BY day, start_time, id').all(p.id).map(r => ({ ...r }));
   /* aviso (não bloqueia): o mesmo colaborador noutro projeto ativo com datas sobrepostas */
@@ -551,7 +553,7 @@ function fullProject(p) {
   return { ...p, payments, contract: sig ? { ...sig } : null, files, moloni_export: exp ? { ...exp } : null, client_info: clientInfo ? { ...clientInfo } : null, schedule, sub_company_name: subName, sub_show_client: !!p.sub_show_client, bonuses, lines, artists, crew, trips, invites, company_costs: companyCosts, crew_conflicts: crewConflicts, expenses, totals: totalsOf(p, lines, artists, crew, trips, companyCosts, { rev: expenses.reduce((s, x) => s + x.bill_cents, 0), cost: expenses.reduce((s, x) => s + x.amount_cents, 0) + bonuses.reduce((s, x) => s + x.amount_cents, 0), bonus: bonuses.reduce((s, x) => s + x.amount_cents, 0) }), conflicts: conflictsOf(p) };
 }
 const commissionOf = a => Math.min(a.fee_cents, a.commission_type === 'percent' ? Math.round(a.fee_cents * a.commission_value / 10000) : a.commission_value);
-const fullArtist = a => { const c = commissionOf(a); return { ...a, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
+const fullArtist = a0 => { const { image, image_type, ...a } = a0; const c = commissionOf(a); return { ...a, has_image: !!image, commission_cents: c, net_cents: a.fee_cents - c, files: db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(a.id) }; };
 const getProject = id => { const p = db.prepare('SELECT * FROM projects WHERE id=?').get(id); return p && { ...p }; };
 
 class HttpError extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
@@ -2841,6 +2843,28 @@ async function api(req, res, url) {
 
   if (parts[0] === 'artists') {
     const id = +parts[1];
+    if (parts[2] === 'image') {   // foto do artista: enviada do dispositivo (JPEG/PNG/WebP, já reduzida no browser)
+      if (method === 'GET') {
+        const r = db.prepare('SELECT image, image_type FROM artists WHERE id=?').get(id);
+        if (!r?.image) throw new HttpError(404, 'Sem foto.');
+        return send(res, 200, Buffer.from(r.image), { 'Content-Type': r.image_type || 'image/jpeg', 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+      }
+      admin();
+      need(db.prepare('SELECT 1 FROM artists WHERE id=?').get(id), 'Artista não encontrado.');
+      if (method === 'PUT') {
+        if (typeof body.url === 'string') {   // por endereço (pesquisa ou colado): o servidor descarrega e guarda
+          need(body.url.length < 2000, 'Endereço inválido.'); const { buf, type } = await fetchImage(body.url);
+          db.prepare('UPDATE artists SET image=?, image_type=? WHERE id=?').run(buf, type, id); return send(res, 200, { ok: true });
+        }
+        const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(body.data || ''); need(m, 'Imagem inválida. Use JPEG, PNG ou WebP.');
+        const buf = Buffer.from(m[2], 'base64'); need(buf.length > 0 && buf.length <= 1.5e6, 'A imagem é demasiado grande.');
+        const ok = m[1] === 'image/png' ? buf[0] === 0x89 && buf[1] === 0x50 : m[1] === 'image/jpeg' ? buf[0] === 0xff && buf[1] === 0xd8 : buf.slice(0, 4).toString() === 'RIFF';
+        need(ok, 'O conteúdo não corresponde ao tipo de imagem.');
+        db.prepare('UPDATE artists SET image=?, image_type=? WHERE id=?').run(buf, m[1], id);
+        return send(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') { db.prepare('UPDATE artists SET image=NULL, image_type=NULL WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+    }
     if (parts[2] === 'files') {   // ficheiros do artista (contratos, riders, fotos...): ver/descarregar admin e comercial; enviar/apagar só admin
       const aFiles = () => db.prepare('SELECT id, name, size, uploader, created_at FROM artist_files WHERE artist_id=? ORDER BY created_at, id').all(id);
       if (!db.prepare('SELECT 1 FROM artists WHERE id=?').get(id)) throw new HttpError(404, 'Artista não encontrado.');

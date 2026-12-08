@@ -136,7 +136,7 @@ function aposDraw() {
   const on = id => p.artists.find(x => x.artist_id === id);
   const tiles = list.map((a, k) => { const sel = on(a.id), col = POS_COLORS[k % POS_COLORS.length];
     return `<div class="pos-tile ${sel ? 'sel' : ''}" style="--c:${col}" data-apos="tog" data-id="${a.id}" tabindex="0" role="button" aria-pressed="${!!sel}" aria-label="${sel ? 'Retirar' : 'Adicionar'} ${esc(a.name)}">
-      ${sel ? '<span class="pos-badge">✓</span>' : ''}<span class="pos-ph">${esc(a.name.trim().slice(0, 2).toUpperCase())}</span><b>${esc(a.name)}</b>
+      ${sel ? '<span class="pos-badge">✓</span>' : ''}${a.has_image ? `<img src="/api/artists/${a.id}/image?v=${S.aiv || 0}" alt="" loading="lazy">` : `<span class="pos-ph">${esc(a.name.trim().slice(0, 2).toUpperCase())}</span>`}<b>${esc(a.name)}</b>
       <span class="pos-meta">${esc(a.genre || 'Artista')}</span></div>`; }).join('') || '<p class="note" style="grid-column:1/-1;padding:20px">Nenhum artista encontrado. Crie artistas no menu Artistas.</p>';
   const tk = p.artists.map(a => `<div class="pos-line"><div class="pos-ln"><b>${esc(a.name)}</b><span class="note">${esc(a.genre || '')} · comissão ${eur(a.commission_cents)}</span></div>
       <div class="pos-lt"><input class="num" type="number" min="0" step="0.01" value="${(a.fee_cents / 100).toFixed(2)}" data-apos="fee" data-id="${a.artist_id}" aria-label="Valor ao cliente de ${esc(a.name)}" style="width:110px"></div>
