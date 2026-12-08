@@ -58,7 +58,7 @@ async function load() {
   const [categories, items, projects, artists, employees, clients, empCats] = await Promise.all([api('GET', '/api/categories'), api('GET', '/api/items'), api('GET', '/api/projects'), api('GET', '/api/artists').catch(() => []), api('GET', '/api/employees'), api('GET', '/api/clients'), api('GET', '/api/employee-categories')]);
   S.settings = await api('GET', '/api/settings'); S.warehouses = await api('GET', '/api/warehouses'); S.mail = await api('GET', '/api/mail-status'); S.categories = categories; S.items = items; S.projects = projects; S.artists = artists; S.employees = employees; S.clients = clients; S.empCats = empCats;
   await loadWork(); await loadPayroll(); await loadAbsences();
-  if (!S.sel || !projects.find(p => p.id === S.sel)) S.sel = projects[0]?.id ?? null;
+  if (!S.sel || !projects.find(p => p.id === S.sel)) { S.sel = projects[0]?.id ?? null; S.pOpen = false; }
   if (!S.calItem || !item(S.calItem) || item(S.calItem).kind === 'kit') S.calItem = items.find(i => i.kind !== 'kit')?.id ?? null;
   if (S.view === 'utilizadores' && S.me.role === 'admin') { S.users = await api('GET', '/api/users'); S.co = await api('GET', '/api/company'); S.mo = await api('GET', '/api/moloni'); S.inv = await api('GET', '/api/invoicing'); if (S.me.plan !== 'essencial' && S.me.plan !== 'profissional') { S.wh = await api('GET', '/api/webhooks'); S.apk = await api('GET', '/api/apikey'); } S.ical = (await api('GET', '/api/ical')).token; S.support = await api('GET', '/api/support').catch(() => []); }
   applyScan();
@@ -242,7 +242,7 @@ function viewProjects() {
     ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
-  return head + onboardingCard() + alertsCard() + `<div class="split stack">${list}${p ? projectDetail(p) : '<div class="card">Crie um projeto para começar.</div>'}</div>`;
+  return head + onboardingCard() + alertsCard() + `${list}${p && S.pOpen ? `<div class="pmodal" data-pm="bg"><div class="pm-box" role="dialog" aria-modal="true" aria-label="Projeto"><button type="button" class="pm-x" data-act="pClose" aria-label="Fechar projeto">✕ Fechar</button>${projectDetail(p)}</div></div>` : ''}`;
 }
 
 /* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */
@@ -1169,7 +1169,7 @@ document.addEventListener('click', e => {
     });
   }
   if (t.dataset.sshow) { S.sSel = +t.dataset.sshow; S.sEdit = false; return render(); }
-  if (t.dataset.sproj) { S.sel = +t.dataset.sproj; S.view = 'projetos'; return render(); }
+  if (t.dataset.sproj) { S.sel = +t.dataset.sproj; S.view = 'projetos'; S.pOpen = true; return render(); }
   if (t.dataset.eact) {
     const A = t.dataset.eact;
     if (A === 'copycred') { const c = S.eCred; navigator.clipboard?.writeText(`Rentcase: ${location.origin}\nEmail: ${c.email}\nPalavra-passe: ${c.password}`).then(() => toast('Credenciais copiadas.'), () => prompt('Copie:', c.password)); return; }
@@ -1190,7 +1190,7 @@ document.addEventListener('click', e => {
     });
   }
   if (t.dataset.eshow) { S.eSel = +t.dataset.eshow; S.eEdit = false; S.eCred = null; return render(); }
-  if (t.dataset.eproj) { S.sel = +t.dataset.eproj; S.view = 'projetos'; return render(); }
+  if (t.dataset.eproj) { S.sel = +t.dataset.eproj; S.view = 'projetos'; S.pOpen = true; return render(); }
   if (t.dataset.aact) {
     const A = t.dataset.aact;
     if (A === 'new') { S.aNew = true; return render(); }
@@ -1205,7 +1205,7 @@ document.addEventListener('click', e => {
     });
   }
   if (t.dataset.ashow) { S.aSel = +t.dataset.ashow; S.aEdit = false; return render(); }
-  if (t.dataset.aproj) { S.sel = +t.dataset.aproj; S.view = 'projetos'; return render(); }
+  if (t.dataset.aproj) { S.sel = +t.dataset.aproj; S.view = 'projetos'; S.pOpen = true; return render(); }
   if (t.dataset.cact) {
     if (t.dataset.cact === 'new') { S.cNew = true; return render(); }
     if (t.dataset.cact === 'newcancel') { S.cNew = false; return render(); }
@@ -1219,9 +1219,9 @@ document.addEventListener('click', e => {
   }
   if (t.dataset.cshow) { S.cSel = +t.dataset.cshow; S.cEdit = false; return render(); }
   if (t.dataset.cback) { S.cSel = null; S.cEdit = false; return render(); }
-  if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; return render(); }
-  if (t.dataset.nav) { S.invSel = null; S.iEdit = false; S.sSel = null; S.sEdit = false; S.aSel = null; S.aEdit = false; S.cSel = null; S.menuOpen = false; S.view = t.dataset.nav; return act(async () => { }); }
-  if (t.dataset.proj) { S.sel = +t.dataset.proj; return render(); }
+  if (t.dataset.cproj) { S.sel = +t.dataset.cproj; S.view = 'projetos'; S.pOpen = true; return render(); }
+  if (t.dataset.nav) { S.pOpen = false; S.invSel = null; S.iEdit = false; S.sSel = null; S.sEdit = false; S.aSel = null; S.aEdit = false; S.cSel = null; S.menuOpen = false; S.view = t.dataset.nav; return act(async () => { }); }
+  if (t.dataset.proj) { S.sel = +t.dataset.proj; S.pOpen = true; return render(); }
   if (t.dataset.rmart) return act(() => api('DELETE', `/api/projects/${pid}/artists/${t.dataset.rmart}`));
   if (t.dataset.catadd !== undefined) {
     const name = prompt(t.dataset.catadd === '' ? 'Nome da nova categoria:' : 'Nome da subcategoria:');
@@ -1299,7 +1299,7 @@ document.addEventListener('click', e => {
       };
     },
     logout: () => act(async () => { await api('POST', '/api/logout'); S.me = null; S.projects = []; S.items = []; }),
-    newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; }),
+    newProj: () => act(async () => { const p = await api('POST', '/api/projects', { name: 'Novo projeto', client: '', start: todayIso(), end: todayIso() }); S.sel = p.id; S.pOpen = true; }),
     delProj: () => { if (confirm('Apagar este projeto e as suas reservas?')) act(() => api('DELETE', `/api/projects/${pid}`)); },
     addLine: () => act(() => {
       const id = +$('#add-item').value, n = Math.max(1, parseInt($('#add-qty').value) || 1);
@@ -1362,6 +1362,7 @@ document.addEventListener('click', e => {
     mDone: () => { const n = prompt('Notas (opcional): o que foi feito?', ''); if (n === null) return; const c = prompt('Custo em € (opcional):', ''); if (c === null) return; act(() => api('POST', `/api/maintenance/${t.dataset.mid}/done`, { notes: n, cost_cents: Math.round((parseFloat(String(c).replace(',', '.')) || 0) * 100) })); },
     mDel: () => { if (confirm('Apagar esta tarefa? O histórico já registado mantém-se.')) act(() => api('DELETE', `/api/maintenance/${t.dataset.mid}`)); },
     onbHide: () => { try { localStorage.setItem(onbKey(), '1'); } catch {} S.onb = null; render(); },
+    pClose: () => { S.pOpen = false; render(); },
     tplOpen: () => { S.tplOpen = { src: t.dataset.src || '' }; S.sel = null; S.view = 'projetos'; render(); window.scrollTo(0, 0); },
     tplClose: () => { S.tplOpen = null; render(); },
     tplGo: () => act(async () => {
@@ -1369,7 +1370,7 @@ document.addEventListener('click', e => {
       const start = $('#tp-start').value; if (!start) throw new Error('Indique a data de início.');
       const name = $('#tp-name').value.trim(), [k, id] = src.split(':');
       const p = k === 't' ? await api('POST', `/api/templates/${id}/use`, { name, start }) : await api('POST', `/api/projects/${id}/duplicate`, { name, start });
-      S.tplOpen = null; S.sel = p.id; S.view = 'projetos'; toast(p.skipped ? `Projeto criado. ${p.skipped} linha(s) ignorada(s) porque já não existem.` : 'Projeto criado.');
+      S.tplOpen = null; S.sel = p.id; S.pOpen = true; S.view = 'projetos'; toast(p.skipped ? `Projeto criado. ${p.skipped} linha(s) ignorada(s) porque já não existem.` : 'Projeto criado.');
     }),
     tplDel: () => { if (confirm('Apagar este modelo?')) act(() => api('DELETE', '/api/templates/' + t.dataset.id)); },
     tplSave: () => { const n = prompt('Nome do modelo:', S.projects.find(x => x.id === S.sel)?.name || ''); if (n) act(async () => { await api('POST', '/api/templates', { project_id: S.sel, name: n }); toast('Modelo guardado.'); }); },
@@ -1420,7 +1421,7 @@ document.addEventListener('keydown', e => {
   const cr = e.target.closest?.('[data-cshow],[data-cproj],[data-ashow],[data-aproj],[data-sshow],[data-sproj]');
   if (cr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cr.click(); return; }
   const r = e.target.closest?.('[data-proj]');
-  if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; render(); }
+  if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); S.sel = +r.dataset.proj; S.pOpen = true; render(); }
 });
 document.addEventListener('click', e => { if (e.target.matches?.('input[readonly]')) e.target.select(); });
 document.addEventListener('change', e => {

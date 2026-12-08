@@ -233,3 +233,17 @@ document.addEventListener('click', e => {
   if (t.dataset.ex === 'goto') { S.view = t.dataset.view; S.sel = null; render(); }
   else { try { localStorage.setItem('guideOff_' + t.dataset.k, '1'); } catch { } render(); }
 });
+
+/* janela do projeto: mantém o scroll ao redesenhar, fecha com Esc ou clicando fora, bloqueia o scroll da página */
+(function () {
+  const r0 = render;
+  render = function () {
+    const old = document.querySelector('.pm-box'), top = old ? old.scrollTop : 0;
+    r0();
+    const box = document.querySelector('.pm-box');
+    if (box) { box.scrollTop = top; document.body.style.overflow = 'hidden'; }
+    else if (!document.getElementById('pos')) document.body.style.overflow = '';
+  };
+  document.addEventListener('mousedown', e => { if (e.target.classList?.contains('pmodal')) { S.pOpen = false; render(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.pOpen && !S.pos && document.querySelector('.pmodal') && !document.querySelector('.modal,#rep-modal')) { S.pOpen = false; render(); } });
+})();
