@@ -7,7 +7,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 const statuses = ['Rascunho', 'Orçamento enviado', 'Pendente', 'Confirmado', 'Efetuado', 'Cancelado'];
 const statusCls = s => ({ 'Confirmado': 'good', 'Efetuado': 'good', 'Pendente': 'warn', 'Orçamento enviado': 'warn', 'Rascunho': 'muted', 'Cancelado': 'bad' }[s]);
 
-const S = { eNew: false, eSel: null, eEdit: false, eCats: false, iExt: false, iCats: false, iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'projetos', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
+const S = { eNew: false, eSel: null, eEdit: false, eCats: false, iExt: false, iCats: false, iNew: false, iEdit: false, sNew: false, sSel: null, sEdit: false, sSearch: '', sForm: { name: '', vat: '', address: '', contact: '', phone: '', email: '' }, aNew: false, aSel: null, aEdit: false, cNew: false, cSel: null, cEdit: false, me: null, categories: [], items: [], projects: [], users: [], employees: [], empCats: [], eCat: '', eSearch: '', eForm: { category_id: '', name: '', role: '', phone: '', email: '', cost: '', rate: '' }, clients: [], cSearch: '', cKind: '', cForm: { zip: '', city: '', discount: '', kind: 'final', name: '', vat: '', address: '', contact: '', email: '', phone: '', notes: '' }, artists: [], aSearch: '', aForm: { name: '', genre: '', contact: '', email: '', phone: '', fee: '', type: 'percent', value: '10' }, view: 'hoje', faults: [], fAll: false, fForm: { item_id: '', unit: '', description: '', severity: 'media' }, sel: null, search: '', cat: 'Todas', calItem: null, calFrom: todayIso(), cal: [], showErr: '' };
 const item = id => S.items.find(i => i.id === id);
 
 const kindLabel = { simple: 'Artigo', case: 'Caixa', kit: 'Kit' };
@@ -66,6 +66,7 @@ async function load() {
 
 /* ---------- Vistas ---------- */
 const ICONS = {
+  hoje: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   projetos: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
   fornecedores: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
   compras: '<path d="M6 6h15l-2 9H8zM6 6L5 3H2M9 20h.01M18 20h.01"/>',
@@ -118,16 +119,17 @@ function render() {
   const nc = S.projects.reduce((s, p) => s + p.conflicts.length, 0);
   const nf = S.items.reduce((s, i) => s + (i.open_faults || 0), 0);
   const groups = S.me.role === 'funcionario' ? [['Material', [['projetos', 'Hoje'], ['inventario', 'Material'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['avarias', 'Avarias']]], ['O meu trabalho', [['despesas', 'Despesas'], ['recibos', 'Recibos']]]]
-    : [['Operações', [['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['parceiros', 'Parceiros Rentcase'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['transferencias', 'Transferências'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
+    : [['Operações', [['hoje', 'Hoje'], ['projetos', 'Projetos'], ['clientes', 'Clientes'], ['fornecedores', 'Fornecedores'], ['parceiros', 'Parceiros Rentcase'], ['disponibilidade', 'Calendário']]], ['Material', [['inventario', 'Inventário'], ['saidas', 'Saída e devolução'], ['emprestimos', 'Saídas avulsas'], ['transferencias', 'Transferências'], ['avarias', 'Avarias']]], ['Equipa', [['artistas', 'Artistas'], ['funcionarios', 'Colaboradores']].concat(S.me.role === 'admin' ? [['despesas', 'Despesas'], ['recibos', 'Recibos']] : [])]].concat(S.me.role === 'admin' ? [['Gestão', [['financeiro', 'Financeiro'], ['compras', 'Compras'], ['relatorios', 'Relatórios']]]] : []);
+  if (S.me.role === 'funcionario' && S.view === 'hoje') S.view = 'projetos';
   if (S.me.role === 'admin') groups.push(['Sistema', [['utilizadores', 'Administração']]]);
   /* Planos Essencial e Profissional: menus limitados (ver a API); clientes e colaboradores ficam porque os projetos precisam deles. */
   if (S.me.plan === 'essencial' || S.me.plan === 'profissional') {
-    const ok = ['projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'].concat(S.me.plan === 'profissional' ? ['despesas', 'recibos', 'transferencias'] : []);
+    const ok = ['hoje', 'projetos', 'clientes', 'funcionarios', 'inventario', 'saidas', 'avarias', 'utilizadores'].concat(S.me.plan === 'profissional' ? ['despesas', 'recibos', 'transferencias'] : []);
     for (const g of groups) g[1] = g[1].filter(([k]) => ok.includes(k));
     for (let k = groups.length - 1; k >= 0; k--) if (!groups[k][1].length) groups.splice(k, 1);
     if (!ok.includes(S.view)) S.view = 'projetos';
   }
-  const view = { projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, parceiros: viewPartners, financeiro: viewFinance, emprestimos: viewLoans, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, transferencias: viewTransfers, despesas: viewExpenses, recibos: viewPayments }[S.view]();
+  const view = { hoje: viewToday, projetos: S.me.role === 'funcionario' ? viewMyProjects : viewProjects, clientes: viewClients, fornecedores: viewSuppliers, parceiros: viewPartners, financeiro: viewFinance, emprestimos: viewLoans, relatorios: viewReports, saidas: viewChecks, compras: viewPurchases, inventario: viewInventory, disponibilidade: viewCalendar, artistas: viewArtists, funcionarios: viewEmployees, utilizadores: viewUsers, avarias: viewFaults, transferencias: viewTransfers, despesas: viewExpenses, recibos: viewPayments }[S.view]();
   $('#root').innerHTML = `<div class="app"><nav aria-label="Navegação principal" class="${S.menuOpen ? 'open' : ''}">
     <div class="mbar"><span>Rentcase<small>${esc(S.me.company || '')}</small></span><span class="mact"><button data-act="scan" aria-label="Ler QR code" title="Ler QR code"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 11h3V8H8zM13 8h3v3h-3zM8 13h3v3H8zM13 13h1.5M16 13v3M13 16h1"/></svg></button><button data-act="menu" aria-label="${S.menuOpen ? 'Fechar menu' : 'Abrir menu'}" aria-expanded="${!!S.menuOpen}">${S.menuOpen ? '✕' : '☰'}</button></span></div>
     <div class="brand"><img class="logo" src="/icon.svg" alt="" width="34" height="34"><span>Rentcase<small>${esc(S.me.company || '')} · ${esc(S.me.name)}</small></span></div>
@@ -242,7 +244,7 @@ function viewProjects() {
     ${shown.map(x => `<tr class="click ${x.id === S.sel ? 'sel' : ''}" data-proj="${x.id}" tabindex="0"><td><b>${esc(x.name)}</b><br><span class="note">${esc(x.client)}</span>${x.sub_company_id ? `<br><span class="pill warn">Subcontratado: ${esc(x.sub_company_name)}</span>` : ''}</td>
       <td>${fmt(x.start)} – ${fmt(x.end)}</td><td><span class="pill ${statusCls(x.status)}">${esc(x.status)}</span>${x.conflicts.length ? ' <span class="pill bad">Conflito</span>' : ''}</td>
       <td class="n">${eur(x.totals.total)}</td></tr>`).join('') || '<tr><td colspan="4">Ainda não há projetos.</td></tr>'}</tbody></table></div></div>`;
-  return head + onboardingCard() + alertsCard() + `${list}${p && S.pOpen ? `<div class="pmodal" data-pm="bg"><div class="pm-box" role="dialog" aria-modal="true" aria-label="Projeto"><button type="button" class="pm-x" data-act="pClose" aria-label="Fechar projeto">✕ Fechar</button>${projectDetail(p)}</div></div>` : ''}`;
+  return head + onboardingCard() + alertsCard() + viewSwitch() + (S.pv === 'quadro' ? kanbanView() : S.pv === 'agenda' ? agendaView() : list) + projModal(p);
 }
 
 /* Opções de material a adicionar. Se o armazém escolhido é uma empresa externa com inventário, o material dela vem primeiro (com o que tem). */
