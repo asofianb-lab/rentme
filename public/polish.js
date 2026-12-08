@@ -38,7 +38,10 @@ function bgCard() {
   const cur = S.settings?.bg || 'dinamico', custom = /^#/.test(cur);
   return `<div class="card" style="margin-top:16px"><h2>Fundo da aplicação</h2><p class="note">Escolha o fundo que todos os utilizadores da empresa vão ver.</p>
     <div class="bgpick">${BG_PRESETS.map(([k, l, a, b]) => `<button type="button" class="bgopt ${cur === k ? 'on' : ''}" data-bg="${k}" aria-pressed="${cur === k}"><i style="background:${a ? `radial-gradient(circle at 25% 30%,rgb(${a}),transparent 65%),radial-gradient(circle at 75% 70%,rgb(${b}),transparent 65%),var(--bg)` : 'var(--bg)'}"></i><span>${l}</span></button>`).join('')}</div>
-    <div class="row"><label>Cor própria <input type="color" id="bg-color" value="${custom ? cur : '#ff8c1a'}"></label><button class="btn ghost" data-bg="custom">Usar esta cor${custom ? ' ✓' : ''}</button></div></div>`;
+    <div class="row"><label>Cor própria <input type="color" id="bg-color" value="${custom ? cur : '#ff8c1a'}"></label><button class="btn ghost" data-bg="custom">Usar esta cor${custom ? ' ✓' : ''}</button></div></div>
+  <div class="card" style="margin-top:16px"><h2>Cor dos botões</h2><p class="note">Cor dos botões, separadores e destaques para todos os utilizadores da empresa.</p>
+    <div class="bgpick">${ACCENTS.map(([c, l]) => `<button type="button" class="bgopt ${(S.settings?.accent || '') === c ? 'on' : ''}" data-accent="${c}" aria-pressed="${(S.settings?.accent || '') === c}"><i style="background:${c || '#ff8c1a'}"></i><span>${l}</span></button>`).join('')}</div>
+    <div class="row"><label>Cor própria <input type="color" id="ac-color" value="${/^#/.test(S.settings?.accent || '') ? S.settings.accent : '#ff8c1a'}"></label><button class="btn ghost" data-accent="custom">Usar esta cor</button></div></div>`;
 }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-bg]'); if (!t) return;
@@ -46,3 +49,18 @@ document.addEventListener('click', e => {
   act(() => api('PUT', '/api/settings', { bg: v }));
 });
 (function () { const r0 = render; render = function () { if (S.settings) applyBg(S.settings.bg); r0(); }; })();
+
+const ACCENTS = [['', 'Laranja'], ['#2563eb', 'Azul'], ['#7c3aed', 'Violeta'], ['#db2777', 'Rosa'], ['#16a34a', 'Verde'], ['#0d9488', 'Turquesa'], ['#dc2626', 'Vermelho'], ['#475569', 'Cinzento']];
+function applyAccent(v) {
+  const st = document.documentElement.style, keys = ['--accent', '--accent-hover', '--accent-ink', '--accent-bg'];
+  if (!/^#[0-9a-f]{6}$/i.test(v || '')) return keys.forEach(k => st.removeProperty(k));
+  const n = parseInt(v.slice(1), 16), c = [n >> 16, (n >> 8) & 255, n & 255], lum = (.299 * c[0] + .587 * c[1] + .114 * c[2]) / 255;
+  const lighter = c.map(x => Math.min(255, Math.round(x + (255 - x) * .18))).join(',');
+  st.setProperty('--accent', v); st.setProperty('--accent-hover', `rgb(${lighter})`); st.setProperty('--accent-ink', lum > .6 ? '#1d1204' : '#ffffff'); st.setProperty('--accent-bg', `rgba(${c.join(',')},.14)`);
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-accent]'); if (!t) return;
+  const v = t.dataset.accent === 'custom' ? document.getElementById('ac-color').value : t.dataset.accent;
+  act(() => api('PUT', '/api/settings', { accent: v }));
+});
+(function () { const r0 = render; render = function () { if (S.settings) applyAccent(S.settings.accent); r0(); }; })();
