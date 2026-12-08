@@ -389,3 +389,8 @@ html[data-bg=solido] body::before{display:none}
 .bgopt i{display:block;height:54px}
 .bgopt span{display:block;padding:5px 2px}
 .bgopt.on{border-color:var(--accent)}.bgopt:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:820px){
+  .hoje-card table{min-width:0}.hoje-card tbody,.hoje-card table{display:block}
+  .hoje-card tr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .hoje-card td{border:0;padding:0;white-space:normal}.hoje-card td:first-child{flex:1 1 100%}
+}
