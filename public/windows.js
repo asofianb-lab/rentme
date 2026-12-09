@@ -50,8 +50,16 @@ function wrapFicha(name, key, arr, label) {
     return list + fWin(v(), label);
   };
 }
-wrapFicha('viewClients', 'cSel', 'clients', 'Cliente'); wrapFicha('viewArtists', 'aSel', 'artists', 'Artista'); wrapFicha('viewInventory', 'invSel', 'items', 'Artigo');
-function wCloseAll() { S.cSel = null; S.cEdit = false; S.aSel = null; S.aEdit = false; S.invSel = null; S.iEdit = false; S.invCalDate = null; S.peek = null; render(); }
+wrapFicha('viewClients', 'cSel', 'clients', 'Cliente');
+(function () {
+  const v = viewClients; viewClients = function () {
+    const h = v(); if (!S.cNew || S.cSel) return h;
+    const k = h.indexOf('<div class="card" style="margin-top:16px;background:var(--bg)"><h2>Novo cliente'); if (k < 0) return h;
+    setTimeout(() => { if (!document.activeElement?.closest?.('.fmodal')) document.getElementById('c-name')?.focus(); }, 50);
+    return h.slice(0, k) + '</div>' + fWin(h.slice(k, h.length - 6), 'Novo cliente');
+  };
+})(); wrapFicha('viewArtists', 'aSel', 'artists', 'Artista'); wrapFicha('viewInventory', 'invSel', 'items', 'Artigo');
+function wCloseAll() { S.cNew = false; S.cSel = null; S.cEdit = false; S.aSel = null; S.aEdit = false; S.invSel = null; S.iEdit = false; S.invCalDate = null; S.peek = null; render(); }
 
 /* ---------- Separadores, setas e caminho na janela ---------- */
 const PTABS = [['resumo', 'Resumo'], ['material', 'Material'], ['equipa', 'Equipa'], ['dinheiro', 'Dinheiro'], ['ficheiros', 'Ficheiros']];
@@ -91,7 +99,7 @@ function wBar(box, crumbs, extra, tabsHtml) {
   bar.querySelector('.pm-row').appendChild(x); box.insertBefore(bar, box.firstChild);
 }
 function fichaSetup(box) {
-  const kind = S.cSel ? ['Clientes', 'clientes', S.clients.find(c => c.id === S.cSel)?.name] : S.aSel ? ['Artistas', 'artistas', S.artists.find(a => a.id === S.aSel)?.name] : ['Inventário', 'inventario', S.items.find(i => i.id === S.invSel)?.name];
+  const kind = S.cNew && !S.cSel ? ['Clientes', 'win', 'Novo cliente'] : S.cSel ? ['Clientes', 'clientes', S.clients.find(c => c.id === S.cSel)?.name] : S.aSel ? ['Artistas', 'artistas', S.artists.find(a => a.id === S.aSel)?.name] : ['Inventário', 'inventario', S.items.find(i => i.id === S.invSel)?.name];
   wBar(box, [[kind[0], 'win'], [kind[2] || '', '']]);
 }
 (function () {
@@ -200,7 +208,7 @@ function quickClient() {
 
 /* ---------- Botão Voltar do navegador e do telemóvel ---------- */
 let hLast = null, hBusy = false;
-const hState = () => ({ v: S.view, w: S.pOpen ? 'p' : S.cSel ? 'c' : S.aSel ? 'a' : S.invSel ? 'i' : '', id: S.pOpen ? S.sel : S.cSel || S.aSel || S.invSel || 0 });
+const hState = () => ({ v: S.view, w: S.pOpen ? 'p' : S.cNew ? 'n' : S.cSel ? 'c' : S.aSel ? 'a' : S.invSel ? 'i' : '', id: S.pOpen ? S.sel : S.cSel || S.aSel || S.invSel || 0 });
 function histSync() {
   if (hBusy || !S.me) return;
   const s = hState(), base = s.v + '|' + s.w;
@@ -212,7 +220,7 @@ function histSync() {
 window.addEventListener('popstate', e => {
   const s = e.state?.rc; if (!s || !S.me) return;
   hBusy = true;
-  S.peek = null; S.pOpen = s.w === 'p'; S.cSel = s.w === 'c' ? s.id : null; S.aSel = s.w === 'a' ? s.id : null; S.invSel = s.w === 'i' ? s.id : null;
+  S.peek = null; S.pOpen = s.w === 'p'; S.cNew = s.w === 'n'; S.cSel = s.w === 'c' ? s.id : null; S.aSel = s.w === 'a' ? s.id : null; S.invSel = s.w === 'i' ? s.id : null;
   S.cEdit = S.aEdit = S.iEdit = false; S.menuOpen = false; S.view = s.v; if (s.w === 'p') S.sel = s.id;
   hLast = s; render(); hBusy = false;
   if (s.v === 'saidas' && typeof loadChecks === 'function') act(loadChecks);
