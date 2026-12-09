@@ -267,7 +267,7 @@ b.bad{color:var(--bad)}
 .sysb{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 14px;font-size:14px}
 .sysb span{flex:1}
 /* Modo caixa (POS) */
-#pos,#apos{position:fixed;inset:0;z-index:90;background:var(--bg);display:flex;flex-direction:column;color:var(--fg,inherit)}
+#pos,#apos,#lpos{position:fixed;inset:0;z-index:90;background:var(--bg);display:flex;flex-direction:column;color:var(--fg,inherit)}
 .pos-top{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--card,var(--bg))}
 .pos-title{display:flex;flex-direction:column;min-width:150px;flex:1}.pos-title b{font-size:17px}
 #pos-q{flex:2;min-width:150px;max-width:340px;font-size:16px;padding:10px 12px}
@@ -409,7 +409,7 @@ button.navgrp.ng svg{transition:transform .15s}button.navgrp.ng svg.op{transform
 .fab-menu button{all:unset;cursor:pointer;padding:10px 12px;border-radius:9px;color:var(--ink);display:flex;justify-content:space-between;gap:16px;font-weight:600}
 .fab-menu button:hover,.fab-menu button:focus-visible{background:var(--surface2)}
 .fab-menu kbd{font:600 11px monospace;opacity:.6}
-body:has(.pmodal) #fab,body:has(#pos) #fab,body:has(#apos) #fab,body:has(#scanner) #fab{display:none}
+body:has(.pmodal) #fab,body:has(#pos) #fab,body:has(#apos) #fab,body:has(#lpos) #fab,body:has(#scanner) #fab{display:none}
 main{padding-bottom:90px}
 /* pesquisa global em janela */
 #pal{position:fixed;inset:0;z-index:120;background:rgba(3,6,12,.65);display:flex;justify-content:center;align-items:flex-start;padding:10vh 14px 14px}
@@ -484,3 +484,4 @@ body:has(#peek) #fab{display:none}
 .lt-card .pos-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));padding:4px 0;max-height:50vh}
 .lt-card .tools input,.lt-card .tools select{font-size:17px;padding:14px;border-radius:12px}
 @media(pointer:coarse){.lt-card .pos-tile{min-height:130px}.lt-card .pos-tile img,.lt-card .pos-ph{height:84px}#l-form input,#l-form select,#l-form .btn{font-size:17px;padding:14px}}
+.lp-form{display:flex;flex-direction:column;gap:8px;padding:12px;border-top:1px solid var(--line)}.lp-form input{width:100%}.lp-go{padding:16px;font-size:17px;font-weight:700}

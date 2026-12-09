@@ -261,26 +261,78 @@ document.addEventListener('click', async e => {
   act(async () => { for (const r of todo) S.chk = await api('POST', '/api/checks/' + st.pid, { item_id: r.item_id, mode, qty: mode === 'out' ? r.qty : r.out_qty }); toast(mode === 'out' ? 'Todo o material saiu.' : 'Todo o material voltou.'); });
 }, true);
 
-/* ---------- Saídas avulsas: material em blocos (modo caixa) ---------- */
-S.ltq = ''; S.ltc = '';
-(function () {
-  const lf = loanForm;
-  loanForm = function (F, cur, here, items) {
-    const q = S.ltq.trim().toLowerCase(), cats = [...new Set(items.map(i => i.cat))].sort();
-    const tile = i => { const on = F.item_id === i.id, show = (!q || i.name.toLowerCase().includes(q)) && (!S.ltc || i.cat === S.ltc);
-      return `<button type="button" class="pos-tile lt-t ${on ? 'sel' : ''}" data-lt="${i.id}" data-n="${esc(i.name.toLowerCase())}" data-c="${esc(i.cat)}" style="--c:${catColor(i.cat)};${show ? '' : 'display:none'}" aria-pressed="${on}">
-        ${i.has_image ? `<img alt="" loading="lazy" src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}">` : `<span class="pos-ph">${esc(i.name.slice(0, 2).toUpperCase())}</span>`}<b>${esc(i.name)}</b>${on ? `<i class="pos-n">${esc(F.qty)}</i>` : ''}</button>`; };
-    return `<div class="card lt-card"><h2>Escolha o material</h2><p class="note">Toque num bloco para escolher. Volte a tocar para somar mais uma unidade.</p>
-      <div class="tools"><input id="lt-q" type="search" placeholder="Procurar material…" value="${esc(S.ltq)}" aria-label="Procurar material"><select id="lt-c" aria-label="Categoria"><option value="">Todas as categorias</option>${cats.map(c => `<option ${S.ltc === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-      <div class="pos-grid lt-grid">${items.map(tile).join('')}</div></div>` + lf(F, cur, here, items);
-  };
-})();
-document.addEventListener('click', e => {
-  const t = e.target.closest?.('[data-lt]'); if (!t) return;
-  const id = +t.dataset.lt, F = S.lForm, it = S.items.find(i => i.id === id); if (!it) return;
-  if (F.item_id === id && !F.unit) F.qty = String((parseInt(F.qty) || 0) + 1); else { F.item = it.name; F.item_id = id; F.qty = '1'; F.unit = ''; }
-  render(); document.getElementById('l-form')?.scrollIntoView({ block: 'nearest' });
+/* ---------- Saídas avulsas: material em blocos (modo caixa), como nos projetos ---------- */
+S.lpos = null;
+const lpTop = c => String(c || 'Sem categoria').split(' > ')[0];
+function lpOpen() {
+  const F = S.lForm; S.lpos = { cat: 'all', q: '', mult: 1, ticket: false, lines: F.item_id ? { [F.item_id]: parseInt(F.qty) || 1 } : {}, client: F.client || '', due: F.due || '', notes: '', price: '' };
+  document.body.style.overflow = 'hidden'; lpDraw();
+}
+function lpClose(reload) { S.lpos = null; document.getElementById('lpos')?.remove(); document.body.style.overflow = ''; if (reload) act(loadLoans); else render(); }
+function lpDraw() {
+  const P = S.lpos; if (!P) return;
+  let el = document.getElementById('lpos');
+  const prev = { g: el?.querySelector('.pos-grid')?.scrollTop || 0, t: el?.querySelector('.pos-lines')?.scrollTop || 0, f: document.activeElement?.id };
+  if (!el) { el = document.createElement('div'); el.id = 'lpos'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Nova saída'); document.body.appendChild(el); }
+  const items = S.items.filter(i => i.kind !== 'kit'), q = P.q.trim().toLowerCase();
+  const tops = [...new Set(items.map(i => lpTop(i.cat)))].sort((a, b) => a.localeCompare(b, 'pt'));
+  let list = items; if (q) list = list.filter(i => (i.name + ' ' + i.cat).toLowerCase().includes(q)); else if (P.cat === 'sel') list = list.filter(i => P.lines[i.id]); else if (P.cat !== 'all') list = list.filter(i => lpTop(i.cat) === P.cat);
+  const ids = Object.keys(P.lines).filter(k => P.lines[k] > 0), nq = ids.reduce((s, k) => s + P.lines[k], 0);
+  const tab = (k, l, x = '') => `<button type="button" class="pos-tab ${P.cat === k && !P.q ? 'on' : ''}" data-lp="cat" data-k="${esc(k)}">${tops.includes(k) ? catDot(k) : ''}${esc(l)}${x}</button>`;
+  const tiles = list.map(i => { const n = P.lines[i.id] || 0, out = (S.loans.loans || []).filter(l => l.item_id === i.id && lOpen(l)).reduce((s, l) => s + l.qty - l.returned_qty, 0);
+    return `<div class="pos-tile ${n ? 'sel' : ''}" style="--c:${catColor(i.cat)}" data-lp="add" data-id="${i.id}" tabindex="0" role="button" aria-label="Adicionar ${esc(i.name)}">${n ? `<span class="pos-badge">${n}</span>` : ''}
+      ${i.has_image ? `<img src="/api/items/${i.id}/image?v=${encodeURIComponent(i.image_credit || '')}" alt="" loading="lazy">` : `<span class="pos-ph">${esc(i.name.trim().slice(0, 2).toUpperCase())}</span>`}<b>${esc(i.name)}</b>
+      <span class="pos-meta">${i.kind === 'case' ? 'Caixa' : ''}</span><span class="pos-free">${out ? out + ' já fora' : ''}</span>
+      ${n ? `<span class="pos-step"><button type="button" data-lp="dec" data-id="${i.id}" aria-label="Menos um">−</button><button type="button" data-lp="inc" data-id="${i.id}" aria-label="Mais um">+</button></span>` : ''}</div>`; }).join('') || '<p class="note" style="grid-column:1/-1;padding:20px">Nada encontrado.</p>';
+  const rows = ids.map(k => { const i = S.items.find(x => x.id === +k); return i ? `<div class="pos-line"><div class="pos-ln"><b>${esc(i.name)}</b></div><div class="pos-lq"><button type="button" data-lp="dec" data-id="${i.id}" aria-label="Menos">−</button><input type="number" min="0" value="${P.lines[k]}" data-lp="set" data-id="${i.id}" aria-label="Quantidade de ${esc(i.name)}"><button type="button" data-lp="inc" data-id="${i.id}" aria-label="Mais">+</button></div><button type="button" class="pos-x" data-lp="rm" data-id="${i.id}" aria-label="Remover ${esc(i.name)}">✕</button></div>` : ''; }).join('') || '<p class="note" style="padding:14px">Toque num artigo para o adicionar.</p>';
+  el.innerHTML = `<div class="pos-top"><div class="pos-title"><b>Nova saída</b><span class="note">Material que sai sem projeto</span></div>
+      <input id="lp-q" type="search" placeholder="Procurar artigo..." value="${esc(P.q)}" autocomplete="off" aria-label="Procurar artigo">
+      <div class="pos-mult" role="group" aria-label="Quantidade por toque">${[1, 5, 10].map(m => `<button type="button" class="${P.mult === m ? 'on' : ''}" data-lp="mult" data-m="${m}">×${m}</button>`).join('')}</div>
+      <button type="button" class="btn ghost" data-lp="cancel">Cancelar</button></div>
+    <div class="pos-body"><div class="pos-main"><div class="pos-tabs">${tab('all', 'Tudo')}${tab('sel', 'Escolhidos', ids.length ? ` <i>${ids.length}</i>` : '')}${tops.map(c => tab(c, c)).join('')}</div><div class="pos-grid">${tiles}</div></div>
+      <aside class="pos-ticket ${P.ticket ? 'open' : ''}"><div class="pos-ticket-h"><b>Talão</b><span class="note">${ids.length} artigo${ids.length === 1 ? '' : 's'} · ${nq} un.</span></div><div class="pos-lines">${rows}</div>
+        <div class="lp-form"><label>Cliente<input id="lp-client" list="lp-clients" value="${esc(P.client)}" placeholder="Escolha da lista ou escreva um nome" autocomplete="off"><datalist id="lp-clients">${(S.loans.clients || []).map(c => `<option value="${esc(c.name)}"></option>`).join('')}</datalist></label>
+          <label>Devolução prevista<input id="lp-due" type="date" min="${todayIso()}" value="${esc(P.due)}"></label>
+          ${S.me.role !== 'funcionario' ? `<label>Valor cobrado (€, s/ IVA)<input id="lp-price" type="number" min="0" step="0.01" value="${esc(P.price)}" placeholder="0 = empréstimo sem custo"></label>` : ''}
+          <label>Notas<input id="lp-notes" maxlength="300" value="${esc(P.notes)}"></label><p class="err" id="lp-err" role="alert"></p>
+          <button type="button" class="btn lp-go" data-lp="save" ${ids.length ? '' : 'disabled'}>Registar saída${ids.length ? ` (${nq} un.)` : ''}</button></div></aside></div>
+    <button type="button" class="pos-bar" data-lp="ticket"><span>${ids.length} artigo${ids.length === 1 ? '' : 's'} · ${nq} un.</span><span>${P.ticket ? 'Fechar talão' : 'Ver talão e registar'}</span></button>`;
+  el.querySelector('.pos-grid').scrollTop = prev.g; el.querySelector('.pos-lines').scrollTop = prev.t;
+  if (prev.f && /^lp-(q|client|due|price|notes)$/.test(prev.f)) { const f = el.querySelector('#' + prev.f); if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch { } } }
+}
+const lpSet = (id, n) => { const L = S.lpos.lines; if (n > 0) L[id] = n; else delete L[id]; lpDraw(); };
+document.addEventListener('click', async e => {
+  const nb = e.target.closest?.('[data-loan="new"]'); if (nb && !S.lpos) { e.preventDefault(); e.stopImmediatePropagation(); return lpOpen(); }
+  const t = e.target.closest?.('[data-lp]'); if (!t || !S.lpos) return;
+  const P = S.lpos, a = t.dataset.lp, id = +t.dataset.id, cur = P.lines[id] || 0;
+  if (a === 'add') { e.stopPropagation(); navigator.vibrate?.(10); return lpSet(id, cur + P.mult); }
+  if (a === 'inc') { e.stopPropagation(); return lpSet(id, cur + 1); }
+  if (a === 'dec') { e.stopPropagation(); return lpSet(id, cur - 1); }
+  if (a === 'rm') return lpSet(id, 0);
+  if (a === 'cat') { P.cat = t.dataset.k; P.q = ''; return lpDraw(); }
+  if (a === 'mult') { P.mult = +t.dataset.m; return lpDraw(); }
+  if (a === 'ticket') { P.ticket = !P.ticket; return lpDraw(); }
+  if (a === 'cancel') return lpClose(false);
+  if (a === 'save') {
+    const err = m => { const x = document.getElementById('lp-err'); if (x) x.textContent = m; };
+    const ids = Object.keys(P.lines).map(Number); if (!ids.length) return;
+    if (!P.client.trim()) { err('Diga com que cliente fica o material.'); document.getElementById('lp-client')?.focus(); P.ticket = true; return; }
+    const c = (S.loans.clients || []).find(x => x.name.toLowerCase() === P.client.trim().toLowerCase());
+    t.disabled = true; let done = 0;
+    try {
+      for (const k of ids) { await api('POST', '/api/loans', { item_id: k, qty: P.lines[k], unit: '', client_id: c ? c.id : undefined, client_name: P.client, due_on: P.due || undefined, notes: P.notes, price_cents: done === 0 && P.price ? euros(P.price) : 0 }); done++; }
+      S.lForm = { ...S.lForm, item: '', item_id: 0, unit: '', qty: '1', client: P.client, due: P.due }; S.lNew = false;
+      toast(`Saída registada: ${done} artigo${done === 1 ? '' : 's'} → ${c ? c.name : P.client}`); lpClose(true);
+    } catch (e2) { t.disabled = false; for (const k of ids.slice(0, done)) delete P.lines[k]; err((done ? `Já registei ${done} artigo(s). ` : '') + e2.message); lpDraw(); err((done ? `Já registei ${done} artigo(s) (saíram da lista). ` : '') + e2.message); }
+  }
 }, true);
-document.addEventListener('input', e => { if (e.target.id !== 'lt-q') return; S.ltq = e.target.value; ltFilter(); });
-document.addEventListener('change', e => { if (e.target.id === 'lt-c') { S.ltc = e.target.value; ltFilter(); } });
-function ltFilter() { const q = S.ltq.trim().toLowerCase(); document.querySelectorAll('.lt-t').forEach(b => { b.style.display = (!q || b.dataset.n.includes(q)) && (!S.ltc || b.dataset.c === S.ltc) ? '' : 'none'; }); }
+document.addEventListener('keydown', e => {
+  if (!S.lpos) return;
+  if (e.key === 'Escape') { e.stopImmediatePropagation(); return lpClose(false); }
+  const t = e.target.closest?.('.pos-tile'); if (t && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('button')) { e.preventDefault(); t.click(); }
+}, true);
+document.addEventListener('input', e => {
+  if (!S.lpos) return; const P = S.lpos, m = { 'lp-q': 'q', 'lp-client': 'client', 'lp-due': 'due', 'lp-price': 'price', 'lp-notes': 'notes' }[e.target.id];
+  if (m) { P[m] = e.target.value; if (m === 'q') lpDraw(); }
+});
+document.addEventListener('change', e => { if (S.lpos && e.target.dataset?.lp === 'set') lpSet(+e.target.dataset.id, parseInt(e.target.value, 10) || 0); });

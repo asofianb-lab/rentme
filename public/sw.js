@@ -1,5 +1,5 @@
 /* Guarda a "casca" da app para abrir depressa e, para o modo offline, os últimos dados de leitura (/api, só neste dispositivo; apagados ao entrar/sair). */
-const CACHE = 'aluguer-v121', DATA = 'aluguer-data';
+const CACHE = 'aluguer-v122', DATA = 'aluguer-data';
 const SHELL = ['/entrar', '/style.css', '/app.js', '/work.js', '/finance.js', '/checks.js', '/loans.js', '/payroll.js', '/scan.js', '/sign.js', '/import.js', '/partners.js', '/extras.js', '/pos.js', '/polish.js', '/quick.js', '/agenda.js', '/windows.js', '/icon.svg', '/logo.svg', '/icon-192.png'];
 const NO_DATA = /^\/api\/(super|export-all|users|apikey|webhooks|billing|login|logout|push|support|company\/logo|public|host-company|announcements)/;
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
