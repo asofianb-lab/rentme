@@ -109,6 +109,7 @@ function fichaSetup(box) {
     const pm = document.querySelector('.pmodal:not(.fmodal) .pm-box');
     if (pm) { const top = pm.scrollTop; pmSetup(pm); pm.scrollTop = top; }
     const fm = document.querySelector('.fmodal .pm-box'); if (fm) fichaSetup(fm);
+    if (S.lNew && S.view === 'emprestimos' && !S.lpos) { S.lNew = false; lpOpen(); return render(); }
     peekDraw(); histSync();
   };
 })();
@@ -265,7 +266,7 @@ document.addEventListener('click', async e => {
 S.lpos = null;
 const lpTop = c => String(c || 'Sem categoria').split(' > ')[0];
 function lpOpen() {
-  const F = S.lForm; S.lpos = { cat: 'all', q: '', mult: 1, ticket: false, lines: F.item_id ? { [F.item_id]: parseInt(F.qty) || 1 } : {}, client: F.client || '', due: F.due || '', notes: '', price: '' };
+  const F = S.lForm; S.lpos = { cat: 'all', q: '', mult: 1, ticket: false, lines: F.item_id ? { [F.item_id]: parseInt(F.qty) || 1 } : {}, client: F.client || '', due: F.due || '', notes: '', price: '', unit: F.unit || '' };
   document.body.style.overflow = 'hidden'; lpDraw();
 }
 function lpClose(reload) { S.lpos = null; document.getElementById('lpos')?.remove(); document.body.style.overflow = ''; if (reload) act(loadLoans); else render(); }
@@ -320,7 +321,7 @@ document.addEventListener('click', async e => {
     const c = (S.loans.clients || []).find(x => x.name.toLowerCase() === P.client.trim().toLowerCase());
     t.disabled = true; let done = 0;
     try {
-      for (const k of ids) { await api('POST', '/api/loans', { item_id: k, qty: P.lines[k], unit: '', client_id: c ? c.id : undefined, client_name: P.client, due_on: P.due || undefined, notes: P.notes, price_cents: done === 0 && P.price ? euros(P.price) : 0 }); done++; }
+      for (const k of ids) { await api('POST', '/api/loans', { item_id: k, qty: P.lines[k], unit: ids.length === 1 ? P.unit : '', client_id: c ? c.id : undefined, client_name: P.client, due_on: P.due || undefined, notes: P.notes, price_cents: done === 0 && P.price ? euros(P.price) : 0 }); done++; }
       S.lForm = { ...S.lForm, item: '', item_id: 0, unit: '', qty: '1', client: P.client, due: P.due }; S.lNew = false;
       toast(`Saída registada: ${done} artigo${done === 1 ? '' : 's'} → ${c ? c.name : P.client}`); lpClose(true);
     } catch (e2) { t.disabled = false; for (const k of ids.slice(0, done)) delete P.lines[k]; err((done ? `Já registei ${done} artigo(s). ` : '') + e2.message); lpDraw(); err((done ? `Já registei ${done} artigo(s) (saíram da lista). ` : '') + e2.message); }
