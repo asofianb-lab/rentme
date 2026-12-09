@@ -3,6 +3,8 @@
 S.loans = { loans: [], clients: [] }; S.lAll = false; S.lNew = false;
 S.lForm = { item: '', item_id: 0, unit: '', qty: '1', client: '', due: '', notes: '', price: '' };
 async function loadLoans() { S.loans = await api('GET', '/api/loans?all=1').catch(() => S.loans); }
+/* uma saída com vários artigos (registada de uma vez) aparece numa só linha */
+function loanGroups(L) { const m = new Map(); for (const l of L) { const k = l.batch || `${l.client_name}|${l.out_at.slice(0, 16)}|${l.out_by}`; (m.get(k) || m.set(k, []).get(k)).push(l); } return [...m.values()]; }
 const lOpen = l => l.returned_qty < l.qty;
 const lLate = l => lOpen(l) && l.due_on && l.due_on < todayIso();
 
@@ -26,11 +28,12 @@ function viewLoans() {
   return `<div class="head"><div><h1>Saídas avulsas</h1><p>Material que sai para clientes sem projeto, como empréstimo ou com um valor associado. Leia o QR do material com a câmara e diga com que cliente fica.</p></div>${S.lNew ? '' : '<button class="btn" data-loan="new">+ Nova saída</button>'}</div>
   <div class="tiles"><div class="tile"><b>${open.length}</b><span>Saídas em aberto</span></div><div class="tile"><b>${open.filter(lLate).length}</b><span>Com devolução em atraso</span></div></div>
   <div class="card"><div class="row" style="justify-content:space-between"><h2>${S.lAll ? 'Todas as saídas' : 'Em aberto'}</h2><button class="btn ghost small" data-loan="all">${S.lAll ? 'Só em aberto' : 'Ver também devolvidos'}</button></div>
-    ${L.length ? `<div class="scroll"><table><thead><tr><th>Material</th><th>Cliente</th><th class="n">Qtd.</th><th>Saída</th><th>Devolução</th>${S.me.role !== 'funcionario' ? '<th class="n">Valor s/ IVA</th><th>Pagamento</th>' : ''}<th></th></tr></thead><tbody>
-    ${L.map(l => `<tr><td><b>${esc(l.item_name)}</b>${(() => { const it = S.items.find(x => x.id === l.item_id); return it && it.kind === 'case' && it.content?.length ? `<br><span class="note">Caixa com: ${esc(contentText(it.content))}</span>` : ''; })()}${l.unit ? `<br><span class="note">${esc(l.unit)}</span>` : ''}${l.notes ? `<br><span class="note">${esc(l.notes)}</span>` : ''}</td><td>${esc(l.client_name)}</td><td class="n">${l.qty - l.returned_qty}${l.returned_qty ? `/${l.qty}` : ''}</td>
-      <td>${fmt(l.out_at.slice(0, 10))}<br><span class="note">${esc(l.out_by)}</span></td><td>${lOpen(l) ? (l.due_on ? `<span class="${lLate(l) ? 'bad' : ''}">${fmt(l.due_on)}${lLate(l) ? ' · atrasado' : ''}</span>` : '<span class="note">sem data</span>') : `<span class="pill good">Devolvido</span><br><span class="note">${fmt(l.returned_at.slice(0, 10))}</span>`}</td>
-      ${S.me.role !== 'funcionario' ? `<td class="n">${l.price_cents ? eur(l.price_cents) : '<span class="note">—</span>'}</td><td>${l.price_cents ? `<select data-lpay="${l.id}" aria-label="Pagamento"><option value="por faturar" ${l.pay_status === 'por faturar' ? 'selected' : ''}>Por faturar</option><option value="faturado" ${l.pay_status === 'faturado' ? 'selected' : ''}>Faturado</option><option value="pago" ${l.pay_status === 'pago' ? 'selected' : ''}>Pago</option></select>` : ''}</td>` : ''}
-      <td>${lOpen(l) ? `<button class="btn small" data-loan="ret" data-id="${l.id}">Devolver</button>` : ''}${S.me.role === 'admin' ? ` <button class="btn ghost small danger" data-loan="del" data-id="${l.id}" aria-label="Apagar">×</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Sem saídas.</p>'}</div>
+    ${L.length ? `<div class="scroll"><table><thead><tr><th>Material</th><th>Cliente</th><th>Saída</th><th>Devolução</th>${S.me.role !== 'funcionario' ? '<th class="n">Valor s/ IVA</th><th>Pagamento</th>' : ''}<th></th></tr></thead><tbody>
+    ${loanGroups(L).map(g => { const f = g[0], op = g.filter(lOpen), price = g.reduce((s, x) => s + x.price_cents, 0), ids = g.map(x => x.id).join(','), late = op.some(lLate), dues = op.map(x => x.due_on).filter(Boolean).sort()[0];
+      return `<tr><td>${g.map(l => `<div class="lg-l"><b>${esc(l.item_name)}</b> <span class="note">× ${l.qty}${l.returned_qty && lOpen(l) ? ` (${l.returned_qty} devolvidas)` : ''}</span>${(() => { const it = S.items.find(x => x.id === l.item_id); return it && it.kind === 'case' && it.content?.length ? `<br><span class="note">Caixa com: ${esc(contentText(it.content))}</span>` : ''; })()}${l.unit ? ` <span class="note">· ${esc(l.unit)}</span>` : ''}${l.notes ? `<br><span class="note">${esc(l.notes)}</span>` : ''} ${g.length > 1 ? (lOpen(l) ? `<button class="btn ghost small" data-loan="ret" data-id="${l.id}">Devolver</button>` : '<span class="pill good">Devolvido</span>') : ''}</div>`).join('')}</td><td>${esc(f.client_name)}${g.length > 1 ? `<br><span class="note">${g.length} artigos</span>` : ''}</td>
+      <td>${fmt(f.out_at.slice(0, 10))}<br><span class="note">${esc(f.out_by)}</span></td><td>${op.length ? (dues ? `<span class="${late ? 'bad' : ''}">${fmt(dues)}${late ? ' · atrasado' : ''}</span>` : '<span class="note">sem data</span>') : `<span class="pill good">Devolvido</span><br><span class="note">${fmt(g.map(x => x.returned_at || '').sort().pop().slice(0, 10))}</span>`}</td>
+      ${S.me.role !== 'funcionario' ? `<td class="n">${price ? eur(price) : '<span class="note">—</span>'}</td><td>${price ? `<select data-lpay="${ids}" aria-label="Pagamento"><option value="por faturar" ${f.pay_status === 'por faturar' ? 'selected' : ''}>Por faturar</option><option value="faturado" ${f.pay_status === 'faturado' ? 'selected' : ''}>Faturado</option><option value="pago" ${f.pay_status === 'pago' ? 'selected' : ''}>Pago</option></select>` : ''}</td>` : ''}
+      <td>${op.length ? `<button class="btn small" data-loan="retall" data-ids="${op.map(x => x.id).join(',')}">${g.length > 1 ? 'Devolver tudo' : 'Devolver'}</button>` : ''}${S.me.role === 'admin' ? ` <button class="btn ghost small danger" data-loan="delall" data-ids="${ids}" aria-label="Apagar">×</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="note">Sem saídas.</p>'}</div>
   ${S.lNew ? loanForm(F, cur, here, items) : ''}`;
 }
 document.addEventListener('input', e => {
@@ -46,6 +49,8 @@ document.addEventListener('click', e => {
   if (a === 'clear') { S.lForm = { ...F, item: '', item_id: 0, unit: '', qty: '1' }; return render(); }
   if (a === 'all') { S.lAll = !S.lAll; return act(loadLoans); }
   if (a === 'del') { if (confirm('Apagar esta saída?')) act(() => api('DELETE', '/api/loans/' + b.dataset.id)); return; }
+  if (a === 'delall') { if (confirm('Apagar esta saída?')) act(async () => { for (const id of b.dataset.ids.split(',')) await api('DELETE', '/api/loans/' + id); }); return; }
+  if (a === 'retall') return act(async () => { for (const id of b.dataset.ids.split(',')) await api('PUT', '/api/loans/' + id, {}); toast('Devolução registada.'); });
   if (a === 'ret') return act(async () => { await api('PUT', '/api/loans/' + b.dataset.id, {}); toast('Devolução registada.'); });
   if (a === 'add') act(async () => {
     if (!F.item_id) throw new Error('Escolha o material.');
@@ -57,4 +62,4 @@ document.addEventListener('click', e => {
   });
 });
 
-document.addEventListener('change', e => { if (e.target.dataset?.lpay) act(() => api('PUT', '/api/finance/loans/' + e.target.dataset.lpay, { pay_status: e.target.value })); });
+document.addEventListener('change', e => { if (e.target.dataset?.lpay) act(async () => { for (const id of e.target.dataset.lpay.split(',')) await api('PUT', '/api/finance/loans/' + id, { pay_status: e.target.value }); }); });

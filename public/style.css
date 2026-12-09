@@ -485,3 +485,4 @@ body:has(#peek) #fab{display:none}
 .lt-card .tools input,.lt-card .tools select{font-size:17px;padding:14px;border-radius:12px}
 @media(pointer:coarse){.lt-card .pos-tile{min-height:130px}.lt-card .pos-tile img,.lt-card .pos-ph{height:84px}#l-form input,#l-form select,#l-form .btn{font-size:17px;padding:14px}}
 .lp-form{display:flex;flex-direction:column;gap:8px;padding:12px;border-top:1px solid var(--line)}.lp-form input{width:100%}.lp-go{padding:16px;font-size:17px;font-weight:700}
+.lg-l{padding:2px 0}.lg-l+.lg-l{border-top:1px dashed var(--line);margin-top:4px;padding-top:6px}

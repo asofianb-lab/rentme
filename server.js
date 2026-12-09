@@ -322,7 +322,7 @@ function initSchema2() {
   for (const [c, d] of [['pay_status', "TEXT NOT NULL DEFAULT 'por pagar'"], ['paid_at', 'TEXT'], ['due_on', 'TEXT'], ['amortize_months', 'INTEGER NOT NULL DEFAULT 0'], ['file_name', "TEXT NOT NULL DEFAULT ''"], ['file_data', 'BLOB']])
     if (!db.prepare('PRAGMA table_info(purchases)').all().some(x => x.name === c)) db.exec(`ALTER TABLE purchases ADD COLUMN ${c} ${d}`);
   db.exec(`CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, warehouse_id INTEGER NOT NULL, unit TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL CHECK(qty>0), returned_qty INTEGER NOT NULL DEFAULT 0, client_id INTEGER, client_name TEXT NOT NULL, due_on TEXT, notes TEXT NOT NULL DEFAULT '', out_at TEXT NOT NULL, out_by TEXT NOT NULL DEFAULT '', returned_at TEXT, returned_by TEXT NOT NULL DEFAULT '')`);
-  for (const [c, d] of [['price_cents', 'INTEGER NOT NULL DEFAULT 0'], ['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT']])
+  for (const [c, d] of [['price_cents', 'INTEGER NOT NULL DEFAULT 0'], ['pay_status', "TEXT NOT NULL DEFAULT 'por faturar'"], ['invoice_ref', "TEXT NOT NULL DEFAULT ''"], ['paid_at', 'TEXT'], ['batch', "TEXT NOT NULL DEFAULT ''"]])
     if (!db.prepare('PRAGMA table_info(loans)').all().some(x => x.name === c)) db.exec(`ALTER TABLE loans ADD COLUMN ${c} ${d}`);
   db.exec('CREATE TABLE IF NOT EXISTS employee_photos(employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE, data BLOB NOT NULL, type TEXT NOT NULL)');
   for (const [c, d] of [['contract', "TEXT NOT NULL DEFAULT 'recibo'"], ['salary_cents', 'INTEGER NOT NULL DEFAULT 0'], ['charges_bp', 'INTEGER NOT NULL DEFAULT 2375'], ['work_days', 'INTEGER NOT NULL DEFAULT 22']])
@@ -2163,7 +2163,7 @@ async function api(req, res, url) {
       if (unit) need(!db.prepare("SELECT 1 FROM loans WHERE item_id=? AND unit=? AND returned_qty<qty").get(it.id, unit), `A ${unit} deste artigo já está emprestada.`);
       const free = usableIn(it, wid) - usedByOthers(it.id, wid, { id: 0, start: today, end: body.due_on || today });
       need(body.qty <= free, `Só há ${Math.max(free, 0)} unidades livres.`);
-      const r = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,client_id,client_name,due_on,notes,out_at,out_by,price_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(it.id, wid, unit, body.qty, cid, cname, body.due_on || null, notes, new Date().toISOString(), me.name, price);
+      const r = db.prepare('INSERT INTO loans(item_id,warehouse_id,unit,qty,client_id,client_name,due_on,notes,out_at,out_by,price_cents,batch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(it.id, wid, unit, body.qty, cid, cname, body.due_on || null, notes, new Date().toISOString(), me.name, price, typeof body.batch === 'string' ? body.batch.replace(/[^\w-]/g, '').slice(0, 40) : '');
       return send(res, 201, { id: Number(r.lastInsertRowid) });
     }
     const ln = db.prepare('SELECT * FROM loans WHERE id=?').get(id);

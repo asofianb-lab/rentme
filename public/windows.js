@@ -319,9 +319,9 @@ document.addEventListener('click', async e => {
     const ids = Object.keys(P.lines).map(Number); if (!ids.length) return;
     if (!P.client.trim()) { err('Diga com que cliente fica o material.'); document.getElementById('lp-client')?.focus(); P.ticket = true; return; }
     const c = (S.loans.clients || []).find(x => x.name.toLowerCase() === P.client.trim().toLowerCase());
-    t.disabled = true; let done = 0;
+    t.disabled = true; let done = 0; const batch = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     try {
-      for (const k of ids) { await api('POST', '/api/loans', { item_id: k, qty: P.lines[k], unit: ids.length === 1 ? P.unit : '', client_id: c ? c.id : undefined, client_name: P.client, due_on: P.due || undefined, notes: P.notes, price_cents: done === 0 && P.price ? euros(P.price) : 0 }); done++; }
+      for (const k of ids) { await api('POST', '/api/loans', { item_id: k, qty: P.lines[k], unit: ids.length === 1 ? P.unit : '', client_id: c ? c.id : undefined, client_name: P.client, due_on: P.due || undefined, notes: P.notes, price_cents: done === 0 && P.price ? euros(P.price) : 0, batch }); done++; }
       S.lForm = { ...S.lForm, item: '', item_id: 0, unit: '', qty: '1', client: P.client, due: P.due }; S.lNew = false;
       toast(`Saída registada: ${done} artigo${done === 1 ? '' : 's'} → ${c ? c.name : P.client}`); lpClose(true);
     } catch (e2) { t.disabled = false; for (const k of ids.slice(0, done)) delete P.lines[k]; err((done ? `Já registei ${done} artigo(s). ` : '') + e2.message); lpDraw(); err((done ? `Já registei ${done} artigo(s) (saíram da lista). ` : '') + e2.message); }
